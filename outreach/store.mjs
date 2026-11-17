@@ -633,7 +633,7 @@ export class Store {
       steps,
       mailboxIds,
       schedule: validateSchedule(input.schedule || defaultSchedule),
-      trackOpens: !!input.trackOpens,
+      trackOpens: Boolean(input.trackOpens ?? previous?.trackOpens ?? true),
       trackClicks: !!input.trackClicks,
       dailyLimit: input.dailyLimit ?? previous?.dailyLimit ?? 0,
     };
@@ -794,7 +794,7 @@ export class Store {
       ],
       mailboxIds: [],
       schedule: defaultSchedule,
-      trackOpens: false,
+      trackOpens: true,
       trackClicks: false,
     };
     this.db

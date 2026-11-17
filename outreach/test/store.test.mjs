@@ -111,6 +111,21 @@ function setup() {
   return { s, m, c };
 }
 
+test("new campaigns track opens by default and preserve an explicit opt-out", () => {
+  const { s, c } = setup();
+  try {
+    assert.equal(c.trackOpens, true);
+    const draft = s.createCampaignDraft("Новая кампания");
+    assert.equal(draft.trackOpens, true);
+    const settings = { ...draft, trackOpens: false };
+    assert.equal(s.saveCampaign(settings).trackOpens, false);
+    delete settings.trackOpens;
+    assert.equal(s.saveCampaign(settings).trackOpens, false);
+  } finally {
+    s.close();
+  }
+});
+
 test("live settings preserve progress and apply a replacement sender and interval", () => {
   const { s, m, c } = setup();
   const now = Date.parse("2026-09-21T12:00:00Z");
