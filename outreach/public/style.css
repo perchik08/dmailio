@@ -2150,6 +2150,9 @@ td.num .warmup-score-head b {
 .outreach-campaigns tr > :first-child {
   padding-left: 24px;
 }
+.outreach-campaigns tr > :nth-child(2) {
+  text-align: center;
+}
 .outreach-campaigns .campaign-link {
   text-align: left;
   color: #363f9e;
