@@ -1793,59 +1793,218 @@ async function showThread(t) {
     await showThread(t);
   });
 }
+const chartMetrics = [
+  ["sent", "Отправлено", "#444cd6", ""],
+  ["opens", "Открытия", "#ad6816", "7 3"],
+  ["replies", "Ответы", "#167458", "2 3"],
+  ["clicks", "Переходы", "#8956a8", "8 2 2 2"],
+  ["bounces", "Недоставки", "#c04351", "4 3"],
+  ["errors", "Ошибки", "#606c80", "10 3"],
+];
+const chartSettingsKey = "dmailio.outreach.daily-chart.v1";
+function readChartSettings() {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(chartSettingsKey));
+  } catch {}
+  const metrics = chartMetrics
+    .filter(
+      ([key]) => Array.isArray(saved?.metrics) && saved.metrics.includes(key),
+    )
+    .map(([key]) => key);
+  return {
+    days: saved?.days === 7 ? 7 : 30,
+    metrics: metrics.length ? metrics : ["sent", "opens", "replies"],
+    bars: saved?.bars === true,
+    summary: saved?.summary !== false,
+    steps: saved?.steps !== false,
+  };
+}
+function saveChartSettings() {
+  try {
+    localStorage.setItem(chartSettingsKey, JSON.stringify(chartSettings));
+  } catch {}
+}
+const chartSettings = readChartSettings();
+analyticsDays = chartSettings.days;
+const chartDate = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+const formatChartDay = (date) =>
+  chartDate.format(new Date(date + "T00:00:00Z"));
 function analyticsChart(a) {
   if (!a.daily?.length) return "";
-  const series = [
-    ["sent", "Отправлено", "#444cd6"],
-    ["replies", "Ответы", "#237b62"],
-    ["opens", "Открытия", "#bd7720"],
-    ["clicks", "Переходы", "#9461b7"],
-    ["bounces", "Недоставки", "#cc4b58"],
-    ["errors", "Ошибки", "#637085"],
-  ];
-  const max = Math.max(
-    1,
-    ...a.daily.flatMap((day) => series.map(([key]) => day[key] || 0)),
-  );
-  const height = 226,
-    top = 14,
-    bottom = 36;
-  const x = (index) => 8 + (85 * index) / Math.max(1, a.daily.length - 1);
-  const y = (value) =>
-    height - bottom - (value / max) * (height - top - bottom);
-  const ticks = [...new Set([0, Math.ceil(max / 2), max])];
-  const guides = ticks
-    .map(
-      (tick) =>
-        `<line x1="8%" x2="93%" y1="${y(tick)}" y2="${y(tick)}" stroke="#e5e7ef"/><text x="6%" y="${y(tick) + 4}" text-anchor="end">${tick}</text>`,
-    )
-    .join("");
-  const plots = series
-    .map(([key, label, color]) => {
-      const points = a.daily
-        .map((day, i) => x(i) + "," + y(day[key]))
-        .join(" ");
-      const marks = a.daily
-        .map((day, i) =>
-          day[key]
-            ? `<circle cx="${x(i)}%" cy="${y(day[key])}" r="3" fill="${color}"><title>${day.date} · ${label} — ${day[key]}</title></circle>`
-            : "",
-        )
-        .join("");
-      return `<svg width="100%" height="${height}" viewBox="0 0 100 ${height}" preserveAspectRatio="none"><polyline points="${points}" stroke="${color}" vector-effect="non-scaling-stroke" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>${marks}`;
-    })
-    .join("");
-  const dates = [0, 1, 2, 3]
-    .map((i) => {
-      const index = Math.round((i * (a.daily.length - 1)) / 3);
-      const date = a.daily[index].date;
-      return `<text x="${x(index)}%" y="${height - 12}" text-anchor="middle">${date.slice(8)}.${date.slice(5, 7)}</text>`;
-    })
-    .join("");
-  return `<section class="panel analytics-history"><div class="analytics-section-head"><div><h2>Динамика отправок</h2><p class="hint">За последние ${a.days} дней · по дням UTC</p></div><div class="analytics-period" role="group" aria-label="Период графика"><button type="button" data-analytics-days="7" aria-pressed="${a.days === 7}">7 дней</button><button type="button" data-analytics-days="30" aria-pressed="${a.days === 30}">30 дней</button></div></div><div class="analytics-legend">${series.map(([key, label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join("")}</div><div class="analytics-chart-scroll"><svg class="analytics-chart" width="100%" height="${height}" role="img" aria-label="Динамика за ${a.days} дней. Точные значения доступны в таблице под графиком.">${guides}${plots}${dates}</svg></div>${a.daily.every((day) => series.every(([key]) => !day[key])) ? '<p class="hint">За выбранный период событий нет.</p>' : ""}<details class="analytics-data"><summary>Данные графика</summary><div class="table-scroll"><table><caption class="sr-only">Ежедневные события UTC</caption><thead><tr><th scope="col">Дата</th>${series.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${a.daily.map((day) => `<tr><th scope="row">${day.date}</th>${series.map(([key]) => `<td>${day[key] || 0}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details><p class="hint">Отправки — принятые SMTP сообщения по времени отправки; ответы — полученные сообщения. Открытия и переходы — первые зафиксированные события для каждого сообщения. Недоставки — полученные уведомления. Ошибки — неотправленные сообщения по дате создания: отдельное время ошибки не сохраняется. Прогрев и маркетинговые рассылки исключены.</p></section>`;
+  return `<daily-activity class="panel analytics-history" data-days="${a.days}" data-rows="${escape(JSON.stringify(a.daily))}"></daily-activity>`;
 }
+class DailyActivity extends HTMLElement {
+  connectedCallback() {
+    this.rows = JSON.parse(this.dataset.rows);
+    this.day = this.rows.length - 1;
+    this.innerHTML = `<div class="analytics-section-head"><div><h2>Динамика по дням</h2><p class="hint">${formatChartDay(this.rows[0].date)} — ${formatChartDay(this.rows.at(-1).date)} · UTC</p></div><div class="chart-tools"><div class="analytics-period" role="group" aria-label="Период графика">${[7, 30].map((n) => `<button type="button" data-analytics-days="${n}" aria-pressed="${n === this.rows.length}">${n} дней</button>`).join("")}</div><details class="chart-settings"><summary>${icon("gear")}Настроить</summary><div class="chart-settings-body"><fieldset><legend>Вид графика</legend>${["Линии", "Столбцы"].map((name, i) => `<label><input type="radio" name="chart-view" value="${i}" ${Boolean(i) === chartSettings.bars ? "checked" : ""}>${name}</label>`).join("")}</fieldset><fieldset><legend>Разделы дашборда</legend>${[
+      ["summary", "Сводка за всё время"],
+      ["steps", "Результаты шагов"],
+    ]
+      .map(
+        ([key, name]) =>
+          `<label><input type="checkbox" data-section="${key}" ${chartSettings[key] ? "checked" : ""}>${name}</label>`,
+      )
+      .join("")}</fieldset></div></details></div></div>
+    <div class="chart-metrics" role="group" aria-label="Показатели на графике">${chartMetrics.map(([key, name, color]) => `<button type="button" data-metric="${key}" style="--metric:${color}" title="Показать или скрыть: ${name}"><i></i>${name}<strong>${this.rows.reduce((total, row) => total + row[key], 0).toLocaleString("ru-RU")}</strong></button>`).join("")}</div>
+    <div class="daily-plot" tabindex="0" role="slider" aria-label="Дата на графике" aria-valuemin="1" aria-valuemax="${this.rows.length}"></div>
+    <div class="chart-readout"></div><p class="hint chart-empty" hidden>За выбранный период по этим показателям событий нет.</p><details class="analytics-data"><summary>Данные графика</summary><div class="table-scroll"></div><p class="hint">Отправки учитываются при принятии письма SMTP. Открытия и переходы учитываются по первому событию для письма, ответы — по входящим сообщениям. Недоставки привязаны к дате уведомления, ошибки — к дате создания письма.</p></details>`;
+    this.plot = this.querySelector(".daily-plot");
+    const settings = this.querySelector(".chart-settings");
+    settings.onkeydown = (event) => {
+      if (event.key === "Escape" && settings.open) {
+        settings.open = false;
+        settings.querySelector("summary").focus();
+      }
+    };
+    settings.onfocusout = (event) => {
+      if (event.relatedTarget && !settings.contains(event.relatedTarget))
+        settings.open = false;
+    };
+    this.onclick = (event) => {
+      const button = event.target.closest("[data-metric]");
+      if (!button || button.getAttribute("aria-disabled") === "true") return;
+      const key = button.dataset.metric;
+      chartSettings.metrics = chartSettings.metrics.includes(key)
+        ? chartSettings.metrics.filter((m) => m !== key)
+        : [...chartSettings.metrics, key];
+      saveChartSettings();
+      this.draw();
+    };
+    this.onchange = ({ target }) => {
+      if (target.dataset.section)
+        chartSettings[target.dataset.section] = target.checked;
+      else if (target.name === "chart-view")
+        chartSettings.bars = target.value === "1";
+      else return;
+      saveChartSettings();
+      this.draw();
+    };
+    const pick = (event) => {
+      const bounds = this.plot.getBoundingClientRect();
+      const fraction = (event.clientX - bounds.left) / bounds.width;
+      const index = Math.round(
+        ((fraction - this.left) / (this.right - this.left)) *
+          (this.rows.length - 1),
+      );
+      this.selectDay(index);
+    };
+    this.plot.onpointermove = (e) => {
+      if (e.pointerType === "mouse") pick(e);
+    };
+    this.plot.onpointerdown = pick;
+    this.plot.onkeydown = (event) => {
+      const shortcuts = {
+        ArrowLeft: this.day - 1,
+        ArrowRight: this.day + 1,
+        ArrowDown: this.day - 1,
+        ArrowUp: this.day + 1,
+        Home: 0,
+        End: this.rows.length - 1,
+      };
+      if (Object.hasOwn(shortcuts, event.key)) {
+        event.preventDefault();
+        this.selectDay(shortcuts[event.key]);
+      }
+    };
+    this.draw();
+  }
+  draw() {
+    const active = chartMetrics.filter(([key]) =>
+      chartSettings.metrics.includes(key),
+    );
+    this.active = active;
+    this.querySelector(".chart-empty").hidden = this.rows.some((r) =>
+      active.some(([key]) => r[key] > 0),
+    );
+    this.querySelectorAll("[data-metric]").forEach((b) => {
+      const selected = chartSettings.metrics.includes(b.dataset.metric);
+      b.setAttribute("aria-pressed", selected);
+      b.setAttribute("aria-disabled", selected && active.length === 1);
+    });
+    const dashboard = this.closest(".outreach-analytics");
+    dashboard?.classList.toggle("hide-summary", !chartSettings.summary);
+    dashboard?.classList.toggle("hide-steps", !chartSettings.steps);
+    const max = Math.max(
+      1,
+      ...this.rows.flatMap((row) => active.map(([key]) => row[key])),
+    );
+    const ceiling = max > 4 ? Math.ceil(max / 4) * 4 : max;
+    const bars = chartSettings.bars;
+    const slot = 85 / this.rows.length;
+    this.left = (8 + (bars ? slot / 2 : 0)) / 100;
+    this.right = (93 - (bars ? slot / 2 : 0)) / 100;
+    const x = (i) =>
+      100 *
+      (this.left + ((this.right - this.left) * i) / (this.rows.length - 1));
+    const y = (v) => 196 - (v / ceiling) * 180;
+    const ticks = [...new Set([0, Math.ceil(ceiling / 2), ceiling])];
+    const guides = ticks
+      .map(
+        (v) =>
+          `<line x1="8%" x2="93%" y1="${y(v)}" y2="${y(v)}" stroke="#dce0ec" stroke-dasharray="3 4"/><text x="6.8%" y="${y(v) + 4}" text-anchor="end">${v}</text>`,
+      )
+      .join("");
+    const plot = active
+      .map(([key, , color, dash], k) => {
+        if (bars) {
+          const w = (slot * 0.8) / active.length;
+          return this.rows
+            .map(
+              (r, i) =>
+                `<rect x="${x(i) - slot * 0.4 + k * w}%" y="${y(r[key])}" width="${w}%" height="${196 - y(r[key])}" fill="${color}"/>`,
+            )
+            .join("");
+        }
+        const line = this.rows.map((r, i) => x(i) + "," + y(r[key])).join(" ");
+        return `<svg width="100%" height="224" viewBox="0 0 100 224" preserveAspectRatio="none"><polyline points="${line}" vector-effect="non-scaling-stroke" stroke-width="2.4" stroke="${color}" stroke-dasharray="${dash}" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>${this.rows.map((r, i) => (r[key] ? `<circle cx="${x(i)}%" cy="${y(r[key])}" r="2.5" fill="${color}"/>` : "")).join("")}`;
+      })
+      .join("");
+    const labels = [0, 1, 2, 3]
+      .map((n) => Math.round((n * (this.rows.length - 1)) / 3))
+      .map(
+        (i) =>
+          `<text x="${x(i)}%" y="218" text-anchor="middle">${this.rows[i].date.slice(8)}.${this.rows[i].date.slice(5, 7)}</text>`,
+      )
+      .join("");
+    this.plot.innerHTML = `<svg class="analytics-chart" width="100%" height="224" aria-hidden="true">${guides}${plot}<line data-cursor y1="12" y2="196" stroke="#767e94" stroke-dasharray="2 4"/>${labels}</svg>`;
+    this.querySelector(".analytics-data .table-scroll").innerHTML =
+      `<table><caption class="sr-only">События по дням UTC</caption><thead><tr><th scope="col">Дата</th>${active.map(([, name]) => `<th scope="col">${name}</th>`).join("")}</tr></thead><tbody>${this.rows.map((r) => `<tr><th scope="row">${r.date}</th>${active.map(([key]) => `<td>${r[key]}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    this.selectDay(this.day, true);
+  }
+  selectDay(i, force = false) {
+    const index = Math.max(0, Math.min(this.rows.length - 1, i));
+    if (index === this.day && !force) return;
+    this.day = index;
+    const r = this.rows[index],
+      day = formatChartDay(r.date);
+    const x =
+      100 *
+        (this.left +
+          ((this.right - this.left) * index) / (this.rows.length - 1)) +
+      "%";
+    const cursor = this.plot.querySelector("[data-cursor]");
+    cursor.setAttribute("x1", x);
+    cursor.setAttribute("x2", x);
+    this.plot.setAttribute("aria-valuenow", index + 1);
+    this.plot.setAttribute(
+      "aria-valuetext",
+      [day, ...this.active.map(([key, name]) => name + " " + r[key])].join(
+        ", ",
+      ),
+    );
+    this.querySelector(".chart-readout").innerHTML =
+      `<strong>${day}</strong>${this.active.map(([key, name, color]) => `<span style="--metric:${color}"><i></i>${name} <b>${r[key]}</b></span>`).join("")}`;
+  }
+}
+customElements.define("daily-activity", DailyActivity);
 function analyticsBody(a) {
-  return `<section class="outreach-analytics"><h2 class="analytics-overview">Сводка <small>За всё время</small></h2><dl class="analytics-totals">${[
+  return `<section class="outreach-analytics">${analyticsChart(a)}<h2 class="analytics-overview">Сводка <small>За всё время</small></h2><dl class="analytics-totals">${[
     ["Связались", a.contacted],
     ["Отправлено", a.sent],
     ["Ответили", a.replies],
@@ -1855,7 +2014,7 @@ function analyticsBody(a) {
     .map(([label, n]) => `<div><dt>${label}</dt><dd>${n ?? 0}</dd></div>`)
     .join(
       "",
-    )}</dl>${analyticsChart(a)}${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
+    )}</dl>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
 }
 async function analytics() {
   const campaign = analyticsCampaign;
@@ -1914,6 +2073,8 @@ root.addEventListener(
     if (!button) return;
     const days = Number(button.dataset.analyticsDays);
     analyticsDays = days;
+    chartSettings.days = days;
+    saveChartSettings();
     button.disabled = true;
     try {
       if (current && activeTab === "results") {
