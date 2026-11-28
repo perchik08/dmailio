@@ -1949,3 +1949,774 @@ td.num .warmup-score-head b {
 .ui-icon-file-lines {
   --icon: url("/icons/file-lines.svg");
 }
+
+.analytics-totals {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 0 32px;
+  border-block: 1px solid var(--border, #e0e4e7);
+}
+.analytics-totals > div {
+  flex: 1 1 145px;
+  padding: 24px 24px 24px 0;
+}
+.analytics-totals dt {
+  font-size: 13px;
+  color: var(--muted, #59656c);
+}
+.analytics-totals dd {
+  margin: 8px 0;
+  font-size: 32px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.analytics-totals span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted, #59656c);
+}
+.outreach-analytics .analytics-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.outreach-analytics .analytics-section-head h2,
+.outreach-analytics .analytics-section-head p {
+  margin: 0;
+}
+.outreach-analytics table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.outreach-analytics tbody th {
+  text-align: left;
+  font-weight: 500;
+}
+.analytics-time {
+  white-space: nowrap;
+  color: var(--muted, #59656c);
+}
+.analytics-events td {
+  vertical-align: top;
+}
+.analytics-resolution {
+  margin-top: 12px;
+}
+.analytics-definition {
+  max-width: 75ch;
+  margin-block: 24px;
+}
+.analytics-empty {
+  padding-block: 24px;
+}
+.analytics-empty h3 {
+  margin: 0 0 8px;
+}
+.mailbox-search-empty {
+  margin: 0;
+  padding: 24px;
+  color: var(--muted, #59656c);
+}
+@media (max-width: 600px) {
+  .analytics-totals {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analytics-totals > div {
+    padding-block: 16px;
+  }
+  .analytics-totals dd {
+    font-size: 28px;
+  }
+  .analytics-events table {
+    min-width: 640px;
+  }
+}
+
+/* Working views for outreach */
+.outreach-workspace {
+  grid-template-columns: 206px minmax(0, 1fr);
+  background: #f5f6f9;
+}
+.outreach-workspace .content {
+  align-self: start;
+  margin: 0 auto;
+  padding: clamp(22px, 3.5vw, 62px);
+}
+.outreach-workspace .sidebar {
+  background: #21253e;
+  color: white;
+  border: 0;
+  padding: 28px 14px;
+}
+.outreach-workspace .logo {
+  color: #fff;
+  padding: 0 12px;
+  font-size: 31px;
+}
+.outreach-workspace .sidebar nav {
+  gap: 4px;
+}
+.outreach-workspace .sidebar nav button,
+.outreach-workspace .sidebar footer button {
+  background: transparent;
+  color: #e0e4f3;
+  width: 100%;
+  border: 0;
+}
+.outreach-workspace .sidebar nav button.active {
+  background: #42486d;
+  color: #fff;
+}
+.outreach-workspace .sidebar nav button:hover,
+.outreach-workspace .sidebar footer button:hover {
+  background: #343954;
+}
+.outreach-workspace .sidebar nav .ui-icon {
+  color: inherit;
+}
+.marketing-switch {
+  border-top: 1px solid #45495d;
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.marketing-switch summary {
+  cursor: pointer;
+  color: #d3d7e9;
+  font-size: 13px;
+  padding: 9px;
+}
+.outreach-menu {
+  display: none;
+}
+.outreach-workspace .top {
+  align-items: center;
+}
+.outreach-workspace h1 {
+  letter-spacing: -0.035em;
+}
+.outreach-workspace :is(button, summary, a):focus-visible {
+  outline: 3px solid #838ee9;
+  outline-offset: 3px;
+}
+.outreach-workspace .primary {
+  background: #444cd6;
+  border-color: #444cd6;
+  color: white;
+}
+.outreach-workspace .primary:hover:not(:disabled) {
+  background: #383eb2;
+}
+.outreach-workspace .panel,
+.outreach-workspace .outreach-campaigns {
+  border-radius: 14px;
+}
+.outreach-workspace .outreach-campaigns {
+  padding: 0;
+  overflow: hidden;
+}
+.outreach-campaigns header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 24px;
+}
+.outreach-campaigns header h2 {
+  font-size: 19px;
+  margin: 0;
+}
+.outreach-campaigns header small {
+  color: #626a80;
+  margin-inline-start: 4px;
+  font-size: 14px;
+}
+.outreach-campaigns table {
+  margin: 0;
+}
+.outreach-campaigns th {
+  background: #f3f4f8;
+  font-weight: 550;
+  color: #525a6e;
+}
+.outreach-campaigns :is(th, td) {
+  padding: 15px 12px;
+}
+.outreach-campaigns tr > :first-child {
+  padding-left: 24px;
+}
+.outreach-campaigns .campaign-link {
+  text-align: left;
+  color: #363f9e;
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  font-weight: 650;
+}
+.outreach-campaigns .campaign-link:hover {
+  text-decoration: underline;
+}
+.outreach-campaigns .num {
+  font-variant-numeric: tabular-nums;
+}
+.coverage {
+  display: block;
+  margin: 5px auto 0;
+  width: 62px;
+  height: 5px;
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #e5e7ef;
+  accent-color: #565fcb;
+}
+.coverage::-webkit-progress-bar {
+  background: #e5e7ef;
+}
+.coverage::-webkit-progress-value {
+  background: #565fcb;
+}
+.refresh-stats {
+  display: inline-grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  flex: none;
+  border-radius: 9px;
+  color: #343d66;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .refresh-stats[aria-busy="true"] svg {
+    animation: refresh-turn 0.8s linear infinite;
+  }
+  @keyframes refresh-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+@media (max-width: 720px) {
+  .outreach-workspace {
+    display: block;
+  }
+  .outreach-workspace .sidebar {
+    position: static;
+    display: grid;
+    height: auto;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    padding: 10px 16px;
+  }
+  .outreach-workspace .logo {
+    font-size: 25px;
+    padding: 0;
+    margin: 0;
+  }
+  .outreach-menu {
+    display: block;
+    background: transparent;
+    color: white;
+    border-color: #727795;
+    min-height: 42px;
+  }
+  .outreach-workspace .sidebar nav,
+  .outreach-workspace .sidebar footer {
+    grid-column: 1/-1;
+    display: block;
+    margin: 0;
+  }
+  .outreach-menu[aria-expanded="false"] ~ :is(nav, footer) {
+    display: none;
+  }
+  .outreach-workspace
+    .sidebar:has(.outreach-menu[aria-expanded="false"])
+    :is(nav, footer) {
+    display: none;
+  }
+  .outreach-workspace .content {
+    padding: 20px 14px;
+  }
+  .outreach-workspace .top {
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .outreach-campaigns header {
+    padding: 13px;
+    flex-wrap: wrap;
+  }
+  .outreach-campaigns header .hint {
+    font-size: 12px;
+  }
+  .outreach-campaigns .table-scroll {
+    overflow: visible;
+  }
+  .outreach-campaigns table,
+  .outreach-campaigns tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .outreach-campaigns thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .outreach-campaigns tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px;
+    border-top: 1px solid #dadee8;
+  }
+  .outreach-campaigns tbody tr td {
+    display: block;
+    border: none;
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .outreach-campaigns tbody tr td:first-child {
+    grid-column: 1/-1;
+    padding: 0;
+  }
+  .outreach-campaigns td:nth-child(2) {
+    grid-column: 1/-1;
+  }
+  .outreach-campaigns td[data-caption]::before {
+    content: attr(data-caption);
+    display: block;
+    color: #586079;
+    font-size: 12px;
+  }
+  .outreach-campaigns .coverage {
+    margin-left: 0;
+  }
+}
+.campaign-query {
+  padding: 0 24px 16px;
+  display: flex;
+  gap: 8px;
+}
+.campaign-query input {
+  width: min(290px, 55%);
+}
+.campaign-query select {
+  width: auto;
+  min-width: 125px;
+}
+.outreach-campaigns tr[hidden] {
+  display: none;
+}
+.campaign-no-matches {
+  margin: 20px 24px 28px;
+  color: #4d5468;
+}
+.outreach-workspace .sidebar nav button.active .ui-icon {
+  color: white;
+}
+.login {
+  width: min(410px, calc(100% - 32px));
+  box-sizing: border-box;
+  border-top: 4px solid #444cd6;
+}
+@media (max-width: 720px) {
+  .campaign-query {
+    padding: 0 13px 13px;
+  }
+}
+
+/* Campaign and mailbox work surfaces share the outreach workspace palette. */
+.outreach-workspace :is(.campaign-detail, .mailbox-detail) {
+  --detail-line: #dadee8;
+  --detail-muted: #525b72;
+}
+.outreach-workspace :is(.campaign-detail, .mailbox-detail) > .tabs {
+  border-bottom: 1px solid var(--detail-line);
+  gap: 8px;
+  margin: 24px 0;
+  padding-bottom: 0;
+  flex-wrap: wrap;
+}
+.outreach-workspace :is(.campaign-detail, .mailbox-detail) > .tabs button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 14px 16px;
+  margin-bottom: -1px;
+  color: var(--detail-muted);
+  border-bottom: 3px solid transparent;
+}
+.outreach-workspace
+  :is(.campaign-detail, .mailbox-detail)
+  > .tabs
+  button.selected {
+  color: #363f9e;
+  border-bottom-color: #444cd6;
+  font-weight: 650;
+}
+.outreach-workspace #campaign-content {
+  min-width: 0;
+}
+.outreach-workspace #campaign-content > .panel,
+.outreach-workspace #mailbox-detail-content > .panel {
+  padding: 24px;
+  border: 1px solid var(--detail-line);
+  border-radius: 12px;
+  box-shadow: none;
+}
+.outreach-workspace #campaign-content .hint,
+.outreach-workspace #mailbox-detail-content .hint {
+  max-width: 75ch;
+  line-height: 1.65;
+}
+.outreach-workspace #campaign-content[data-view="leads"] > .panel:first-child {
+  background: #fafaff;
+}
+.outreach-workspace #campaign-content input[type="file"] {
+  padding: 20px;
+  border: 1px dashed #9ba3cb;
+  background: white;
+  border-radius: 8px;
+  width: 100%;
+}
+.outreach-workspace #campaign-content input[type="file"]::file-selector-button {
+  padding: 9px 14px;
+  margin-right: 16px;
+  color: #363f9e;
+  background: #eef0ff;
+  border: 1px solid #cbd0ed;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.outreach-workspace #campaign-content #import-wizard {
+  margin-top: 20px;
+}
+.outreach-workspace #campaign-content #import-wizard:empty {
+  display: none;
+}
+.outreach-workspace #campaign-content .import-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 16px;
+  background: #eef4f0;
+  border-radius: 8px;
+  color: #28553b;
+}
+.outreach-workspace #campaign-content .lead-toolbar {
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.outreach-workspace #campaign-content .steps {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.outreach-workspace #campaign-content .steps > aside {
+  padding: 16px;
+  border: 1px solid var(--detail-line);
+  border-radius: 12px;
+  background: #f0f2f8;
+}
+.outreach-workspace #campaign-content .step {
+  padding: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 8px;
+}
+.outreach-workspace #campaign-content .step.selected {
+  background: white;
+  border-color: #b3bae8;
+  box-shadow: none;
+}
+.outreach-workspace #campaign-content .step button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #363f9e;
+  font-weight: 650;
+}
+.outreach-workspace #campaign-content .step p {
+  margin: 8px 0 0;
+  color: var(--detail-muted);
+  overflow-wrap: anywhere;
+}
+.outreach-workspace #campaign-content .step-delay {
+  padding: 10px 8px;
+  color: var(--detail-muted);
+}
+.outreach-workspace #campaign-content #add-step {
+  width: 100%;
+  margin-top: 16px;
+  background: white;
+}
+.outreach-workspace #campaign-content .editor {
+  min-width: 0;
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--detail-line);
+  box-shadow: none;
+}
+.outreach-workspace #campaign-content .editor fieldset {
+  min-width: 0;
+}
+.outreach-workspace #campaign-content .ql-editor {
+  min-height: 300px;
+}
+.outreach-workspace #campaign-content .variables {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+}
+.outreach-workspace #campaign-content .variables button {
+  font-size: 12px;
+  min-height: 32px;
+  padding: 6px 10px;
+  color: #363f9e;
+  background: #f1f2fb;
+  border-color: #d9dcef;
+}
+.outreach-workspace #campaign-content .actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid var(--detail-line);
+}
+.outreach-workspace #campaign-content[data-view="settings"] > fieldset {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.2fr);
+  gap: 24px;
+  padding: 0;
+  border: 0;
+  align-items: start;
+}
+.outreach-workspace #campaign-content[data-view="settings"] .panel {
+  margin: 0;
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--detail-line);
+  box-shadow: none;
+}
+.outreach-workspace #campaign-content[data-view="settings"] .check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.outreach-workspace #campaign-content[data-view="settings"] .row {
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+.outreach-workspace .mailbox-detail-head {
+  gap: 24px;
+  align-items: center;
+}
+.outreach-workspace #mailbox-detail-content .detail-metrics {
+  border: 1px solid var(--detail-line);
+  background: white;
+  border-radius: 12px;
+  overflow: hidden;
+  gap: 0;
+  margin-bottom: 24px;
+}
+.outreach-workspace #mailbox-detail-content .detail-metric {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 24px;
+  box-shadow: none;
+}
+.outreach-workspace #mailbox-detail-content .detail-metric.accent {
+  background: #eef0ff;
+  color: #30377c;
+}
+.outreach-workspace #mailbox-detail-content .detail-metric strong {
+  font-variant-numeric: tabular-nums;
+}
+.outreach-workspace #mailbox-detail-content .section-head {
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.outreach-workspace #mailbox-detail-content .chart-legend {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.outreach-workspace #mailbox-detail-content .activity-chart {
+  overflow-x: auto;
+  padding-block: 24px 12px;
+}
+.outreach-workspace #mailbox-detail-content .activity-day {
+  min-width: 22px;
+}
+.outreach-workspace #mailbox-detail-content .dns-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.outreach-workspace #mailbox-detail-content .dns-card {
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--detail-line);
+  box-shadow: none;
+  background: white;
+  min-width: 0;
+}
+.outreach-workspace #mailbox-detail-content .dns-card pre {
+  padding: 16px;
+  background: #f5f6fa;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.outreach-workspace #mailbox-detail-content[data-view="settings"] > .panel {
+  margin-bottom: 24px;
+}
+.outreach-workspace #mailbox-detail-content[data-view="settings"] form {
+  max-width: 860px;
+}
+.outreach-workspace #mailbox-detail-content[data-view="settings"] .actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--detail-line);
+}
+.outreach-workspace #mailbox-detail-content .provider-options {
+  border: 1px solid var(--detail-line);
+  border-radius: 8px;
+  padding: 16px;
+}
+body:has(.outreach-workspace) dialog:has(:is(#mailbox-form, #signature-form)) {
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 28px;
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 20px 70px #1d25433d;
+}
+body:has(.outreach-workspace)
+  dialog:has(:is(#mailbox-form, #signature-form))::backdrop {
+  background: #131a385c;
+}
+body:has(.outreach-workspace) #mailbox-form h3 {
+  margin: 28px 0 16px;
+  padding-top: 24px;
+  border-top: 1px solid #dadee8;
+}
+body:has(.outreach-workspace) :is(#mailbox-form, #signature-form) .actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid #dadee8;
+}
+body:has(.outreach-workspace) #signature-form .ql-editor {
+  min-height: 220px;
+}
+@media (max-width: 1100px) {
+  .outreach-workspace #campaign-content[data-view="settings"] > fieldset {
+    grid-template-columns: 1fr;
+  }
+  .outreach-workspace #campaign-content .steps {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 16px;
+  }
+  .outreach-workspace #mailbox-detail-content .detail-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .outreach-workspace #campaign-content .steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .outreach-workspace #campaign-content .steps > aside {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .outreach-workspace #campaign-content .editor,
+  .outreach-workspace #campaign-content > .panel,
+  .outreach-workspace #campaign-content[data-view="settings"] .panel,
+  .outreach-workspace #mailbox-detail-content > .panel {
+    padding: 16px;
+  }
+  .outreach-workspace #campaign-content .grid,
+  .outreach-workspace #mailbox-detail-content .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .outreach-workspace #campaign-content .actions {
+    justify-content: flex-start;
+  }
+  .outreach-workspace #campaign-content .actions button {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .outreach-workspace #mailbox-detail-content .detail-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .outreach-workspace #mailbox-detail-content .detail-metric {
+    padding: 16px;
+    min-width: 0;
+  }
+  .outreach-workspace #mailbox-detail-content .dns-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .outreach-workspace .mailbox-detail-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .outreach-workspace .mailbox-detail-head h1 {
+    font-size: 24px;
+    overflow-wrap: anywhere;
+  }
+  body:has(.outreach-workspace)
+    dialog:has(:is(#mailbox-form, #signature-form)) {
+    padding: 20px;
+  }
+  body:has(.outreach-workspace) #mailbox-form .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.analytics-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+}
+.analytics-overview small,
+.analytics-events summary small {
+  font-size: 13px;
+  color: #586079;
+  font-weight: 450;
+}
+.analytics-events summary {
+  cursor: pointer;
+  font-size: 17px;
+  font-weight: 650;
+}
+.analytics-events summary small {
+  margin-inline-start: 12px;
+}
+.analytics-events[open] summary {
+  margin-bottom: 16px;
+}

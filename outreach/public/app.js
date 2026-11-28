@@ -227,7 +227,8 @@ document.addEventListener("pointerdown", (event) => {
 });
 function shell(body) {
   root.querySelector("#marketing-root")?.disposeLetter?.();
-  root.innerHTML = `<div class="shell"><aside class="sidebar"><div class="logo">dmailio</div><div class="subtle">Аутрич для вашей команды</div><nav>${[
+  const outreach = !page.startsWith("marketing-");
+  root.innerHTML = `<div class="shell ${outreach ? "outreach-workspace" : ""}"><aside class="sidebar"><div class="logo">dmailio</div>${outreach ? '<button class="outreach-menu" type="button" aria-expanded="false" aria-controls="workspace-nav">Меню</button>' : '<div class="subtle">Аутрич для вашей команды</div>'}<nav id="workspace-nav">${[
     ["campaigns", "Кампании", "bullhorn"],
     ["inbox", "Инбокс", "inbox"],
     ["analytics", "Аналитика", "chart-bar"],
@@ -239,11 +240,18 @@ function shell(body) {
   ]
     .map(
       ([id, name, glyph]) =>
-        `<button data-nav="${id}" class="${page === id ? "active" : ""}">${icon(glyph)}${name}</button>`,
+        `${outreach && id === "marketing-contacts" ? '<details class="marketing-switch"><summary>Массовые рассылки</summary>' : ""}<button data-nav="${id}" ${page === id ? 'aria-current="page"' : ""} class="${page === id ? "active" : ""}">${icon(glyph)}${name}</button>`,
     )
     .join(
       "",
-    )}</nav><footer><p>Письма, которые становятся диалогами.</p><button id="logout">${icon("right-from-bracket")}Выйти</button></footer></aside><main class="content">${body}</main></div>`;
+    )}${outreach ? "</details>" : ""}</nav><footer>${outreach ? "" : "<p>Письма, которые становятся диалогами.</p>"}<button id="logout">${icon("right-from-bracket")}Выйти</button></footer></aside><main class="content">${body}</main></div>`;
+  const menu = root.querySelector(".outreach-menu");
+  if (menu)
+    menu.onclick = () =>
+      menu.setAttribute(
+        "aria-expanded",
+        String(menu.getAttribute("aria-expanded") !== "true"),
+      );
   document.querySelectorAll("[data-nav]").forEach(
     (b) =>
       (b.onclick = action(async () => {
@@ -252,6 +260,11 @@ function shell(body) {
           !confirm(
             "Есть несохранённые изменения. Перейти? Черновик останется на этом устройстве.",
           )
+        )
+          return;
+        if (
+          root.querySelector("#full-mail-root")?.isDirtyFullInbox?.() &&
+          !confirm("В письме есть несохранённые изменения. Покинуть инбокс?")
         )
           return;
         page = b.dataset.nav;
@@ -314,9 +327,18 @@ const progressFields = [
   "repliedContacts",
   "attentionContacts",
 ];
+function refreshStatsButton() {
+  return `<button type="button" id="refresh-progress" class="refresh-stats" aria-label="Обновить статистику" title="Обновить статистику"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19.7 11a8 8 0 1 0-2.1 6.4"/></svg></button>`;
+}
+function campaignActionLabel(status) {
+  return (
+    { active: "Пауза", paused: "Продолжить", completed: "Закончена" }[status] ||
+    "Запустить"
+  );
+}
 function progressSummary() {
   const stats = state.campaigns.find((c) => c.id === current.id) || {};
-  return `<div id="campaign-progress" data-progress-id="${escape(current.id)}" class="row"><span>Отправлено писем: <strong data-live-metric="sentMessages">${stats.sentMessages ?? 0}</strong></span><span>Контактов с отправкой: <strong data-live-metric="contactedContacts">${stats.contactedContacts ?? 0}</strong></span><button type="button" id="refresh-progress">Обновить статистику</button><span class="hint" data-progress-hint>Автообновление каждые 30 с</span></div>`;
+  return `<div id="campaign-progress" data-progress-id="${escape(current.id)}" class="row"><span>Отправлено писем: <strong data-live-metric="sentMessages">${stats.sentMessages ?? 0}</strong></span><span>Контактов с отправкой: <strong data-live-metric="contactedContacts">${stats.contactedContacts ?? 0}</strong></span>${refreshStatsButton()}<span class="hint" data-progress-hint>Автообновление каждые 30 с</span></div>`;
 }
 async function updateCampaignProgress(manual = false) {
   const scope = root.querySelector("#campaign-progress");
@@ -372,6 +394,11 @@ async function updateCampaignProgress(manual = false) {
           if (cell && cell.textContent !== String(stats[field]))
             cell.textContent = stats[field];
         }
+        const coverage = node.querySelector(".coverage");
+        if (coverage) {
+          coverage.max = Math.max(1, stats.totalContacts);
+          coverage.value = stats.contactedContacts;
+        }
         const badge = node.querySelector(".campaign-status");
         if (badge && !campaignActionsPending.has(stats.id)) {
           badge.outerHTML = campaignBadge(stats.status);
@@ -388,11 +415,11 @@ async function updateCampaignProgress(manual = false) {
         const toggle = root.querySelector("#toggle");
         if (toggle) {
           toggle.disabled = stats.status === "completed";
-          toggle.textContent =
-            stats.status === "active" ? "Пауза" : "Запустить";
+          toggle.textContent = campaignActionLabel(stats.status);
         }
       }
     }
+    filterCampaignRows();
     const hint = root.querySelector("[data-progress-hint]");
     if (hint)
       hint.textContent = `Обновлено ${new Date().toLocaleTimeString("ru-RU")} · каждые 30 с`;
@@ -415,11 +442,66 @@ setInterval(() => updateCampaignProgress(), 30000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") updateCampaignProgress();
 });
+function campaignMetric(label, key, value) {
+  return `<td class="num" data-caption="${label}"><span data-live-metric="${key}">${value}</span></td>`;
+}
+function campaignRow(campaign) {
+  const total = campaign.counts.reduce((sum, item) => sum + item.count, 0);
+  const contacted = campaign.contactedContacts ?? 0;
+  const replies =
+    campaign.counts.find((item) => item.status === "replied")?.count || 0;
+  const attention = campaign.counts
+    .filter((item) => ["failed", "invalid", "uncertain"].includes(item.status))
+    .reduce((sum, item) => sum + item.count, 0);
+  return `<tr data-progress-id="${escape(campaign.id)}">
+    <td><button class="campaign-link" data-campaign="${escape(campaign.id)}">${escape(campaign.name)}</button></td>
+    <td>${campaignBadge(campaign.status)}</td>
+    ${campaignMetric("Контакты", "totalContacts", total)}
+    ${campaignMetric("Отправлено писем", "sentMessages", campaign.sentMessages ?? 0)}
+    <td class="num" data-caption="Контактов с отправкой"><span data-live-metric="contactedContacts">${contacted}</span><progress class="coverage" aria-label="Охват контактов" max="${Math.max(1, total)}" value="${contacted}"></progress></td>
+    ${campaignMetric("Ответили", "repliedContacts", replies)}
+    ${campaignMetric("Требуют внимания", "attentionContacts", attention)}
+  </tr>`;
+}
+function filterCampaignRows() {
+  const search = root.querySelector("#campaign-search");
+  if (!search) return;
+  const query = search.value.trim().toLocaleLowerCase("ru");
+  const status = root.querySelector("#campaign-status-filter").value;
+  let visible = 0;
+  for (const row of root.querySelectorAll(".outreach-campaigns tbody tr")) {
+    row.hidden =
+      !row
+        .querySelector(".campaign-link")
+        .textContent.toLocaleLowerCase("ru")
+        .includes(query) ||
+      Boolean(
+        status &&
+        !row.querySelector(".campaign-status").classList.contains(status),
+      );
+    if (!row.hidden) visible++;
+  }
+  root.querySelector("#campaign-no-matches").hidden = visible !== 0;
+  root.querySelector("#campaign-result-count").textContent = visible;
+}
 function campaigns() {
-  shell(
-    `<div class="top"><div><h1>Кампании</h1><p class="hint">Контакты, персональные письма и последовательность касаний</p></div><div class="row"><button type="button" id="refresh-progress">Обновить статистику</button><button id="new" class="primary icon-button">${icon("plus")}Создать кампанию</button></div></div>${state.workerError ? `<div class="alert">${escape(state.workerError)}</div>` : ""}${state.campaigns.length ? `<div class="panel table-scroll" id="campaign-progress"><p class="hint" data-progress-hint>Автообновление каждые 30 с</p><table><thead><tr><th>Кампания</th><th>Статус</th><th class="num">Контакты</th><th class="num" title="Успешные отправки писем цепочки и ручных ответов в этой кампании. Принятие SMTP не подтверждает доставку.">Отправлено писем</th><th class="num" title="Уникальные контакты кампании с хотя бы одной успешной отправкой. Повторные письма одному контакту не увеличивают число.">Контактов с отправкой</th><th class="num">Ответили</th><th class="num">Требуют внимания</th></tr></thead><tbody>${state.campaigns.map((c) => `<tr data-progress-id="${c.id}"><td><button data-campaign="${c.id}">${escape(c.name)}</button></td><td>${campaignBadge(c.status)}</td><td class="num" data-live-metric="totalContacts">${c.counts.reduce((n, r) => n + r.count, 0)}</td><td class="num" data-live-metric="sentMessages">${c.sentMessages ?? 0}</td><td class="num" data-live-metric="contactedContacts">${c.contactedContacts ?? 0}</td><td class="num" data-live-metric="repliedContacts">${c.counts.find((r) => r.status === "replied")?.count || 0}</td><td class="num" data-live-metric="attentionContacts">${c.counts.filter((r) => ["failed", "invalid", "uncertain"].includes(r.status)).reduce((n, r) => n + r.count, 0)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><h2>Начните с первой кампании</h2><p>Загрузите таблицу с контактами и текстами. Dmailio предложит шаги цепочки, а вы выберете отправителей и расписание.</p><a href="/api/template.csv">Скачать шаблон CSV</a></div>'}`,
-  );
+  shell(`<div class="top"><h1>Кампании</h1><button id="new" class="primary icon-button">${icon("plus")}Создать кампанию</button></div>
+    ${state.workerError ? `<div class="alert">${escape(state.workerError)}</div>` : ""}
+    ${
+      state.campaigns.length
+        ? `<section class="panel outreach-campaigns" id="campaign-progress">
+      <header><h2>Кампании <small id="campaign-result-count">${state.campaigns.length}</small></h2><div class="row"><span class="hint" data-progress-hint>Автообновление каждые 30 с</span>${refreshStatsButton()}</div></header>
+      <div class="campaign-query"><input type="search" id="campaign-search" aria-label="Поиск по названию кампании" placeholder="Поиск по названию"><select id="campaign-status-filter" aria-label="Статус кампании"><option value="">Все статусы</option><option value="active">Активна</option><option value="paused">Остановлена</option><option value="draft">Черновик</option><option value="completed">Закончена</option></select></div>
+      <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th class="num">Контакты</th><th class="num" title="Письма, принятые SMTP">Отправлено писем</th><th class="num" title="Уникальные контакты с успешной отправкой">Контактов с отправкой</th><th class="num">Ответили</th><th class="num">Требуют внимания</th></tr></thead><tbody>${state.campaigns.map(campaignRow).join("")}</tbody></table></div><p class="campaign-no-matches" id="campaign-no-matches" role="status" hidden>Кампаний с такими параметрами нет.</p></section>`
+        : '<div class="empty"><h2>Начните с первой кампании</h2><p>Загрузите таблицу с контактами и выберите отправителей.</p><a href="/api/template.csv">Скачать шаблон CSV</a></div>'
+    }`);
   click("refresh-progress", () => updateCampaignProgress(true));
+  root
+    .querySelector("#campaign-search")
+    ?.addEventListener("input", filterCampaignRows);
+  root
+    .querySelector("#campaign-status-filter")
+    ?.addEventListener("change", filterCampaignRows);
   click("new", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -775,7 +857,7 @@ function renderCampaign() {
   const editable = current.status === "draft" && !busy;
   const settingsEditable = !busy;
   shell(
-    `<div class="top"><div class="row"><button id="back">← Кампании</button><h1>${settingsEditable ? `<button id="campaign-title" type="button" class="campaign-title" aria-label="Изменить название кампании">${escape(current.name)}</button>` : escape(current.name)}</h1>${campaignBadge(current.status)}</div><div class="row">${settingsEditable ? '<button id="save" class="primary">Сохранить</button>' : ""}${current.id ? `<button id="toggle" ${current.status === "completed" || busy ? "disabled" : ""} aria-busy="${busy}">${busy ? (current.status === "active" ? "Приостанавливаем…" : current.status === "paused" ? "Возобновляем…" : "Запускаем…") : current.status === "active" ? "Пауза" : "Запустить"}</button>` : ""}</div></div>${progressSummary()}<div class="tabs">${[
+    `<div class="top"><div class="row"><button id="back">← Кампании</button><h1>${settingsEditable ? `<button id="campaign-title" type="button" class="campaign-title" aria-label="Изменить название кампании">${escape(current.name)}</button>` : escape(current.name)}</h1>${campaignBadge(current.status)}</div><div class="row">${settingsEditable ? '<button id="save" class="primary">Сохранить</button>' : ""}${current.id ? `<button id="toggle" ${current.status === "completed" || busy ? "disabled" : ""} aria-busy="${busy}">${busy ? (current.status === "active" ? "Приостанавливаем…" : current.status === "paused" ? "Возобновляем…" : "Запускаем…") : campaignActionLabel(current.status)}</button>` : ""}</div></div>${progressSummary()}<div class="tabs">${[
       ["leads", "1. Лиды"],
       ["sequence", "2. Цепочка"],
       ["settings", "3. Настройки"],
@@ -840,6 +922,8 @@ function renderCampaign() {
       })),
   );
   const box = document.querySelector("#campaign-content");
+  box.dataset.view = activeTab;
+  box.closest(".content").classList.add("campaign-detail");
   if (activeTab === "leads") {
     box.innerHTML = `<div class="panel"><h2>Импорт контактов</h2><p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable && !importSession ? '<label>Выберите таблицу<input id="import-file" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' : ""}<div id="import-wizard">${editable && importSession ? renderImportWizard(importSession) : ""}</div></div><div class="panel" id="lead-browser"></div>`;
     mountLeads(box.querySelector("#lead-browser"), current, api, notice);
@@ -1014,6 +1098,33 @@ function mailboxes() {
     }`,
   );
   click("add-mailbox", () => mailboxDialog());
+  const mailboxTable = document.querySelector(".mailbox-table");
+  if (mailboxTable) {
+    const caption = mailboxTable.createCaption();
+    caption.className = "sr-only";
+    caption.textContent =
+      "Подключённые ящики: прогрев, отправки и техническое состояние";
+    const emptySearch = document.createElement("p");
+    emptySearch.id = "mailbox-search-empty";
+    emptySearch.className = "mailbox-search-empty";
+    emptySearch.hidden = true;
+    emptySearch.setAttribute("role", "status");
+    emptySearch.textContent =
+      "Ящики не найдены. Измените имя или адрес в поиске.";
+    mailboxTable.closest(".mailbox-panel").append(emptySearch);
+    for (const mailbox of connectedMailboxes) {
+      for (const [attribute, label] of [
+        ["data-signature-mailbox", "Подпись"],
+        ["data-mailbox-settings", "Настройки"],
+        ["data-verify", "Проверить подключение"],
+        ["data-disconnect-mailbox", "Отвязать"],
+      ]) {
+        document
+          .querySelector(`[${attribute}="${mailbox.id}"]`)
+          ?.setAttribute("aria-label", `${label}: ${mailbox.email}`);
+      }
+    }
+  }
   const updateSelection = () => {
     const visible = [...document.querySelectorAll("[data-mailbox-row]")].filter(
       (row) => !row.hidden,
@@ -1045,6 +1156,11 @@ function mailboxes() {
     document.querySelectorAll("[data-mailbox-row]").forEach((row) => {
       row.hidden = !row.dataset.search.includes(value);
     });
+    const emptySearch = document.getElementById("mailbox-search-empty");
+    if (emptySearch)
+      emptySearch.hidden = [
+        ...document.querySelectorAll("[data-mailbox-row]"),
+      ].some((row) => !row.hidden);
     updateSelection();
   });
   document.querySelectorAll("[data-select-mailbox]").forEach((input) => {
@@ -1235,6 +1351,9 @@ async function renderMailboxDetail() {
       await renderMailboxDetail();
     });
   });
+  const detailContent = document.querySelector("#mailbox-detail-content");
+  detailContent.dataset.view = mailboxDetailTab;
+  detailContent.closest(".content").classList.add("mailbox-detail");
   if (mailboxDetailTab === "stats") renderMailboxStats(detail);
   if (mailboxDetailTab === "settings") renderMailboxSettings(m);
   if (mailboxDetailTab === "dns") await renderMailboxDNS(m);
@@ -1648,20 +1767,17 @@ async function showThread(t) {
   });
 }
 function analyticsBody(a) {
-  return `<div class="metrics">${[
-    ["Связались", a.contacted, "address-book"],
-    ["Отправлено", a.sent, "paper-plane"],
-    ["Ответили", a.replies, "comments"],
-    ["Открытия", a.opens, "eye"],
-    ["Недоставки", a.bounces, "triangle-exclamation"],
+  return `<section class="outreach-analytics"><h2 class="analytics-overview">Сводка <small>За всё время</small></h2><dl class="analytics-totals">${[
+    ["Связались", a.contacted],
+    ["Отправлено", a.sent],
+    ["Ответили", a.replies],
+    ["Открытия", a.opens],
+    ["Недоставки", a.bounces],
   ]
-    .map(
-      ([label, n, glyph]) =>
-        `<div class="metric"><div class="metric-label">${icon(glyph)}<span class="hint">${label}</span></div><strong>${n}</strong></div>`,
-    )
+    .map(([label, n]) => `<div><dt>${label}</dt><dd>${n ?? 0}</dd></div>`)
     .join(
       "",
-    )}</div>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel"><h2>Результаты шагов</h2><table><tr><th>Письмо</th><th class="num">Отправлено</th><th class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("")}</table></div><div class="panel table-scroll"><h2>Журнал · последние 200 событий</h2><table><tr><th>Время</th><th>Получатель</th><th>Тип</th><th>Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("")}</table></div><p class="hint">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p>`;
+    )}</dl>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
 }
 async function analytics() {
   const a = await api("/analytics?campaign=" + analyticsCampaign);

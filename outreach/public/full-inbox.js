@@ -108,7 +108,7 @@ export async function mountFullInbox({
     )
     .join(
       "",
-    )}<button data-refresh>Обновить</button></div><div class="panel full-mail-filters"><label>Ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Кампания<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label><label>Тип<select data-filter="kind">${opts(
+    )}<button data-refresh>Обновить</button></div><details class="full-mail-filter-disclosure"><summary>Фильтры и поиск<span data-filter-count></span></summary><div class="full-mail-filters"><label>Ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Кампания<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label><label>Тип<select data-filter="kind">${opts(
     [
       ["", "Все типы"],
       ["mail", "Обычные"],
@@ -118,7 +118,7 @@ export async function mountFullInbox({
       ["bounce", "Недоставка"],
     ],
     "",
-  )}</select></label><form data-search><label>Поиск<input name="search" type="search" placeholder="Отправитель, тема, текст"></label><button>Найти</button></form></div><div data-warnings role="status"></div><div class="full-mail-layout"><section class="panel full-mail-list" aria-label="Список писем"><div data-list></div><div class="actions" data-pages></div></section><section data-detail aria-label="Письмо"><div class="empty">Выберите письмо</div></section></div><section data-compose></section></div>`;
+  )}</select></label><form data-search><label>Поиск<input name="search" type="search" placeholder="Отправитель, тема, текст"></label><button>Найти</button></form></div></details><div data-warnings role="status"></div><section data-compose></section><div class="full-mail-layout"><section class="panel full-mail-list" aria-label="Список писем"><div data-list></div><div class="actions" data-pages></div></section><section data-detail aria-label="Письмо"><div class="empty">Выберите письмо</div></section></div></div>`;
   const find = (s) => root.querySelector(s);
   const list = find("[data-list]"),
     detail = find("[data-detail]");
@@ -146,12 +146,20 @@ export async function mountFullInbox({
         ],
         state.folder,
       );
-      find("[data-warnings]").innerHTML = (result.warnings || [])
-        .map(
-          (w) =>
-            `<div class="alert">${e(typeof w === "string" ? w : w.error || w.message || JSON.stringify(w))}</div>`,
-        )
-        .join("");
+      const warnings = result.warnings || [];
+      find("[data-warnings]").innerHTML = warnings.length
+        ? `<details class="full-mail-sync"><summary>Состояние синхронизации · ${warnings.length}</summary>${warnings.map((w) => `<p>${e(typeof w === "string" ? w : w.error || w.message || JSON.stringify(w))}</p>`).join("")}</details>`
+        : "";
+      const filterCount = [
+        state.mailboxId,
+        state.folder,
+        state.campaign,
+        state.kind,
+        state.search,
+      ].filter(Boolean).length;
+      find("[data-filter-count]").textContent = filterCount
+        ? ` · применено: ${filterCount}`
+        : "";
       list.innerHTML = items.length
         ? items
             .map(
@@ -202,7 +210,15 @@ export async function mountFullInbox({
     if (version !== detailVersion) return;
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
-    detail.innerHTML = `<article class="panel"><h2>${e(m.subject || "Без темы")}</h2><p><strong>От:</strong> ${e(m.from || m.mailboxEmail || "")}<br><strong>Кому:</strong> ${e((m.to || []).join(", "))}${m.cc?.length ? `<br><strong>Копия:</strong> ${e(m.cc.join(", "))}` : ""}</p><p class="hint">${e(date(m.created))} · ${e(m.mailboxEmail || "")} · ${e((m.folders || []).join(", "))}${m.status ? ` · ${e(label[m.status] || m.status)}` : ""}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Не прочитано" : "Прочитано"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div><div data-body></div><div class="actions">${(m.attachments || []).map((a) => `<a href="/api/mailbox/attachments/${encodeURIComponent(a.id)}" download="${e(a.name)}">${e(a.name)} (${Math.ceil(a.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions"><button data-reply>Ответить</button><button data-reply-all>Ответить всем</button><button data-forward>Переслать</button></div></article>`;
+    detail.innerHTML = `<article class="panel"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><h2>${e(m.subject || "Без темы")}</h2><p><strong>От:</strong> ${e(m.from || m.mailboxEmail || "")}<br><strong>Кому:</strong> ${e((m.to || []).join(", "))}${m.cc?.length ? `<br><strong>Копия:</strong> ${e(m.cc.join(", "))}` : ""}</p><p class="hint">${e(date(m.created))} · ${e(m.mailboxEmail || "")} · ${e((m.folders || []).join(", "))}${m.status ? ` · ${e(label[m.status] || m.status)}` : ""}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div><div data-body></div><div class="actions">${(m.attachments || []).map((a) => `<a href="/api/mailbox/attachments/${encodeURIComponent(a.id)}" download="${e(a.name)}">${e(a.name)} (${Math.ceil(a.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions"><button data-reply>Ответить</button><button data-reply-all>Ответить всем</button><button data-forward>Переслать</button></div></article>`;
+    detail.querySelector("[data-list-back]").onclick = () => {
+      find(".full-mail-list").scrollIntoView({ block: "start" });
+      find("[data-list] button")?.focus({ preventScroll: true });
+    };
+    if (globalThis.matchMedia?.("(max-width: 800px)").matches) {
+      detail.scrollIntoView({ block: "start" });
+      detail.querySelector("[data-list-back]").focus({ preventScroll: true });
+    }
     if (detached) {
       detail
         .querySelectorAll(
@@ -283,7 +299,7 @@ export async function mountFullInbox({
         const readButton = detail.querySelector('[data-mail-action="read"]');
         if (version === detailVersion && readButton) {
           readButton.dataset.mailAction = "unread";
-          readButton.textContent = "Не прочитано";
+          readButton.textContent = "Отметить непрочитанным";
         }
         await reload();
       } catch (err) {
@@ -292,6 +308,8 @@ export async function mountFullInbox({
     }
   }
 
+  let hasUnsavedCompose = () => false;
+  root.isDirtyFullInbox = () => hasUnsavedCompose();
   function openCompose(initial = {}) {
     if (compose) {
       notice(
@@ -329,6 +347,21 @@ export async function mountFullInbox({
         compose[name] = parseRecipients(form.elements[name].value);
       return { ...compose };
     };
+    const snapshot = () => {
+      const payload = read();
+      return JSON.stringify([
+        payload.mailboxId,
+        payload.to,
+        payload.cc,
+        payload.bcc,
+        payload.subject,
+        payload.body,
+        payload.format,
+        payload.attachments,
+      ]);
+    };
+    let savedSnapshot = snapshot();
+    hasUnsavedCompose = () => !!compose && snapshot() !== savedSnapshot;
     const renderAttachments = () => {
       form.querySelector("[data-attachments]").innerHTML = compose.attachments
         .map(
@@ -397,7 +430,16 @@ export async function mountFullInbox({
       compose = null;
       host.innerHTML = "";
     };
-    form.querySelector("[data-close]").onclick = close;
+    form.querySelector("[data-close]").onclick = () => {
+      if (
+        hasUnsavedCompose() &&
+        !confirm(
+          "Закрыть письмо без сохранения изменений? Чтобы сохранить текст, нажмите «Сохранить черновик».",
+        )
+      )
+        return;
+      close();
+    };
     form.querySelector("[data-save]").onclick = run(async () => {
       if (compose.locked || uploading) return;
       const payload = { ...read(), id: compose.draftId };
@@ -408,6 +450,7 @@ export async function mountFullInbox({
       try {
         const draft = await api("/mailbox/drafts", payload);
         compose.draftId = draft.id || draft.draft?.id || compose.draftId;
+        savedSnapshot = snapshot();
         notice("Черновик сохранён");
         await reload();
       } finally {
@@ -420,6 +463,8 @@ export async function mountFullInbox({
     if (compose.draftId)
       form.querySelector("[data-delete]").onclick = run(async () => {
         if (compose.locked || uploading) return;
+        if (!confirm("Удалить этот черновик? Восстановить его будет нельзя."))
+          return;
         const draftId = compose.draftId;
         compose.locked = true;
         Array.from(form.elements).forEach((element) => {
@@ -485,7 +530,10 @@ export async function mountFullInbox({
           form.querySelector("[data-close]").disabled = false;
       }
     };
-    host.scrollIntoView({ behavior: "smooth", block: "start" });
+    host.scrollIntoView({ block: "start" });
+    form
+      .querySelector(initial.mailboxId ? '[name="to"]' : '[name="mailboxId"]')
+      .focus({ preventScroll: true });
   }
 
   find("[data-new]").onclick = () => openCompose();
