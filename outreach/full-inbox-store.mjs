@@ -19,6 +19,7 @@ const safeHtml = (value) =>
   sanitize(String(value || "").slice(0, 200000), {
     allowedTags: [
       "p",
+      "a",
       "br",
       "div",
       "span",
@@ -45,7 +46,15 @@ const safeHtml = (value) =>
       "h3",
       "hr",
     ],
-    allowedAttributes: {},
+    allowedAttributes: { a: ["href", "target", "rel"] },
+    allowedSchemes: ["https", "http", "mailto"],
+    allowProtocolRelative: false,
+    transformTags: {
+      a: sanitize.simpleTransform("a", {
+        target: "_blank",
+        rel: "noopener noreferrer",
+      }),
+    },
   });
 function attachments(values = [], outgoing = false) {
   requireValue(
@@ -92,6 +101,9 @@ export class FullInboxStore {
   constructor(ownerStore) {
     this.owner = ownerStore;
     this.db = ownerStore.db;
+    this.db.function("chat_lower", { deterministic: true }, (value) =>
+      String(value || "").toLowerCase(),
+    );
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS full_inbox_messages(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),identity TEXT NOT NULL,subject TEXT NOT NULL,sender TEXT NOT NULL,created INTEGER NOT NULL,metadata TEXT NOT NULL,search_text TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'mail',campaign_id TEXT,legacy_id TEXT,read INTEGER NOT NULL DEFAULT 0,starred INTEGER NOT NULL DEFAULT 0,UNIQUE(mailbox_id,identity));
       CREATE INDEX IF NOT EXISTS full_inbox_created ON full_inbox_messages(created);
@@ -101,6 +113,7 @@ export class FullInboxStore {
       CREATE TABLE IF NOT EXISTS full_inbox_drafts(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),input TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS full_inbox_outgoing(message_id TEXT PRIMARY KEY REFERENCES messages(id),request_id TEXT NOT NULL UNIQUE,metadata TEXT NOT NULL,sent_copy_error TEXT,sent_copy_recorded INTEGER NOT NULL DEFAULT 0,attachment_count INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS full_inbox_reply_parent ON full_inbox_outgoing(json_extract(metadata,'$.replyToId'));
+      CREATE TABLE IF NOT EXISTS full_inbox_chat_labels(message_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS full_inbox_local_flags(message_id TEXT PRIMARY KEY REFERENCES messages(id),read INTEGER NOT NULL DEFAULT 1,starred INTEGER NOT NULL DEFAULT 0);
     `);
     if (
@@ -474,118 +487,220 @@ export class FullInboxStore {
     }
     return null;
   }
-  conversation(id) {
-    const thread = this.mailboxConversation(id);
-    if (!thread) return null;
-    const items = new Map(thread.items.map((item) => [item.id, item]));
-    const links = this.db
-      .prepare(`SELECT message_id AS child, json_extract(metadata,'$.replyToId') AS parent
-      FROM full_inbox_outgoing WHERE json_extract(metadata,'$.replyToId') IN (SELECT value FROM json_each(?))
-      OR message_id IN (SELECT value FROM json_each(?))`);
-    let added = thread.items;
-    while (added.length) {
-      const ids = json(added.map((item) => item.id));
-      added = [];
-      for (const { child, parent } of links.all(ids, ids)) {
-        for (const next of [child, parent]) {
-          if (!next || items.has(next)) continue;
-          for (const item of this.mailboxConversation(next)?.items || []) {
-            if (items.has(item.id)) continue;
-            items.set(item.id, item);
-            added.push(item);
-          }
+  // Build one lightweight index for both the chat list and detail. Message bodies
+  // and files are fetched only when opening a conversation or searching its text.
+  chatIndex() {
+    const revision = this.db
+      .prepare(
+        "SELECT total_changes() changes, data_version version FROM pragma_data_version",
+      )
+      .get();
+    if (
+      this.cachedChats?.changes === revision.changes &&
+      this.cachedChats.version === revision.version
+    )
+      return this.cachedChats;
+    const rows = this.db
+      .prepare(
+        `WITH mail AS (
+      SELECT f.id,f.mailbox_id,f.created,f.sender contact,f.subject,'in' direction,f.read,f.kind,f.campaign_id,m.lead_id,f.legacy_id,
+        coalesce(nullif(json_extract(f.metadata,'$.messageId'),''),m.message_id) rfc,
+        json_extract(f.metadata,'$.references') refs,json_extract(f.metadata,'$.inReplyTo') parent,m.parent legacy_parent,NULL explicit_parent,
+        json_extract(f.metadata,'$.type') mail_type
+        FROM full_inbox_messages f LEFT JOIN messages m ON m.id=f.legacy_id
+      UNION ALL
+      SELECT m.id,m.mailbox_id,m.created,m.recipient,m.subject,'out',1,m.kind,m.campaign_id,m.lead_id,NULL,m.message_id,
+        json_extract(o.metadata,'$.references'),json_extract(o.metadata,'$.inReplyTo'),m.parent,json_extract(o.metadata,'$.replyToId'),NULL
+        FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out')
+      SELECT mail.*,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
+      LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
+      )
+      .all();
+    const owners = new Map(),
+      missing = new Map(),
+      leads = new Map();
+    const parents = new Map(rows.map((r) => [r.id, r.id]));
+    const root = (id) => {
+      while (parents.get(id) !== id) {
+        const next = parents.get(id);
+        parents.set(id, parents.get(next));
+        id = next;
+      }
+      return id;
+    };
+    const join = (a, b) => parents.set(root(a), root(b));
+    const tokens = (value) =>
+      String(value || "").match(/<[^<>\s]+>/g) || (value ? [value] : []);
+    for (const r of rows) {
+      for (const token of new Set([
+        ...tokens(r.rfc),
+        "local:" + r.id,
+        ...(r.legacy_id ? ["local:" + r.legacy_id] : []),
+      ])) {
+        const key = r.mailbox_id + "|" + token;
+        owners.set(key, owners.has(key) ? null : r.id);
+      }
+      if (r.lead_id) {
+        if (leads.has(r.lead_id)) join(r.id, leads.get(r.lead_id));
+        else leads.set(r.lead_id, r.id);
+      }
+    }
+    for (const r of rows) {
+      if (parents.has(r.explicit_parent)) join(r.id, r.explicit_parent);
+      const refs = [
+        ...parse(r.refs, []).flatMap(tokens),
+        ...tokens(r.parent),
+        ...tokens(r.legacy_parent),
+      ];
+      if (r.legacy_parent) refs.push("local:" + r.legacy_parent);
+      for (const ref of refs) {
+        const key = r.mailbox_id + "|" + ref;
+        if (owners.get(key)) join(r.id, owners.get(key));
+        else if (!owners.has(key)) {
+          if (missing.has(key)) join(r.id, missing.get(key));
+          else missing.set(key, r.id);
         }
       }
     }
+    const threads = new Map(),
+      byId = new Map();
+    for (const row of rows) {
+      const key = root(row.id);
+      if (!threads.has(key)) threads.set(key, []);
+      const group = threads.get(key);
+      group.push(row);
+      byId.set(row.id, group);
+    }
+    this.cachedChats = { ...revision, threads, byId };
+    return this.cachedChats;
+  }
+  chatSummary(rows) {
+    const incoming = rows.filter((r) => r.direction === "in"),
+      last = rows.at(-1);
+    const campaign = rows.find((r) => r.campaign_id);
+    const explicit = rows.reduce(
+      (best, r) =>
+        r.chat_label && (!best || r.label_time >= best.label_time) ? r : best,
+      null,
+    );
+    const peer = (incoming.at(-1) || last).contact || "";
+    const contact = (peer.match(/<([^<>]+)>/)?.[1] || peer).trim();
+    const automatic = incoming.some(
+      (r) => r.kind === "auto" || r.mail_type === "auto",
+    );
+    const legacy = rows.find((r) => r.legacy_label)?.legacy_label;
     return {
-      ...thread,
-      items: [...items.values()].sort(
-        (a, b) => a.created - b.created || a.id.localeCompare(b.id),
-      ),
+      id: (incoming.at(-1) || last).id,
+      contact,
+      subject: last.subject,
+      created: last.created,
+      campaignId: campaign?.campaign_id || "",
+      status: explicit?.chat_label || legacy || (automatic ? "auto" : "new"),
+      read: incoming.every((r) => r.read),
+      bucket: campaign && incoming.length ? "answers" : "other",
     };
   }
-  mailboxConversation(id) {
-    const selected = this.get(id);
-    if (!selected) return null;
-    // Only explicit threading headers or stored parent links join a conversation.
-    // Subject/participants alone can refer to unrelated mail and are never sufficient.
-    const rows = this.db
-      .prepare(
-        `SELECT f.id,f.created,json_object(
-      'messageId',json_extract(f.metadata,'$.messageId'),
-      'references',json(coalesce(json_extract(f.metadata,'$.references'),'[]')),
-      'inReplyTo',json_extract(f.metadata,'$.inReplyTo'),
-      'replyToId',json_extract(f.metadata,'$.replyToId')) metadata,f.legacy_id,m.parent,m.message_id
-      FROM full_inbox_messages f LEFT JOIN messages m ON m.id=f.legacy_id
-      WHERE f.mailbox_id=?
-      UNION ALL SELECT m.id,m.created,json_object(
-      'messageId',json_extract(o.metadata,'$.messageId'),
-      'references',json(coalesce(json_extract(o.metadata,'$.references'),'[]')),
-      'inReplyTo',json_extract(o.metadata,'$.inReplyTo'),
-      'replyToId',json_extract(o.metadata,'$.replyToId')),NULL,m.parent,m.message_id
-      FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id
-      WHERE m.mailbox_id=? AND m.direction='out'`,
+  chats(filters = {}) {
+    const counts = { answers: 0, other: 0 },
+      results = [];
+    const needle = String(filters.search || "")
+      .trim()
+      .toLowerCase()
+      .slice(0, 1000);
+    const matches = needle
+      ? new Set(
+          this.db
+            .prepare(
+              `SELECT id FROM full_inbox_messages WHERE instr(chat_lower(search_text),?)>0 UNION ALL SELECT id FROM messages WHERE direction='out' AND instr(chat_lower(body||char(10)||subject||char(10)||recipient),?)>0`,
+            )
+            .all(needle, needle)
+            .map((r) => r.id),
+        )
+      : null;
+    const boxes = String(filters.chatMailbox || "")
+      .split(",")
+      .filter(Boolean);
+    const campaigns = String(filters.chatCampaign || "")
+      .split(",")
+      .filter(Boolean);
+    const statuses = String(filters.status || "")
+      .split(",")
+      .filter(Boolean);
+    for (const rows of this.chatIndex().threads.values()) {
+      if (
+        !rows.some((r) => r.direction === "in") ||
+        (boxes.length && !rows.some((r) => boxes.includes(r.mailbox_id)))
       )
-      .all(selected.mailboxId, selected.mailboxId);
-    const headers = (value) =>
-      String(value || "").match(/<[^<>\s]+>/g) ||
-      (value ? [String(value).trim()] : []);
-    const nodes = rows.map((row) => {
-      const meta = parse(row.metadata);
-      return {
-        ...row,
-        ids: headers(meta.messageId || row.message_id),
-        refs: [
-          ...new Set([
-            ...(meta.references || []).flatMap(headers),
-            ...headers(meta.inReplyTo),
-            ...headers(row.parent),
-            ...(row.parent ? ["local:" + row.parent] : []),
-            ...(meta.replyToId ? ["local:" + meta.replyToId] : []),
-          ]),
-        ],
-      };
-    });
-    const owners = new Map();
-    for (const row of nodes)
-      for (const token of [
-        ...row.ids,
-        "local:" + row.id,
-        ...(row.legacy_id ? ["local:" + row.legacy_id] : []),
-      ]) {
-        const bucket = owners.get(token) || [];
-        bucket.push(row.id);
-        owners.set(token, bucket);
-      }
-    const edges = new Map(nodes.map((row) => [row.id, new Set()]));
-    const missing = new Map();
-    const link = (a, b) => {
-      edges.get(a).add(b);
-      edges.get(b).add(a);
+        continue;
+      const chat = this.chatSummary(rows);
+      if (
+        (campaigns.length && !campaigns.includes(chat.campaignId)) ||
+        (filters.unread === "1" && chat.read) ||
+        (statuses.length && !statuses.includes(chat.status)) ||
+        (matches && !rows.some((r) => matches.has(r.id)))
+      )
+        continue;
+      if (!chat.read) counts[chat.bucket]++;
+      if (chat.bucket === (filters.view === "other" ? "other" : "answers"))
+        results.push(chat);
+    }
+    results.sort((a, b) => b.created - a.created || b.id.localeCompare(a.id));
+    const pageSize = Math.min(
+      100,
+      Math.max(1, Math.trunc(Number(filters.pageSize)) || 50),
+    );
+    const page = Math.min(
+      Math.max(1, Math.ceil(results.length / pageSize)),
+      Math.max(1, Math.trunc(Number(filters.page)) || 1),
+    );
+    return {
+      items: results.slice((page - 1) * pageSize, page * pageSize),
+      total: results.length,
+      page,
+      pageSize,
+      counts,
     };
-    for (const row of nodes)
-      for (const ref of row.refs) {
-        const matches = owners.get(ref);
-        if (matches?.length === 1) link(row.id, matches[0]);
-        else if (!matches) {
-          if (missing.has(ref)) link(row.id, missing.get(ref));
-          else missing.set(ref, row.id);
-        }
-      }
-    const seen = new Set([id]),
-      queue = [id];
-    for (let i = 0; i < queue.length; i++)
-      for (const next of edges.get(queue[i]) || []) {
-        if (!seen.has(next)) {
-          seen.add(next);
-          queue.push(next);
-        }
-      }
-    const items = nodes
-      .filter((row) => seen.has(row.id))
-      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
-      .map((row) => this.get(row.id));
-    return { selectedId: id, mailboxId: selected.mailboxId, items };
+  }
+  changeChat(id, action, status) {
+    const rows = this.chatIndex().byId.get(id);
+    requireValue(rows, "Переписка не найдена");
+    const chat = this.chatSummary(rows);
+    if (action === "block") {
+      this.owner.transaction(() => this.owner.suppress(chat.contact, "inbox"));
+      return { blocked: true };
+    }
+    requireValue(
+      action === "status" &&
+        ["new", "interested", "not_interested", "closed", "auto"].includes(
+          status,
+        ),
+      "Неизвестный статус диалога",
+    );
+    this.owner.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO full_inbox_chat_labels VALUES(?,?,?) ON CONFLICT(message_id) DO UPDATE SET status=excluded.status,updated=excluded.updated",
+        )
+        .run(id, status, Date.now());
+      const lead = rows.find((r) => r.lead_id);
+      if (lead) this.owner.label(lead.lead_id, status);
+    });
+    return { status };
+  }
+  conversation(id) {
+    const rows = this.chatIndex().byId.get(id);
+    if (!rows) return null;
+    const selected = rows.find((r) => r.id === id);
+    const chat = this.chatSummary(rows);
+    const blocked = !!this.db
+      .prepare("SELECT 1 FROM suppressions WHERE email=?")
+      .get(chat.contact.toLowerCase());
+    return {
+      selectedId: id,
+      mailboxId: selected.mailbox_id,
+      chat: { ...chat, blocked },
+      items: rows.map((r) => this.get(r.id)),
+    };
   }
   sentItem(row) {
     const extra = this.db
@@ -763,6 +878,8 @@ export class FullInboxStore {
       "Текст письма: максимум 200000 символов",
     );
     let files = attachments(input.attachments, true);
+    const uploadedCount = files.length;
+    let forwardAttachmentIds;
     if (input.forwardId) {
       const source = this.get(input.forwardId);
       requireValue(source, "Исходное письмо не найдено");
@@ -772,7 +889,21 @@ export class FullInboxStore {
         body.length <= 200000,
         "Текст письма: максимум 200000 символов",
       );
+      if (input.forwardAttachmentIds !== undefined) {
+        requireValue(
+          Array.isArray(input.forwardAttachmentIds) &&
+            input.forwardAttachmentIds.every((id) =>
+              source.attachments.some((file) => file.id === id),
+            ),
+          "Вложение исходного письма не найдено",
+        );
+        forwardAttachmentIds = [...new Set(input.forwardAttachmentIds)];
+      }
       const originals = (source.attachments || [])
+        .filter(
+          (file) =>
+            !forwardAttachmentIds || forwardAttachmentIds.includes(file.id),
+        )
         .map((v) => this.attachment(v.id))
         .filter(Boolean);
       for (const original of originals)
@@ -783,6 +914,8 @@ export class FullInboxStore {
         )
           files.push(original);
       files = attachments(files);
+      if (!sending && forwardAttachmentIds)
+        files = files.slice(0, uploadedCount);
     }
     const value = {
       mailboxId: mailbox.id,
@@ -798,6 +931,7 @@ export class FullInboxStore {
       })),
       replyToId: input.replyToId || null,
       forwardId: input.forwardId || null,
+      ...(forwardAttachmentIds ? { forwardAttachmentIds } : {}),
       replyAll: !!input.replyAll,
     };
     for (const id of [value.replyToId, value.forwardId].filter(Boolean))

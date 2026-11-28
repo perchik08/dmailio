@@ -1514,7 +1514,7 @@ export class Store {
   }
   label(id, status) {
     requireValue(
-      ["new", "interested", "closed", "not_interested"].includes(status),
+      ["new", "interested", "closed", "not_interested", "auto"].includes(status),
       "Статус диалога",
     );
     this.db

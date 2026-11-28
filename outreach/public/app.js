@@ -313,7 +313,9 @@ function shell(body) {
           ? `#marketing/${page.slice("marketing-".length)}`
           : page === "lead-lists"
             ? "#lists"
-            : "";
+            : page === "inbox"
+              ? "#inbox"
+              : "";
         history.pushState(null, "", location.pathname + location.search + hash);
         await refresh();
       })),
@@ -338,6 +340,10 @@ function login() {
 async function refresh() {
   progressRevision++;
   state = await api("/state");
+  if (location.hash === "#inbox") {
+    page = "inbox";
+    current = null;
+  }
   if (location.hash.startsWith("#marketing/")) {
     current = null;
     page = location.hash.startsWith("#marketing/senders")
@@ -631,15 +637,7 @@ function campaigns() {
   document.querySelectorAll("[data-campaign]").forEach(
     (b) =>
       (b.onclick = action(async () => {
-        progressRevision++;
-        current = await api("/campaigns/" + b.dataset.campaign);
-        beginDraft();
-        activeTab = "leads";
-        stepIndex = 0;
-        importCSV = "";
-        parsed = null;
-        importSession = null;
-        renderCampaign();
+        await openInboxCampaign(b.dataset.campaign);
       })),
   );
 }
@@ -2012,11 +2010,26 @@ function mailboxDialog(
     }
   });
 }
+async function openInboxCampaign(id) {
+  if (location.hash === "#inbox")
+    history.pushState(null, "", location.pathname + location.search);
+  page = "campaigns";
+  progressRevision++;
+  current = await api("/campaigns/" + id);
+  beginDraft();
+  activeTab = "leads";
+  stepIndex = 0;
+  importCSV = "";
+  parsed = null;
+  importSession = null;
+  renderCampaign();
+}
 async function inbox() {
   shell('<div id="full-mail-root"></div>');
   await mountFullInbox({
     api,
     root: document.querySelector("#full-mail-root"),
+    openCampaign: openInboxCampaign,
     mailboxes: state.mailboxes,
     campaigns: state.campaigns,
     escape,

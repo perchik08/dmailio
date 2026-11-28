@@ -476,3 +476,111 @@ test("conversation does not merge unlinked duplicate message IDs and handles mis
     new Set([b.id, c.id]),
   );
 });
+
+test("chat search, classification, unread counts and labels work across a whole thread before pagination", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const first = inbox.capture(
+    mailbox.id,
+    incoming("first", {
+      from: "Анна <anna@example.com>",
+      subject: "План",
+      text: "Отчёт",
+      messageId: "<root@thread>",
+      uid: 51,
+    }),
+  ).id;
+  const last = inbox.capture(
+    mailbox.id,
+    incoming("last", {
+      from: "Анна <anna@example.com>",
+      references: ["<root@thread>"],
+      uid: 52,
+      internalDate: 2000,
+      flags: ["\\Seen"],
+    }),
+  ).id;
+  const ordinary = inbox.capture(
+    mailbox.id,
+    incoming("other", {
+      from: "different@example.com",
+      uid: 53,
+      messageId: "<ordinary@test>",
+    }),
+  ).id;
+  owner.db
+    .prepare(
+      "UPDATE full_inbox_messages SET campaign_id=?,kind='auto' WHERE id=?",
+    )
+    .run("campaign", first);
+  const list = inbox.chats({
+    view: "answers",
+    search: "ОТЧЁТ",
+    chatCampaign: "campaign,second",
+    chatMailbox: mailbox.id,
+    pageSize: 1,
+  });
+  assert.equal(list.total, 1);
+  assert.equal(list.items[0].id, last);
+  assert.equal(list.counts.answers, 1);
+  assert.equal(list.items[0].status, "auto");
+  assert.deepEqual(
+    inbox.chats({ view: "other" }).items.map((i) => i.id),
+    [ordinary],
+  );
+  inbox.changeChat(last, "status", "interested");
+  assert.equal(inbox.conversation(first).chat.status, "interested");
+  assert.equal(
+    inbox.chats({ view: "answers", status: "interested", unread: "1" }).total,
+    1,
+  );
+  inbox.setLocalFlags(first, { read: true });
+  assert.equal(inbox.chats({ view: "answers", unread: "1" }).total, 0);
+  assert.equal(
+    inbox.chats({ view: "answers", chatMailbox: "absent" }).total,
+    0,
+  );
+  inbox.changeChat(first, "block");
+  assert.equal(inbox.conversation(last).chat.blocked, true);
+  assert.equal(
+    owner.db
+      .prepare("SELECT reason FROM suppressions WHERE email='anna@example.com'")
+      .get().reason,
+    "inbox",
+  );
+});
+
+test("a forward draft remembers exactly which original attachments to send", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("with-files", {
+      attachments: ["a.txt", "b.txt"].map((name) => ({
+        name,
+        type: "text/plain",
+        data: Buffer.from(name),
+      })),
+    }),
+  );
+  const [keep, omit] = inbox.get(parent.id).attachments;
+  const draft = inbox.saveDraft({
+    mailboxId: mailbox.id,
+    to: ["peer@example.com"],
+    forwardId: parent.id,
+    forwardAttachmentIds: [keep.id],
+    body: "FYI",
+  });
+  assert.deepEqual(draft.forwardAttachmentIds, [keep.id]);
+  assert.deepEqual(draft.attachments, []);
+  assert.throws(() =>
+    inbox.validateInput({ ...draft, forwardAttachmentIds: ["unknown"] }, true),
+  );
+  const sent = inbox.reserveOutgoing(
+    { ...draft, draftId: draft.id, requestId: "forward-file" },
+    100000,
+  );
+  assert.deepEqual(
+    inbox.outgoing(sent.id).attachments.map((f) => f.name),
+    [keep.name],
+  );
+  assert.notEqual(keep.name, omit.name);
+});
