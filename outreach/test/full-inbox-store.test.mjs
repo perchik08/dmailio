@@ -343,3 +343,99 @@ test("legacy inbox survives additive backfill, campaign annotations and private 
   assert.equal(result.warnings.length, 2);
   assert.equal(JSON.stringify(result).includes("secret"), false);
 });
+
+test("conversation joins RFC-linked messages across folders and local replies, not equal subjects or other mailboxes", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const a = inbox.capture(
+    mailbox.id,
+    incoming("thread-a", {
+      messageId: "<root@thread>",
+      uid: 301,
+      internalDate: 1000,
+    }),
+  );
+  const b = inbox.capture(
+    mailbox.id,
+    incoming("thread-b", {
+      messageId: "<child@thread>",
+      references: ["<root@thread>"],
+      uid: 302,
+      folder: "Archive",
+      internalDate: 2000,
+    }),
+  );
+  inbox.capture(
+    mailbox.id,
+    incoming("unrelated", {
+      messageId: "<unrelated@thread>",
+      uid: 303,
+      internalDate: 3000,
+    }),
+  );
+  const reply = inbox.reserveOutgoing(
+    {
+      mailboxId: mailbox.id,
+      to: ["friend@example.com"],
+      subject: "Re: Invoice",
+      body: "Reply",
+      replyToId: b.id,
+      requestId: "conversation-reply",
+    },
+    4000,
+  );
+  const result = inbox.conversation(b.id);
+  assert.deepEqual(
+    result.items.map((m) => m.id),
+    [a.id, b.id, reply.id],
+  );
+  assert.equal(result.selectedId, b.id);
+  assert.equal(result.mailboxId, mailbox.id);
+  assert.equal(inbox.conversation("missing"), null);
+  const other = owner.saveMailbox({
+    ...owner.mailbox(mailbox.id, true),
+    id: undefined,
+    email: "other@example.com",
+  });
+  const separate = inbox.capture(
+    other.id,
+    incoming("foreign", {
+      messageId: "<root@thread>",
+      references: ["<child@thread>"],
+      uid: 1,
+    }),
+  );
+  assert.deepEqual(
+    inbox.conversation(separate.id).items.map((m) => m.id),
+    [separate.id],
+  );
+});
+
+test("conversation does not merge unlinked duplicate message IDs and handles missing root references", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const a = inbox.capture(mailbox.id, incoming("dup-a", { uid: 401 }));
+  inbox.capture(mailbox.id, incoming("dup-b", { uid: 402 }));
+  assert.deepEqual(
+    inbox.conversation(a.id).items.map((m) => m.id),
+    [a.id],
+  );
+  const b = inbox.capture(
+    mailbox.id,
+    incoming("sibling-a", {
+      uid: 403,
+      messageId: "<sibling-a@test>",
+      references: ["<missing-root@test>"],
+    }),
+  );
+  const c = inbox.capture(
+    mailbox.id,
+    incoming("sibling-b", {
+      uid: 404,
+      messageId: "<sibling-b@test>",
+      inReplyTo: "<missing-root@test>",
+    }),
+  );
+  assert.deepEqual(
+    new Set(inbox.conversation(b.id).items.map((m) => m.id)),
+    new Set([b.id, c.id]),
+  );
+});

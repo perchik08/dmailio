@@ -161,3 +161,161 @@
     flex: 1 1 auto;
   }
 }
+/* Conversation reading keeps the reply directly after the chronological history. */
+.full-mail-conversation-turns {
+  display: grid;
+  gap: 0;
+}
+.full-mail-turn {
+  min-width: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border, #e5e7eb);
+}
+.full-mail-turn > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.full-mail-turn > header strong {
+  overflow-wrap: anywhere;
+}
+.full-mail-turn time {
+  color: var(--muted, #626879);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.full-mail-turn.outgoing > header strong {
+  color: #4039a4;
+}
+.full-mail-envelope {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted, #626879);
+}
+.full-mail-envelope summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.full-mail-turn .full-mail-body {
+  min-height: 100px;
+  height: 110px;
+  resize: vertical;
+}
+.full-mail-turn .full-mail-text {
+  padding: 14px 0;
+  line-height: 1.65;
+}
+.full-mail-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.full-mail-turn-actions {
+  margin-top: 8px;
+}
+.full-mail-inline-reply {
+  border-top: 1px solid var(--border, #e5e7eb);
+  margin-top: 16px;
+}
+.full-mail-inline-reply .full-mail-compose {
+  border: 0;
+  border-radius: 0;
+  gap: 7px;
+  padding: 12px 0 0;
+  margin: 0;
+}
+.full-mail-inline-reply h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.full-mail-inline-reply .hint {
+  margin: 0;
+}
+.full-mail-reply-options {
+  min-width: 0;
+}
+.full-mail-reply-options summary {
+  cursor: pointer;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.full-mail-reply-options label {
+  margin-top: 10px;
+}
+.full-mail-inline-reply textarea {
+  min-height: 82px;
+}
+.full-mail-list [aria-current="true"] {
+  background: #e9e7ff;
+}
+.full-inbox [data-detail] > article > .actions {
+  margin-block: 12px;
+}
+@media (min-width: 801px) {
+  .full-inbox [data-detail] {
+    max-height: calc(100vh - 250px);
+    min-height: 480px;
+    overflow-y: auto;
+    padding-right: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: #a1a5b5 transparent;
+  }
+}
+@media (max-width: 800px) {
+  .full-mail-turn > header {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .full-mail-turn time {
+    white-space: normal;
+  }
+  .full-inbox .full-mail-inline-reply .full-mail-compose {
+    padding-inline: 0;
+  }
+}
+.full-mail-turn > summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+.full-mail-turn > summary > header {
+  display: inline-flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  width: calc(100% - 24px);
+  vertical-align: top;
+}
+.full-mail-turn-preview {
+  display: block;
+  font-size: 13px;
+  color: var(--muted, #626879);
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.full-mail-turn[open] > summary .full-mail-turn-preview {
+  display: none;
+}
+.full-mail-message-actions {
+  margin-block: 10px;
+  font-size: 13px;
+}
+.full-mail-message-actions > summary {
+  cursor: pointer;
+}
+.full-mail-message-actions .actions {
+  margin-top: 8px;
+}
+@media (max-width: 800px) {
+  .full-mail-turn > summary > header {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
+.full-mail-inline-reply [data-send-status]:empty,
+.full-mail-inline-reply [data-attachments]:empty {
+  display: none;
+}

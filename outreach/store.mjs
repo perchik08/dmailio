@@ -1500,7 +1500,60 @@ export class Store {
       );
     });
   }
-  analytics(campaign = "", since = 0) {
+  analyticsDaily(campaign = "", days = 30, now = Date.now()) {
+    requireValue([7, 30].includes(days), "Период должен быть 7 или 30 дней");
+    const day = 86400000;
+    const today = Math.floor(now / day) * day;
+    const since = today - (days - 1) * day;
+    const buckets = Array.from({ length: days }, (_, index) => ({
+      date: new Date(since + index * day).toISOString().slice(0, 10),
+      sent: 0,
+      replies: 0,
+      opens: 0,
+      clicks: 0,
+      bounces: 0,
+      errors: 0,
+    }));
+    // Aggregate inside SQLite: at most one returned row per UTC day, regardless
+    // of the number of messages or tracking events in the selected period.
+    const totals = this.db
+      .prepare(
+        `WITH
+      bounds AS (SELECT ? AS campaign, ? AS since, ? AS until),
+      scoped AS (
+        SELECT m.* FROM messages m, bounds b
+        WHERE m.campaign_id IS NOT NULL
+          AND m.kind NOT IN ('warmup','marketing','marketing_test')
+          AND (b.campaign='' OR m.campaign_id=b.campaign)
+          AND ((m.created BETWEEN b.since AND b.until)
+            OR (coalesce(m.sent,m.created) BETWEEN b.since AND b.until))
+      ),
+      observations AS (
+        SELECT coalesce(sent,created) AS timestamp,'sent' AS metric FROM scoped
+          WHERE direction='out' AND status='sent'
+        UNION ALL SELECT created,'replies' FROM scoped WHERE direction='in' AND kind='reply'
+        UNION ALL SELECT created,'bounces' FROM scoped WHERE kind='bounce'
+        UNION ALL SELECT created,'errors' FROM scoped WHERE status='failed'
+        UNION ALL SELECT e.created, CASE e.kind WHEN 'open' THEN 'opens' ELSE 'clicks' END
+          FROM events e JOIN messages m ON m.id=e.message_id, bounds b
+          WHERE e.kind IN ('open','click') AND m.kind='campaign'
+            AND (b.campaign='' OR m.campaign_id=b.campaign)
+            AND e.created BETWEEN b.since AND b.until
+      )
+      SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch') AS date,
+        sum(metric='sent') AS sent, sum(metric='replies') AS replies,
+        sum(metric='opens') AS opens, sum(metric='clicks') AS clicks,
+        sum(metric='bounces') AS bounces, sum(metric='errors') AS errors
+      FROM observations, bounds b WHERE timestamp BETWEEN b.since AND b.until
+      GROUP BY date ORDER BY date`,
+      )
+      .all(campaign, since, now);
+    const byDate = new Map(totals.map((row) => [row.date, row]));
+    for (const bucket of buckets)
+      Object.assign(bucket, byDate.get(bucket.date));
+    return buckets;
+  }
+  analytics(campaign = "", since = 0, days = 30) {
     const rows = this.db
       .prepare(
         "SELECT m.*,l.email FROM messages m LEFT JOIN leads l ON l.id=m.lead_id WHERE kind NOT IN ('warmup','marketing','marketing_test') AND (?='' OR m.campaign_id=?) AND m.created>=? ORDER BY m.created DESC",
@@ -1513,6 +1566,9 @@ export class Store {
       (m) => m.direction === "in" && m.kind === "reply",
     );
     return {
+      daily: this.analyticsDaily(campaign, days),
+      days,
+      timezone: "UTC",
       sent: sent.length,
       contacted: new Set(sent.map((m) => m.lead_id)).size,
       replies: new Set(replies.map((m) => m.lead_id)).size,

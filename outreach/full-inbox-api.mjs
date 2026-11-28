@@ -18,6 +18,14 @@ export async function handleFullInbox({
     send(inbox.list(Object.fromEntries(url.searchParams)));
     return true;
   }
+  const conversation = path.match(
+    /^\/api\/mailbox\/messages\/([^/]+)\/conversation$/,
+  );
+  if (conversation && method === "GET") {
+    const result = inbox.conversation(decodeURIComponent(conversation[1]));
+    send(result || { error: "Письмо не найдено" }, result ? 200 : 404);
+    return true;
+  }
   const message = path.match(
     /^\/api\/mailbox\/messages\/([^/]+)(?:\/(action))?$/,
   );

@@ -2,7 +2,11 @@ import { mountEditor } from "/editor.js";
 import { mountFullInbox } from "/full-inbox.js";
 import { mountMarketing } from "/marketing/index.js";
 import { mountLeads } from "/leads.js";
-import { renderSequenceSidebar, updateSequenceDelay } from "/sequence.js";
+import {
+  dayUnit,
+  renderSequenceSidebar,
+  updateSequenceDelay,
+} from "/sequence.js";
 import {
   fileToImportPayload,
   importTargets,
@@ -99,6 +103,7 @@ let state = { mailboxes: [], campaigns: [] },
   inboxCampaign = "",
   threadId = "",
   analyticsCampaign = "",
+  analyticsDays = 30,
   selectedMailboxes = new Set(),
   mailboxDetailId = "",
   mailboxDetailTab = "stats";
@@ -964,7 +969,7 @@ function renderCampaign() {
         "Подпись Отправителя",
       ]),
     ];
-    box.innerHTML = `<div class="steps"><aside>${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor"><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label><label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>Предпросмотр сохранённой версии</button></div></div></div>`;
+    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label><label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>Предпросмотр сохранённой версии</button></div></div></div>`;
     const bodyEditor = mountEditor(document.querySelector("#body"), {
       api,
       notify: notice,
@@ -989,8 +994,30 @@ function renderCampaign() {
           readEditor();
           stepIndex = Number(b.dataset.step);
           renderCampaign();
+          if (window.matchMedia("(max-width: 720px)").matches)
+            document.querySelector("#sequence-editor h2")?.focus();
+          else
+            document
+              .querySelector(`[data-step="${stepIndex}"]`)
+              ?.focus({ preventScroll: true });
         }),
     );
+    box.querySelector("#subject").addEventListener("input", (event) => {
+      const text =
+        event.target.value ||
+        (stepIndex ? "Тема предыдущего письма" : "Без темы");
+      const preview = box.querySelector(
+        ".sequence-card.selected .sequence-subject",
+      );
+      if (preview) preview.textContent = preview.title = text;
+    });
+    box.querySelectorAll("[data-step-delay]").forEach((input) => {
+      input.addEventListener("input", () => {
+        if (input.value && input.validity.valid)
+          input.parentElement.querySelector("[data-day-unit]").textContent =
+            dayUnit(Number(input.value));
+      });
+    });
     document.querySelectorAll("[data-variable]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -1027,7 +1054,7 @@ function renderCampaign() {
       ? "<p>Загрузка…</p>"
       : "<p>Сохраните кампанию.</p>";
     if (current.id)
-      api("/analytics?campaign=" + current.id)
+      api("/analytics?campaign=" + current.id + "&days=" + analyticsDays)
         .then((a) => {
           if (document.querySelector("#campaign-content") === box)
             box.innerHTML = analyticsBody(a);
@@ -1766,6 +1793,57 @@ async function showThread(t) {
     await showThread(t);
   });
 }
+function analyticsChart(a) {
+  if (!a.daily?.length) return "";
+  const series = [
+    ["sent", "Отправлено", "#444cd6"],
+    ["replies", "Ответы", "#237b62"],
+    ["opens", "Открытия", "#bd7720"],
+    ["clicks", "Переходы", "#9461b7"],
+    ["bounces", "Недоставки", "#cc4b58"],
+    ["errors", "Ошибки", "#637085"],
+  ];
+  const max = Math.max(
+    1,
+    ...a.daily.flatMap((day) => series.map(([key]) => day[key] || 0)),
+  );
+  const height = 226,
+    top = 14,
+    bottom = 36;
+  const x = (index) => 8 + (85 * index) / Math.max(1, a.daily.length - 1);
+  const y = (value) =>
+    height - bottom - (value / max) * (height - top - bottom);
+  const ticks = [...new Set([0, Math.ceil(max / 2), max])];
+  const guides = ticks
+    .map(
+      (tick) =>
+        `<line x1="8%" x2="93%" y1="${y(tick)}" y2="${y(tick)}" stroke="#e5e7ef"/><text x="6%" y="${y(tick) + 4}" text-anchor="end">${tick}</text>`,
+    )
+    .join("");
+  const plots = series
+    .map(([key, label, color]) => {
+      const points = a.daily
+        .map((day, i) => x(i) + "," + y(day[key]))
+        .join(" ");
+      const marks = a.daily
+        .map((day, i) =>
+          day[key]
+            ? `<circle cx="${x(i)}%" cy="${y(day[key])}" r="3" fill="${color}"><title>${day.date} · ${label} — ${day[key]}</title></circle>`
+            : "",
+        )
+        .join("");
+      return `<svg width="100%" height="${height}" viewBox="0 0 100 ${height}" preserveAspectRatio="none"><polyline points="${points}" stroke="${color}" vector-effect="non-scaling-stroke" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>${marks}`;
+    })
+    .join("");
+  const dates = [0, 1, 2, 3]
+    .map((i) => {
+      const index = Math.round((i * (a.daily.length - 1)) / 3);
+      const date = a.daily[index].date;
+      return `<text x="${x(index)}%" y="${height - 12}" text-anchor="middle">${date.slice(8)}.${date.slice(5, 7)}</text>`;
+    })
+    .join("");
+  return `<section class="panel analytics-history"><div class="analytics-section-head"><div><h2>Динамика отправок</h2><p class="hint">За последние ${a.days} дней · по дням UTC</p></div><div class="analytics-period" role="group" aria-label="Период графика"><button type="button" data-analytics-days="7" aria-pressed="${a.days === 7}">7 дней</button><button type="button" data-analytics-days="30" aria-pressed="${a.days === 30}">30 дней</button></div></div><div class="analytics-legend">${series.map(([key, label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join("")}</div><div class="analytics-chart-scroll"><svg class="analytics-chart" width="100%" height="${height}" role="img" aria-label="Динамика за ${a.days} дней. Точные значения доступны в таблице под графиком.">${guides}${plots}${dates}</svg></div>${a.daily.every((day) => series.every(([key]) => !day[key])) ? '<p class="hint">За выбранный период событий нет.</p>' : ""}<details class="analytics-data"><summary>Данные графика</summary><div class="table-scroll"><table><caption class="sr-only">Ежедневные события UTC</caption><thead><tr><th scope="col">Дата</th>${series.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead><tbody>${a.daily.map((day) => `<tr><th scope="row">${day.date}</th>${series.map(([key]) => `<td>${day[key] || 0}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details><p class="hint">Отправки — принятые SMTP сообщения по времени отправки; ответы — полученные сообщения. Открытия и переходы — первые зафиксированные события для каждого сообщения. Недоставки — полученные уведомления. Ошибки — неотправленные сообщения по дате создания: отдельное время ошибки не сохраняется. Прогрев и маркетинговые рассылки исключены.</p></section>`;
+}
 function analyticsBody(a) {
   return `<section class="outreach-analytics"><h2 class="analytics-overview">Сводка <small>За всё время</small></h2><dl class="analytics-totals">${[
     ["Связались", a.contacted],
@@ -1777,10 +1855,18 @@ function analyticsBody(a) {
     .map(([label, n]) => `<div><dt>${label}</dt><dd>${n ?? 0}</dd></div>`)
     .join(
       "",
-    )}</dl>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
+    )}</dl>${analyticsChart(a)}${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
 }
 async function analytics() {
-  const a = await api("/analytics?campaign=" + analyticsCampaign);
+  const campaign = analyticsCampaign;
+  const days = analyticsDays;
+  const a = await api("/analytics?campaign=" + campaign + "&days=" + days);
+  if (
+    page !== "analytics" ||
+    campaign !== analyticsCampaign ||
+    days !== analyticsDays
+  )
+    return;
   shell(
     `<div class="top"><h1>Аналитика</h1><div class="row">${campaignFilter("analytics-filter", analyticsCampaign)}<button id="export" class="icon-button">${icon("file-export")}Экспорт JSON</button></div></div>${analyticsBody(a)}`,
   );
@@ -1818,5 +1904,34 @@ root.addEventListener(
     });
     await refresh();
     notice("Результат сверки сохранён");
+  }),
+);
+
+root.addEventListener(
+  "click",
+  action(async (event) => {
+    const button = event.target.closest("[data-analytics-days]");
+    if (!button) return;
+    const days = Number(button.dataset.analyticsDays);
+    analyticsDays = days;
+    button.disabled = true;
+    try {
+      if (current && activeTab === "results") {
+        const campaignId = current.id;
+        const result = await api(
+          "/analytics?campaign=" + campaignId + "&days=" + analyticsDays,
+        );
+        if (
+          button.isConnected &&
+          analyticsDays === days &&
+          current?.id === campaignId &&
+          activeTab === "results"
+        )
+          document.querySelector("#campaign-content").innerHTML =
+            analyticsBody(result);
+      } else await analytics();
+    } finally {
+      button.disabled = false;
+    }
   }),
 );

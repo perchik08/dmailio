@@ -509,8 +509,13 @@ export function createApp({
       if (path === "/api/analytics" && method === "GET") {
         const since = Number(url.searchParams.get("since") || 0);
         requireValue(Number.isFinite(since) && since >= 0, "Некорректная дата");
+        const days = Number(url.searchParams.get("days") || 30);
+        requireValue(
+          [7, 30].includes(days),
+          "Период должен быть 7 или 30 дней",
+        );
         return send(
-          store.analytics(url.searchParams.get("campaign") || "", since),
+          store.analytics(url.searchParams.get("campaign") || "", since, days),
         );
       }
       if (path.startsWith("/api/"))

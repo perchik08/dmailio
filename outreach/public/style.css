@@ -2419,42 +2419,90 @@ td.num .warmup-score-head b {
 }
 .outreach-workspace #campaign-content .steps {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: minmax(230px, 320px) minmax(0, 1fr);
   align-items: start;
   gap: 24px;
 }
 .outreach-workspace #campaign-content .steps > aside {
-  padding: 16px;
-  border: 1px solid var(--detail-line);
+  min-width: 0;
+  padding: 3px;
+}
+.sequence-card {
+  border: 1px solid #c8cddd;
   border-radius: 12px;
-  background: #f0f2f8;
-}
-.outreach-workspace #campaign-content .step {
-  padding: 14px;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 8px;
-}
-.outreach-workspace #campaign-content .step.selected {
   background: white;
-  border-color: #b3bae8;
-  box-shadow: none;
 }
-.outreach-workspace #campaign-content .step button {
-  background: none;
-  border: 0;
-  padding: 0;
-  color: #363f9e;
+.sequence-card:has(.sequence-open:hover) {
+  border-color: #747ec2;
+}
+.sequence-card.selected {
+  border-color: #505bd1;
+  box-shadow: 0 0 0 2px #d5d9ff;
+}
+.sequence-card .sequence-open {
+  width: 100%;
+  display: grid;
+  gap: 9px;
+  text-align: left;
+  padding: 14px 16px;
+  color: #27314d;
+  border: none;
+  background: transparent;
+  border-radius: 11px;
+}
+.sequence-card .sequence-open:hover {
+  background: #f2f4ff;
+}
+.sequence-card.selected .sequence-open {
+  color: #343c9d;
+  background: #f6f7ff;
+}
+.sequence-card-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   font-weight: 650;
 }
-.outreach-workspace #campaign-content .step p {
-  margin: 8px 0 0;
-  color: var(--detail-muted);
-  overflow-wrap: anywhere;
+.sequence-arrow {
+  margin-inline-start: auto;
+  font-size: 20px;
+  line-height: 1;
 }
-.outreach-workspace #campaign-content .step-delay {
-  padding: 10px 8px;
-  color: var(--detail-muted);
+.sequence-subject {
+  color: #48516a;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sequence-card .step-delay {
+  margin: 0;
+  padding: 8px 15px;
+  border: 0;
+  border-bottom: 1px solid #e0e3ee;
+  border-radius: 11px 11px 0 0;
+  color: #48516a;
+  background: #fbfbfe;
+}
+.sequence-connector {
+  display: block;
+  margin: auto;
+  width: 22px;
+  height: 26px;
+  color: #919bc6;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sequence-connector path {
+    animation: sequence-flow 2s linear infinite;
+  }
+  @keyframes sequence-flow {
+    to {
+      stroke-dashoffset: -14;
+    }
+  }
+}
+#sequence-editor h2 {
+  margin: 0 0 18px;
 }
 .outreach-workspace #campaign-content #add-step {
   width: 100%;
@@ -2719,4 +2767,76 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
 }
 .analytics-events[open] summary {
   margin-bottom: 16px;
+}
+.outreach-workspace .analytics-totals > div {
+  text-align: center;
+  padding-inline: 12px;
+}
+.outreach-workspace .analytics-history {
+  margin-block: 24px;
+}
+.outreach-workspace .analytics-history h2 {
+  margin-bottom: 8px;
+}
+.outreach-workspace .analytics-period {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dadee8;
+  border-radius: 8px;
+}
+.outreach-workspace .analytics-period button {
+  border: 0;
+  background: transparent;
+  padding: 8px 14px;
+}
+.outreach-workspace .analytics-period button[aria-pressed="true"] {
+  background: #eef0ff;
+  color: #363f9e;
+}
+.outreach-workspace .analytics-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 24px 0 12px;
+  color: #525b72;
+  font-size: 13px;
+}
+.outreach-workspace .analytics-legend span {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+.outreach-workspace .analytics-legend i {
+  display: block;
+  width: 16px;
+  height: 3px;
+}
+.outreach-workspace .analytics-chart {
+  width: 100%;
+  display: block;
+}
+.outreach-workspace .analytics-chart text {
+  fill: #525b72;
+  font-family: inherit;
+  font-size: 12px;
+}
+.outreach-workspace .analytics-chart-scroll {
+  overflow-x: auto;
+}
+.outreach-workspace .analytics-data {
+  margin-block: 16px;
+}
+.outreach-workspace .analytics-data summary {
+  cursor: pointer;
+  color: #363f9e;
+  padding-block: 8px;
+}
+.outreach-workspace .analytics-data td {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 720px) {
+  .outreach-workspace .analytics-history {
+    padding: 16px;
+  }
 }

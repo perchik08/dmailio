@@ -203,14 +203,59 @@ export async function mountFullInbox({
     }
   }
 
+  let composeInline = false;
+  let closeCurrentCompose = () => {};
+  let selectedMessageId = null;
   async function showMessage(id, autoMarkRead = true) {
+    if (composeInline && compose) {
+      if (compose.locked) {
+        notice("Дождитесь завершения отправки или сохранения.");
+        return;
+      }
+      if (
+        hasUnsavedCompose() &&
+        !confirm(
+          "Перейти без сохранения ответа? Сохраните черновик, чтобы вернуться к нему позже.",
+        )
+      )
+        return;
+      closeCurrentCompose();
+    }
     const version = ++detailVersion;
     detail.textContent = "Загрузка письма…";
-    const m = await api(`/mailbox/messages/${encodeURIComponent(id)}`);
+    let conversation;
+    try {
+      conversation = await api(
+        `/mailbox/messages/${encodeURIComponent(id)}/conversation`,
+      );
+    } catch (err) {
+      if (version !== detailVersion) return;
+      detail.innerHTML =
+        '<p role="alert">Не удалось загрузить переписку.</p><button data-retry-thread>Повторить</button>';
+      detail.querySelector("[data-retry-thread]").onclick = run(() =>
+        showMessage(id),
+      );
+      throw err;
+    }
+    const turns = conversation.items || [];
+    const m = turns.find((item) => item.id === id);
+    if (!m) {
+      detail.textContent = "Письмо не найдено";
+      return;
+    }
     if (version !== detailVersion) return;
+    selectedMessageId = id;
+    root
+      .querySelectorAll("[data-message]")
+      .forEach((button) =>
+        button.setAttribute(
+          "aria-current",
+          String(button.dataset.message === id),
+        ),
+      );
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
-    detail.innerHTML = `<article class="panel"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><h2>${e(m.subject || "Без темы")}</h2><p><strong>От:</strong> ${e(m.from || m.mailboxEmail || "")}<br><strong>Кому:</strong> ${e((m.to || []).join(", "))}${m.cc?.length ? `<br><strong>Копия:</strong> ${e(m.cc.join(", "))}` : ""}</p><p class="hint">${e(date(m.created))} · ${e(m.mailboxEmail || "")} · ${e((m.folders || []).join(", "))}${m.status ? ` · ${e(label[m.status] || m.status)}` : ""}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div><div data-body></div><div class="actions">${(m.attachments || []).map((a) => `<a href="/api/mailbox/attachments/${encodeURIComponent(a.id)}" download="${e(a.name)}">${e(a.name)} (${Math.ceil(a.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions"><button data-reply>Ответить</button><button data-reply-all>Ответить всем</button><button data-forward>Переслать</button></div></article>`;
+    detail.innerHTML = `<article class="panel"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><h2>${e(m.subject || "Без темы")}</h2><p class="hint">${e(m.mailboxEmail || "")} · Писем: ${turns.length}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions"><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div><div class="actions"><button data-forward>Переслать</button></div><div data-inline-reply></div></article>`;
     detail.querySelector("[data-list-back]").onclick = () => {
       find(".full-mail-list").scrollIntoView({ block: "start" });
       find("[data-list] button")?.focus({ preventScroll: true });
@@ -238,17 +283,27 @@ export async function mountFullInbox({
       warning.textContent = "Частичная отправка: " + m.deliveryWarning;
       body.before(warning);
     }
-    if (m.html) {
-      const frame = document.createElement("iframe");
-      frame.setAttribute("sandbox", "");
-      frame.title = "Текст письма";
-      frame.className = "full-mail-body";
-      frame.srcdoc =
-        "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\"><style>body{font:14px system-ui;overflow-wrap:anywhere;color:#20242b}img{max-width:100%}</style>" +
-        m.html;
-      body.append(frame);
-    } else
-      body.innerHTML = `<div class="full-mail-text">${e(m.text || "Письмо без текста")}</div>`;
+    body.classList.add("full-mail-conversation-turns");
+    body.innerHTML = turns
+      .map(
+        (item, i) =>
+          `<details class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}" ${item.id === id || i === turns.length - 1 ? "open" : ""}><summary><header><strong>${e(item.direction === "out" ? "Вы" : item.from || "Отправитель")}</strong><time>${e(date(item.created))}</time></header><span class="full-mail-turn-preview">${e((item.text || item.subject || "Письмо").replace(/\s+/g, " ").slice(0, 100))}</span></summary><details class="full-mail-envelope"><summary>Кому: ${e((item.to || []).join(", "))}</summary><p>От: ${e(item.from || item.mailboxEmail || "")}<br>Тема: ${e(item.subject || "Без темы")}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}<br>${e(label[item.status] || item.status || "")}</p></details>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button><button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button></div></details>`,
+      )
+      .join("");
+    turns.forEach((item, i) => {
+      const host = body.querySelector(`[data-turn-body="${i}"]`);
+      if (item.html) {
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "");
+        frame.title = "Текст письма";
+        frame.className = "full-mail-body";
+        frame.srcdoc =
+          "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\"><style>body{font:14px system-ui;overflow-wrap:anywhere;color:#20242b}img{max-width:100%}</style>" +
+          item.html;
+        host.append(frame);
+      } else
+        host.innerHTML = `<div class="full-mail-text">${e(item.text || "Письмо без текста")}</div>`;
+    });
     detail.querySelectorAll("[data-mail-action]").forEach(
       (button) =>
         (button.onclick = run(async () => {
@@ -264,24 +319,61 @@ export async function mountFullInbox({
           }
         })),
     );
-    const respond = (all) => {
+    const respond = (all, target = turns.at(-1) || m, focus = true) => {
       const recipients = replyRecipients(
-        m,
-        mailboxes.find((b) => b.id === m.mailboxId)?.email,
+        target,
+        mailboxes.find((b) => b.id === target.mailboxId)?.email,
         all,
       );
-      openCompose({
-        mailboxId: m.mailboxId,
+      const initial = {
+        mailboxId: target.mailboxId,
         ...recipients,
-        subject: /^re:/i.test(m.subject || "")
-          ? m.subject
-          : `Re: ${m.subject || ""}`,
-        replyToId: m.id,
+        subject: /^re:/i.test(target.subject || "")
+          ? target.subject
+          : `Re: ${target.subject || ""}`,
+        replyToId: target.id,
         replyAll: all,
-      });
+      };
+      if (compose && composeInline) {
+        if (compose.locked) {
+          notice("Дождитесь завершения отправки или сохранения.");
+          return;
+        }
+        Object.assign(compose, initial);
+        const form = detail.querySelector("[data-inline-reply] form");
+        for (const name of ["to", "cc"])
+          form.elements[name].value = initial[name].join(", ");
+        form.elements.subject.value = initial.subject;
+        form.querySelector("[data-reply-context]").textContent =
+          `От: ${mailboxes.find((b) => b.id === target.mailboxId)?.email || ""} · Кому: ${initial.to.join(", ")}`;
+        if (focus) form.elements.body.focus();
+      } else
+        openCompose(initial, {
+          host: detail.querySelector("[data-inline-reply]"),
+          inline: true,
+          focus,
+        });
     };
-    detail.querySelector("[data-reply]").onclick = () => respond(false);
-    detail.querySelector("[data-reply-all]").onclick = () => respond(true);
+    detail
+      .querySelectorAll("[data-turn-reply]")
+      .forEach(
+        (button) =>
+          (button.onclick = () =>
+            respond(false, turns[Number(button.dataset.turnReply)])),
+      );
+    detail
+      .querySelectorAll("[data-turn-reply-all]")
+      .forEach(
+        (button) =>
+          (button.onclick = () =>
+            respond(true, turns[Number(button.dataset.turnReplyAll)])),
+      );
+    if (!detached && !compose) respond(false, turns.at(-1), false);
+    const selectedTurn =
+      body.querySelectorAll(".full-mail-turn")[
+        turns.findIndex((item) => item.id === id)
+      ];
+    selectedTurn?.scrollIntoView({ block: "start" });
     detail.querySelector("[data-forward]").onclick = () =>
       openCompose({
         mailboxId: m.mailboxId,
@@ -310,7 +402,9 @@ export async function mountFullInbox({
 
   let hasUnsavedCompose = () => false;
   root.isDirtyFullInbox = () => hasUnsavedCompose();
-  function openCompose(initial = {}) {
+  function openCompose(initial = {}, placement = {}) {
+    if (composeInline && compose && !compose.locked && !hasUnsavedCompose())
+      closeCurrentCompose();
     if (compose) {
       notice(
         "Сохраните или закройте открытое письмо перед созданием следующего.",
@@ -330,7 +424,8 @@ export async function mountFullInbox({
       requestId: null,
       locked: false,
     };
-    const host = find("[data-compose]");
+    composeInline = !!placement.inline;
+    const host = placement.host || find("[data-compose]");
     host.innerHTML = `<form class="panel full-mail-compose"><h2>${initial.draftId ? "Черновик" : "Новое письмо"}</h2><label>Отправитель<select name="mailboxId" required>${opts([["", "Выберите ящик"], ...mailboxes.filter((m) => !m.detached && m.enabled).map((m) => [m.id, m.email])], compose.mailboxId)}</select></label>${["to", "cc", "bcc"].map((name) => `<label>${{ to: "Кому", cc: "Копия", bcc: "Скрытая копия" }[name]}<input name="${name}" value="${e((Array.isArray(compose[name]) ? compose[name] : parseRecipients(compose[name])).join(", "))}" ${name === "to" ? "required" : ""} placeholder="email@example.com, второй адрес"></label>`).join("")}<label>Тема<input name="subject" value="${e(compose.subject)}" maxlength="998"></label><label>Формат<select name="format">${opts(
       [
         ["plain", "Обычный текст"],
@@ -338,6 +433,36 @@ export async function mountFullInbox({
       ],
       compose.format,
     )}</select></label><label>Письмо<textarea name="body" rows="12" required maxlength="200000">${e(compose.body)}</textarea></label><label>Вложения (до 8 МБ суммарно, до 20 файлов)<input type="file" multiple data-files></label><div data-attachments></div><div data-send-status role="status"></div><div class="actions"><button class="primary" type="submit" data-send>Отправить</button><button type="button" data-save>Сохранить черновик</button>${compose.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}<button type="button" data-close>Закрыть</button></div></form>`;
+    if (placement.inline) {
+      host.classList.add("full-mail-inline-reply");
+      host.querySelector("h2").textContent = "Ответить";
+      host.querySelector("textarea").rows = 3;
+      const advanced = document.createElement("details");
+      advanced.className = "full-mail-reply-options";
+      advanced.innerHTML = "<summary>Получатели, тема и формат</summary>";
+      const formNode = host.querySelector("form");
+      [...formNode.children]
+        .filter(
+          (node) =>
+            node.tagName === "LABEL" &&
+            !node.querySelector("textarea,[data-files]"),
+        )
+        .forEach((label) => advanced.append(label));
+      formNode.querySelector("h2").after(advanced);
+      const context = document.createElement("p");
+      context.className = "hint";
+      context.dataset.replyContext = "";
+      context.textContent = `От: ${mailboxes.find((m) => m.id === compose.mailboxId)?.email || ""} · Кому: ${compose.to.join(", ")}`;
+      advanced.before(context);
+      const filePicker = formNode
+        .querySelector("[data-files]")
+        .closest("label");
+      const files = document.createElement("details");
+      files.className = "full-mail-reply-options";
+      files.innerHTML = "<summary>Прикрепить файл</summary>";
+      filePicker.before(files);
+      files.append(filePicker);
+    }
     const form = host.querySelector("form"),
       status = form.querySelector("[data-send-status]");
     const read = () => {
@@ -428,8 +553,10 @@ export async function mountFullInbox({
     });
     const close = () => {
       compose = null;
+      composeInline = false;
       host.innerHTML = "";
     };
+    closeCurrentCompose = close;
     form.querySelector("[data-close]").onclick = () => {
       if (
         hasUnsavedCompose() &&
@@ -508,7 +635,13 @@ export async function mountFullInbox({
                 ? "Письмо отправлено. Копия в папке отправленных не сохранена."
                 : "Письмо отправлено",
           );
+          const inlineSent = composeInline;
           close();
+          if (inlineSent) {
+            await reload();
+            await showMessage(selectedMessageId, false);
+            return;
+          }
           state.view = "sent";
           state.folder = "";
           state.page = 1;
@@ -530,10 +663,18 @@ export async function mountFullInbox({
           form.querySelector("[data-close]").disabled = false;
       }
     };
-    host.scrollIntoView({ block: "start" });
-    form
-      .querySelector(initial.mailboxId ? '[name="to"]' : '[name="mailboxId"]')
-      .focus({ preventScroll: true });
+    if (placement.focus !== false) {
+      host.scrollIntoView({ block: "nearest" });
+      form
+        .querySelector(
+          placement.inline
+            ? '[name="body"]'
+            : initial.mailboxId
+              ? '[name="to"]'
+              : '[name="mailboxId"]',
+        )
+        .focus({ preventScroll: true });
+    }
   }
 
   find("[data-new]").onclick = () => openCompose();

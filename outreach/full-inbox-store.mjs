@@ -132,6 +132,7 @@ export class FullInboxStore {
     const files = attachments(inbound.attachments);
     const metadata = {
       messageId: String(inbound.messageId || "").slice(0, 1000),
+      inReplyTo: String(inbound.inReplyTo || "").slice(0, 1000),
       references: (Array.isArray(inbound.references) ? inbound.references : [])
         .map((v) => String(v).slice(0, 1000))
         .slice(-100),
@@ -471,6 +472,89 @@ export class FullInboxStore {
       };
     }
     return null;
+  }
+  conversation(id) {
+    const selected = this.get(id);
+    if (!selected) return null;
+    // Only explicit threading headers or stored parent links join a conversation.
+    // Subject/participants alone can refer to unrelated mail and are never sufficient.
+    const rows = this.db
+      .prepare(
+        `SELECT f.id,f.created,json_object(
+      'messageId',json_extract(f.metadata,'$.messageId'),
+      'references',json(coalesce(json_extract(f.metadata,'$.references'),'[]')),
+      'inReplyTo',json_extract(f.metadata,'$.inReplyTo'),
+      'replyToId',json_extract(f.metadata,'$.replyToId')) metadata,f.legacy_id,m.parent,m.message_id
+      FROM full_inbox_messages f LEFT JOIN messages m ON m.id=f.legacy_id
+      WHERE f.mailbox_id=?
+      UNION ALL SELECT m.id,m.created,json_object(
+      'messageId',json_extract(o.metadata,'$.messageId'),
+      'references',json(coalesce(json_extract(o.metadata,'$.references'),'[]')),
+      'inReplyTo',json_extract(o.metadata,'$.inReplyTo'),
+      'replyToId',json_extract(o.metadata,'$.replyToId')),NULL,m.parent,m.message_id
+      FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id
+      WHERE m.mailbox_id=? AND m.direction='out'`,
+      )
+      .all(selected.mailboxId, selected.mailboxId);
+    const headers = (value) =>
+      String(value || "").match(/<[^<>\s]+>/g) ||
+      (value ? [String(value).trim()] : []);
+    const nodes = rows.map((row) => {
+      const meta = parse(row.metadata);
+      return {
+        ...row,
+        ids: headers(meta.messageId || row.message_id),
+        refs: [
+          ...new Set([
+            ...(meta.references || []).flatMap(headers),
+            ...headers(meta.inReplyTo),
+            ...headers(row.parent),
+            ...(row.parent ? ["local:" + row.parent] : []),
+            ...(meta.replyToId ? ["local:" + meta.replyToId] : []),
+          ]),
+        ],
+      };
+    });
+    const owners = new Map();
+    for (const row of nodes)
+      for (const token of [
+        ...row.ids,
+        "local:" + row.id,
+        ...(row.legacy_id ? ["local:" + row.legacy_id] : []),
+      ]) {
+        const bucket = owners.get(token) || [];
+        bucket.push(row.id);
+        owners.set(token, bucket);
+      }
+    const edges = new Map(nodes.map((row) => [row.id, new Set()]));
+    const missing = new Map();
+    const link = (a, b) => {
+      edges.get(a).add(b);
+      edges.get(b).add(a);
+    };
+    for (const row of nodes)
+      for (const ref of row.refs) {
+        const matches = owners.get(ref);
+        if (matches?.length === 1) link(row.id, matches[0]);
+        else if (!matches) {
+          if (missing.has(ref)) link(row.id, missing.get(ref));
+          else missing.set(ref, row.id);
+        }
+      }
+    const seen = new Set([id]),
+      queue = [id];
+    for (let i = 0; i < queue.length; i++)
+      for (const next of edges.get(queue[i]) || []) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    const items = nodes
+      .filter((row) => seen.has(row.id))
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+      .map((row) => this.get(row.id));
+    return { selectedId: id, mailboxId: selected.mailboxId, items };
   }
   sentItem(row) {
     const extra = this.db
