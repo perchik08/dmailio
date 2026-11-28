@@ -179,7 +179,9 @@ export async function mountFullInbox({
               const draft = items.find(
                 (m) => String(m.id) === button.dataset.message,
               );
-              openCompose({ ...draft, draftId: draft.id });
+              if (draft.replyToId)
+                await showMessage(draft.replyToId, false, draft);
+              else openCompose({ ...draft, draftId: draft.id });
             } else await showMessage(button.dataset.message);
           })),
       );
@@ -206,7 +208,7 @@ export async function mountFullInbox({
   let composeInline = false;
   let closeCurrentCompose = () => {};
   let selectedMessageId = null;
-  async function showMessage(id, autoMarkRead = true) {
+  async function showMessage(id, autoMarkRead = true, draft = null) {
     if (composeInline && compose) {
       if (compose.locked) {
         notice("Дождитесь завершения отправки или сохранения.");
@@ -255,7 +257,7 @@ export async function mountFullInbox({
       );
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
-    detail.innerHTML = `<article class="panel"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><h2>${e(m.subject || "Без темы")}</h2><p class="hint">${e(m.mailboxEmail || "")} · Писем: ${turns.length}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions"><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div><div class="actions"><button data-forward>Переслать</button></div><div data-inline-reply></div></article>`;
+    detail.innerHTML = `<article class="panel"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><h2>${e(m.subject || "Без темы")}</h2><p class="hint">${e(m.mailboxEmail || "")} · Писем: ${turns.length}</p>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions"><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div><div class="actions"><button data-forward>Переслать</button></div></article>`;
     detail.querySelector("[data-list-back]").onclick = () => {
       find(".full-mail-list").scrollIntoView({ block: "start" });
       find("[data-list] button")?.focus({ preventScroll: true });
@@ -287,7 +289,7 @@ export async function mountFullInbox({
     body.innerHTML = turns
       .map(
         (item, i) =>
-          `<details class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}" ${item.id === id || i === turns.length - 1 ? "open" : ""}><summary><header><strong>${e(item.direction === "out" ? "Вы" : item.from || "Отправитель")}</strong><time>${e(date(item.created))}</time></header><span class="full-mail-turn-preview">${e((item.text || item.subject || "Письмо").replace(/\s+/g, " ").slice(0, 100))}</span></summary><details class="full-mail-envelope"><summary>Кому: ${e((item.to || []).join(", "))}</summary><p>От: ${e(item.from || item.mailboxEmail || "")}<br>Тема: ${e(item.subject || "Без темы")}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}<br>${e(label[item.status] || item.status || "")}</p></details>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button><button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button></div></details>`,
+          `<details class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}" ${item.id === id || i === turns.length - 1 ? "open" : ""}><summary><header><strong>${e(item.direction === "out" ? "Вы" : item.from || "Отправитель")}</strong><time>${e(date(item.created))}</time></header><span class="full-mail-turn-preview">${e((item.text || item.subject || "Письмо").replace(/\s+/g, " ").slice(0, 100))}</span></summary><details class="full-mail-envelope"><summary>Кому: ${e((item.to || []).join(", "))}</summary><p>От: ${e(item.from || item.mailboxEmail || "")}<br>Тема: ${e(item.subject || "Без темы")}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}<br>${e(label[item.status] || item.status || "")}</p></details>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button><button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button></div><div data-inline-reply="${i}"></div></details>`,
       )
       .join("");
     turns.forEach((item, i) => {
@@ -319,61 +321,55 @@ export async function mountFullInbox({
           }
         })),
     );
-    const respond = (all, target = turns.at(-1) || m, focus = true) => {
-      const recipients = replyRecipients(
-        target,
-        mailboxes.find((b) => b.id === target.mailboxId)?.email,
-        all,
+    const respond = (index, all, saved = null) => {
+      const target = turns[index];
+      const trigger = body.querySelector(
+        `[data-turn-${all ? "reply-all" : "reply"}="${index}"]`,
       );
-      const initial = {
-        mailboxId: target.mailboxId,
-        ...recipients,
-        subject: /^re:/i.test(target.subject || "")
-          ? target.subject
-          : `Re: ${target.subject || ""}`,
-        replyToId: target.id,
-        replyAll: all,
-      };
-      if (compose && composeInline) {
-        if (compose.locked) {
-          notice("Дождитесь завершения отправки или сохранения.");
-          return;
+      const host = body.querySelector(`[data-inline-reply="${index}"]`);
+      const recipients = replyRecipients(target, m.mailboxEmail, all);
+      if (composeInline && compose?.replyToId === target.id && !saved) {
+        if (compose.locked) return;
+        const form = host.querySelector("form");
+        if (compose.replyAll !== all) {
+          compose.replyAll = all;
+          form.elements.to.value = recipients.to.join(", ");
+          form.elements.cc.value = recipients.cc.join(", ");
+          form.elements.to.dispatchEvent(new Event("input", { bubbles: true }));
         }
-        Object.assign(compose, initial);
-        const form = detail.querySelector("[data-inline-reply] form");
-        for (const name of ["to", "cc"])
-          form.elements[name].value = initial[name].join(", ");
-        form.elements.subject.value = initial.subject;
-        form.querySelector("[data-reply-context]").textContent =
-          `От: ${mailboxes.find((b) => b.id === target.mailboxId)?.email || ""} · Кому: ${initial.to.join(", ")}`;
-        if (focus) form.elements.body.focus();
-      } else
-        openCompose(initial, {
-          host: detail.querySelector("[data-inline-reply]"),
-          inline: true,
-          focus,
-        });
+        form.elements.body.focus();
+        return;
+      }
+      openCompose(
+        saved
+          ? { ...saved, draftId: saved.id }
+          : {
+              mailboxId: target.mailboxId,
+              ...recipients,
+              subject: /^re:/i.test(target.subject || "")
+                ? target.subject
+                : `Re: ${target.subject || ""}`,
+              replyToId: target.id,
+              replyAll: all,
+            },
+        { host, inline: true, trigger },
+      );
     };
-    detail
-      .querySelectorAll("[data-turn-reply]")
-      .forEach(
-        (button) =>
-          (button.onclick = () =>
-            respond(false, turns[Number(button.dataset.turnReply)])),
+    for (const button of body.querySelectorAll(
+      "[data-turn-reply], [data-turn-reply-all]",
+    )) {
+      const all = button.hasAttribute("data-turn-reply-all");
+      const index = Number(
+        all ? button.dataset.turnReplyAll : button.dataset.turnReply,
       );
-    detail
-      .querySelectorAll("[data-turn-reply-all]")
-      .forEach(
-        (button) =>
-          (button.onclick = () =>
-            respond(true, turns[Number(button.dataset.turnReplyAll)])),
-      );
-    if (!detached && !compose) respond(false, turns.at(-1), false);
+      button.onclick = () => respond(index, all);
+    }
+    if (draft && !detached) respond(turns.indexOf(m), !!draft.replyAll, draft);
     const selectedTurn =
       body.querySelectorAll(".full-mail-turn")[
         turns.findIndex((item) => item.id === id)
       ];
-    selectedTurn?.scrollIntoView({ block: "start" });
+    if (!draft) selectedTurn?.scrollIntoView({ block: "nearest" });
     detail.querySelector("[data-forward]").onclick = () =>
       openCompose({
         mailboxId: m.mailboxId,
@@ -435,12 +431,19 @@ export async function mountFullInbox({
     )}</select></label><label>Письмо<textarea name="body" rows="12" required maxlength="200000">${e(compose.body)}</textarea></label><label>Вложения (до 8 МБ суммарно, до 20 файлов)<input type="file" multiple data-files></label><div data-attachments></div><div data-send-status role="status"></div><div class="actions"><button class="primary" type="submit" data-send>Отправить</button><button type="button" data-save>Сохранить черновик</button>${compose.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}<button type="button" data-close>Закрыть</button></div></form>`;
     if (placement.inline) {
       host.classList.add("full-mail-inline-reply");
-      host.querySelector("h2").textContent = "Ответить";
-      host.querySelector("textarea").rows = 3;
+      const formNode = host.querySelector("form");
+      formNode.setAttribute("aria-label", "Ответ на письмо");
+      formNode.querySelector("h2").remove();
+      const bodyField = formNode.elements.body;
+      bodyField.rows = 3;
+      bodyField.placeholder = "Напишите ответ…";
+      const bodyLabel = bodyField.closest("label");
+      bodyLabel.firstChild.textContent = "";
+      bodyField.setAttribute("aria-label", "Текст ответа");
       const advanced = document.createElement("details");
       advanced.className = "full-mail-reply-options";
-      advanced.innerHTML = "<summary>Получатели, тема и формат</summary>";
-      const formNode = host.querySelector("form");
+      const context = document.createElement("summary");
+      advanced.append(context);
       [...formNode.children]
         .filter(
           (node) =>
@@ -448,12 +451,14 @@ export async function mountFullInbox({
             !node.querySelector("textarea,[data-files]"),
         )
         .forEach((label) => advanced.append(label));
-      formNode.querySelector("h2").after(advanced);
-      const context = document.createElement("p");
-      context.className = "hint";
-      context.dataset.replyContext = "";
-      context.textContent = `От: ${mailboxes.find((m) => m.id === compose.mailboxId)?.email || ""} · Кому: ${compose.to.join(", ")}`;
-      advanced.before(context);
+      function updateContext() {
+        context.textContent =
+          "Кому: " + (formNode.elements.to.value || "выберите получателя");
+      }
+      formNode.prepend(advanced);
+      formNode.elements.to.addEventListener("input", updateContext);
+      updateContext();
+      formNode.querySelector("[data-close]").textContent = "Закрыть ответ";
       const filePicker = formNode
         .querySelector("[data-files]")
         .closest("label");
@@ -518,6 +523,7 @@ export async function mountFullInbox({
         throw new Error("Вложения превышают лимит: 8 МБ суммарно и 20 файлов.");
       }
       uploading = true;
+      compose.locked = true;
       for (const element of form.querySelectorAll(
         "[data-send],[data-save],[data-close],[data-files],[data-delete]",
       ))
@@ -544,6 +550,7 @@ export async function mountFullInbox({
         renderAttachments();
       } finally {
         uploading = false;
+        compose.locked = false;
         event.target.value = "";
         for (const element of form.querySelectorAll(
           "[data-send],[data-save],[data-close],[data-files],[data-delete]",
@@ -555,6 +562,7 @@ export async function mountFullInbox({
       compose = null;
       composeInline = false;
       host.innerHTML = "";
+      host.classList.remove("full-mail-inline-reply");
     };
     closeCurrentCompose = close;
     form.querySelector("[data-close]").onclick = () => {
@@ -566,6 +574,7 @@ export async function mountFullInbox({
       )
         return;
       close();
+      placement.trigger?.focus({ preventScroll: true });
     };
     form.querySelector("[data-save]").onclick = run(async () => {
       if (compose.locked || uploading) return;
@@ -664,7 +673,7 @@ export async function mountFullInbox({
       }
     };
     if (placement.focus !== false) {
-      host.scrollIntoView({ block: "nearest" });
+      if (!placement.inline) host.scrollIntoView({ block: "nearest" });
       form
         .querySelector(
           placement.inline
@@ -673,7 +682,7 @@ export async function mountFullInbox({
               ? '[name="to"]'
               : '[name="mailboxId"]',
         )
-        .focus({ preventScroll: true });
+        .focus({ preventScroll: !placement.inline });
     }
   }
 
@@ -697,6 +706,13 @@ export async function mountFullInbox({
   root.querySelectorAll("[data-view]").forEach(
     (button) =>
       (button.onclick = run(async () => {
+        if (composeInline && compose) {
+          if (compose.locked || hasUnsavedCompose()) {
+            notice("Сохраните или закройте ответ перед сменой папки.");
+            return;
+          }
+          closeCurrentCompose();
+        }
         state.view = button.dataset.view;
         state.page = 1;
         detailVersion++;

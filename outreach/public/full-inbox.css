@@ -215,22 +215,27 @@
   margin-top: 8px;
 }
 .full-mail-inline-reply {
-  border-top: 1px solid var(--border, #e5e7eb);
-  margin-top: 16px;
+  margin-top: 10px;
+  border: 1px solid var(--border, #dfe2ed);
+  border-radius: 10px;
+  background: white;
 }
-.full-mail-inline-reply .full-mail-compose {
+.full-inbox [data-detail] .full-mail-inline-reply .full-mail-compose {
   border: 0;
-  border-radius: 0;
-  gap: 7px;
-  padding: 12px 0 0;
+  box-shadow: none;
+  background: transparent;
+  gap: 8px;
+  padding: 12px;
   margin: 0;
 }
-.full-mail-inline-reply h2 {
-  font-size: 18px;
-  margin: 0;
+.full-mail-inline-reply .full-mail-compose textarea {
+  border: 0;
+  padding: 8px 4px;
+  resize: vertical;
+  min-height: 78px;
 }
-.full-mail-inline-reply .hint {
-  margin: 0;
+.full-mail-inline-reply .full-mail-compose textarea:focus-visible {
+  outline-offset: 0;
 }
 .full-mail-reply-options {
   min-width: 0;
