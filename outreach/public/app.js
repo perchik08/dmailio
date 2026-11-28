@@ -1,4 +1,5 @@
 import { mountEditor } from "/editor.js";
+import { editDraft, recoveredFields } from "/campaign-draft.js";
 import { mountFullInbox } from "/full-inbox.js";
 import { mountMarketing } from "/marketing/index.js";
 import { mountLeads } from "/leads.js";
@@ -108,6 +109,34 @@ let state = { mailboxes: [], campaigns: [] },
   mailboxDetailId = "",
   mailboxDetailTab = "stats";
 let progressRevision = 0;
+let draftEditor;
+function beginDraft() {
+  draftEditor =
+    current.status === "draft"
+      ? editDraft(
+          current,
+          (id, patch) => api("/campaigns/" + id + "/autosave", patch),
+          (id, message) => {
+            const hint = root.querySelector("#draft-save-status");
+            if (current?.id === id && hint) hint.textContent = message;
+          },
+        )
+      : null;
+}
+function captureDraft() {
+  if (current?.status !== "draft" || current.id !== draftEditor?.id) return;
+  readEditor();
+  draftEditor.capture(current);
+}
+window.addEventListener("pagehide", () => {
+  if (current?.status === "draft") draftEditor?.flush();
+});
+window.addEventListener("online", () => {
+  if (current?.status === "draft") draftEditor?.flush();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && current?.status === "draft") draftEditor?.flush();
+});
 async function api(path, data) {
   if (data !== undefined) progressRevision++;
   const r = await fetch("/api" + path, {
@@ -272,6 +301,7 @@ function shell(body) {
           !confirm("В письме есть несохранённые изменения. Покинуть инбокс?")
         )
           return;
+        if (current?.status === "draft") await draftEditor?.flush();
         page = b.dataset.nav;
         current = null;
         mailboxDetailId = "";
@@ -283,6 +313,7 @@ function shell(body) {
       })),
   );
   click("logout", async () => {
+    if (current?.status === "draft") await draftEditor?.flush();
     await api("/logout", {});
     login();
   });
@@ -384,8 +415,11 @@ async function updateCampaignProgress(manual = false) {
       document.visibilityState === "hidden"
     )
       return;
+    let regroup = false;
     for (const stats of data.campaigns) {
       const model = state.campaigns.find((c) => c.id === stats.id);
+      if (model && (model.status === "draft") !== (stats.status === "draft"))
+        regroup = true;
       if (model)
         Object.assign(model, {
           status: stats.status,
@@ -423,6 +457,15 @@ async function updateCampaignProgress(manual = false) {
           toggle.textContent = campaignActionLabel(stats.status);
         }
       }
+    }
+    if (regroup && root.querySelector("#campaign-search")) {
+      const query = root.querySelector("#campaign-search").value;
+      const status = root.querySelector("#campaign-status-filter").value;
+      state = await api("/state");
+      if (!scope.isConnected) return;
+      campaigns();
+      root.querySelector("#campaign-search").value = query;
+      root.querySelector("#campaign-status-filter").value = status;
     }
     filterCampaignRows();
     const hint = root.querySelector("[data-progress-hint]");
@@ -468,24 +511,44 @@ function campaignRow(campaign) {
     ${campaignMetric("Требуют внимания", "attentionContacts", attention)}
   </tr>`;
 }
+function draftCard(campaign) {
+  const title = recoveredFields(campaign.id).name || campaign.name;
+  const count = campaign.counts.reduce((sum, item) => sum + item.count, 0);
+  return `<button type="button" class="campaign-draft-card" data-campaign="${escape(campaign.id)}" data-progress-id="${escape(campaign.id)}">
+    <span class="draft-card-title">${escape(title)}</span>
+    <span class="hint">Шагов: ${campaign.steps.length} · Контактов: <span data-live-metric="totalContacts">${count}</span></span>
+    <span class="draft-arrow" aria-hidden="true">›</span></button>`;
+}
 function filterCampaignRows() {
   const search = root.querySelector("#campaign-search");
   if (!search) return;
   const query = search.value.trim().toLocaleLowerCase("ru");
   const status = root.querySelector("#campaign-status-filter").value;
   let visible = 0;
-  for (const row of root.querySelectorAll(".outreach-campaigns tbody tr")) {
+  let drafts = 0;
+  for (const row of root.querySelectorAll(
+    ".outreach-campaigns tbody tr, .campaign-draft-card",
+  )) {
+    const isDraft = row.classList.contains("campaign-draft-card");
     row.hidden =
       !row
-        .querySelector(".campaign-link")
+        .querySelector(".campaign-link, .draft-card-title")
         .textContent.toLocaleLowerCase("ru")
         .includes(query) ||
       Boolean(
         status &&
-        !row.querySelector(".campaign-status").classList.contains(status),
+        !(isDraft
+          ? status === "draft"
+          : row.querySelector(".campaign-status").classList.contains(status)),
       );
-    if (!row.hidden) visible++;
+    if (!row.hidden) {
+      visible++;
+      if (isDraft) drafts++;
+    }
   }
+  root.querySelector("#campaign-drafts").hidden = drafts === 0;
+  root.querySelector("#draft-count").textContent = drafts;
+  root.querySelector("#launched-campaigns").hidden = visible === drafts;
   root.querySelector("#campaign-no-matches").hidden = visible !== 0;
   root.querySelector("#campaign-result-count").textContent = visible;
 }
@@ -497,9 +560,29 @@ function campaigns() {
         ? `<section class="panel outreach-campaigns" id="campaign-progress">
       <header><h2>Кампании <small id="campaign-result-count">${state.campaigns.length}</small></h2><div class="row"><span class="hint" data-progress-hint>Автообновление каждые 30 с</span>${refreshStatsButton()}</div></header>
       <div class="campaign-query"><input type="search" id="campaign-search" aria-label="Поиск по названию кампании" placeholder="Поиск по названию"><select id="campaign-status-filter" aria-label="Статус кампании"><option value="">Все статусы</option><option value="active">Активна</option><option value="paused">Остановлена</option><option value="draft">Черновик</option><option value="completed">Закончена</option></select></div>
-      <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th class="num">Контакты</th><th class="num" title="Письма, принятые SMTP">Отправлено писем</th><th class="num" title="Уникальные контакты с успешной отправкой">Контактов с отправкой</th><th class="num">Ответили</th><th class="num">Требуют внимания</th></tr></thead><tbody>${state.campaigns.map(campaignRow).join("")}</tbody></table></div><p class="campaign-no-matches" id="campaign-no-matches" role="status" hidden>Кампаний с такими параметрами нет.</p></section>`
+      <section id="campaign-drafts" aria-labelledby="draft-heading"><h3 id="draft-heading">Черновики <small id="draft-count"></small></h3><div class="campaign-draft-list">${state.campaigns
+        .filter((c) => c.status === "draft")
+        .map(draftCard)
+        .join("")}</div></section>
+      <div class="table-scroll" id="launched-campaigns"><table aria-label="Запущенные кампании"><thead><tr><th>Кампания</th><th>Статус</th><th class="num">Контакты</th><th class="num" title="Письма, принятые SMTP">Отправлено писем</th><th class="num" title="Уникальные контакты с успешной отправкой">Контактов с отправкой</th><th class="num">Ответили</th><th class="num">Требуют внимания</th></tr></thead><tbody>${state.campaigns
+        .filter((c) => c.status !== "draft")
+        .map(campaignRow)
+        .join(
+          "",
+        )}</tbody></table></div><p class="campaign-no-matches" id="campaign-no-matches" role="status" hidden>Кампаний с такими параметрами нет.</p></section>`
         : '<div class="empty"><h2>Начните с первой кампании</h2><p>Загрузите таблицу с контактами и выберите отправителей.</p><a href="/api/template.csv">Скачать шаблон CSV</a></div>'
     }`);
+  filterCampaignRows();
+  root
+    .querySelector("#launched-campaigns")
+    ?.addEventListener("click", (event) => {
+      if (
+        event.target.closest("button, a") ||
+        window.getSelection()?.toString()
+      )
+        return;
+      event.target.closest("tr")?.querySelector("[data-campaign]")?.click();
+    });
   click("refresh-progress", () => updateCampaignProgress(true));
   root
     .querySelector("#campaign-search")
@@ -512,6 +595,7 @@ function campaigns() {
     button.disabled = true;
     try {
       current = await api("/campaigns/draft", { name: "Новая кампания" });
+      beginDraft();
       state = await api("/state");
       activeTab = "leads";
       stepIndex = 0;
@@ -530,6 +614,7 @@ function campaigns() {
       (b.onclick = action(async () => {
         progressRevision++;
         current = await api("/campaigns/" + b.dataset.campaign);
+        beginDraft();
         activeTab = "leads";
         stepIndex = 0;
         importCSV = "";
@@ -580,6 +665,7 @@ async function saveCampaign() {
   campaignActionsPending.add(target.id);
   renderCampaign();
   try {
+    if (target.status === "draft") await draftEditor?.flush();
     const saved = await api("/campaigns", target);
     if (current?.id === target.id) current = saved;
     state = await api("/state");
@@ -604,6 +690,28 @@ function bindCampaignTitle() {
     input.focus();
     input.select();
     let finished = false;
+    if (current.status === "draft") {
+      const setName = (name) => {
+        current.name = name;
+        const settings = document.querySelector("#campaign-name");
+        if (settings) settings.value = name;
+        draftEditor?.capture(current);
+      };
+      input.oninput = () => setName(input.value.trim() || originalName);
+      input.onkeydown = (event) => {
+        if (event.key === "Escape") input.value = originalName;
+        if (["Escape", "Enter"].includes(event.key)) {
+          event.preventDefault();
+          input.blur();
+        }
+      };
+      input.onblur = () => {
+        setName(input.value.trim() || originalName);
+        button.textContent = current.name;
+        input.replaceWith(button);
+      };
+      return;
+    }
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -840,6 +948,7 @@ function wireImportWizard() {
         }));
         stepIndex = 0;
       }
+      await draftEditor?.flush();
       current = await api("/campaigns", current);
       const result = await api(`/campaigns/${current.id}/import`, {
         ...importSession.source,
@@ -850,6 +959,7 @@ function wireImportWizard() {
       importSession = null;
       parsed = null;
       current = await api(`/campaigns/${current.id}`);
+      beginDraft();
       state = await api("/state");
       notice(`Импортировано контактов: ${result.added}`, "success");
       renderCampaign();
@@ -875,8 +985,17 @@ function renderCampaign() {
       .join("")}</div><div id="campaign-content"></div>`,
   );
   bindCampaignTitle();
+  if (editable && draftEditor) {
+    const hint = document.createElement("span");
+    hint.id = "draft-save-status";
+    hint.className = "hint";
+    hint.setAttribute("role", "status");
+    hint.textContent = draftEditor.status;
+    document.querySelector("#save").before(hint);
+  }
   click("refresh-progress", () => updateCampaignProgress(true));
   click("back", async () => {
+    if (current?.status === "draft") await draftEditor?.flush();
     current = null;
     await refresh();
   });
@@ -897,7 +1016,10 @@ function renderCampaign() {
     campaignActionsPending.add(target.id);
     renderCampaign();
     try {
-      if (previousStatus === "draft") await api("/campaigns", target);
+      if (previousStatus === "draft") {
+        await draftEditor?.flush();
+        await api("/campaigns", target);
+      }
       const result = await api(`/campaigns/${target.id}/status`, { status });
       const listed = state.campaigns.find((c) => c.id === target.id);
       if (listed) listed.status = result.status;
@@ -927,6 +1049,10 @@ function renderCampaign() {
       })),
   );
   const box = document.querySelector("#campaign-content");
+  if (editable && ["settings", "sequence"].includes(activeTab)) {
+    box.addEventListener("input", captureDraft);
+    box.addEventListener("change", captureDraft);
+  }
   box.dataset.view = activeTab;
   box.closest(".content").classList.add("campaign-detail");
   if (activeTab === "leads") {
@@ -1035,11 +1161,13 @@ function renderCampaign() {
         includeSignature: true,
       });
       stepIndex = current.steps.length - 1;
+      draftEditor?.capture(current);
       renderCampaign();
     });
     click("remove-step", () => {
       readEditor();
       current.steps.splice(stepIndex, 1);
+      draftEditor?.capture(current);
       stepIndex = 0;
       renderCampaign();
     });

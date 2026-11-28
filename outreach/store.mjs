@@ -587,9 +587,20 @@ export class Store {
       ),
     };
   }
-  saveCampaign(input) {
+  saveCampaign(input, { draftPatch = false } = {}) {
     const id = input.id || randomUUID();
-    const previous = input.id ? this.campaign(id) : null;
+    const previous = input.id
+      ? draftPatch
+        ? this.campaignConfig(id)
+        : this.campaign(id)
+      : null;
+    if (draftPatch) {
+      requireValue(
+        previous?.status === "draft",
+        "Кампания уже вышла из черновиков",
+      );
+      input = { ...previous, ...input };
+    }
     requireValue(
       typeof input.name === "string" &&
         input.name.trim() &&
@@ -669,7 +680,7 @@ export class Store {
         "INSERT INTO campaigns(id,name,config,created) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config",
       )
       .run(id, input.name.trim(), json(cfg), Date.now());
-    return this.campaign(id);
+    return draftPatch ? { saved: true } : this.campaign(id);
   }
   campaigns() {
     const deliveryCounts = new Map(
@@ -763,13 +774,14 @@ export class Store {
       .run(randomUUID(), link.message_id, "click", Date.now());
     return link.url;
   }
-  campaign(id) {
+  campaignConfig(id) {
     const r = this.db.prepare("SELECT * FROM campaigns WHERE id=?").get(id);
     requireValue(r, "Кампания не найдена");
+    return { ...r, ...JSON.parse(r.config), config: undefined };
+  }
+  campaign(id) {
     return {
-      ...r,
-      ...JSON.parse(r.config),
-      config: undefined,
+      ...this.campaignConfig(id),
       leads: this.db
         .prepare("SELECT * FROM leads WHERE campaign_id=? ORDER BY rowid")
         .all(id)

@@ -58,6 +58,17 @@ test("draft creation and rename APIs persist titles visible in campaign state", 
     });
     assert.equal(renamed.status, 200);
     assert.equal((await renamed.json()).name, "Партнёры — осень");
+    const autosave = (patch) =>
+      post(`/api/campaigns/${draft.id}/autosave`, patch);
+    const steps = [{ ...draft.steps[0], subject: "Незаконченная тема" }];
+    assert.equal((await autosave({ steps })).status, 200);
+    assert.equal(store.campaign(draft.id).steps[0].subject, steps[0].subject);
+    assert.equal(store.campaign(draft.id).name, "Партнёры — осень");
+    store.db
+      .prepare("UPDATE campaigns SET status='active' WHERE id=?")
+      .run(draft.id);
+    assert.ok((await autosave({ name: "Позднее сохранение" })).status >= 400);
+    assert.equal(store.campaign(draft.id).name, "Партнёры — осень");
   } finally {
     await new Promise((resolve) => app.close(resolve));
     store.close();

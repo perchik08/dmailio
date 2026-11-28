@@ -439,12 +439,16 @@ export function createApp({
       if (leads && method === "POST")
         return send(store.leadPage(leads[1], data));
       const campaign = path.match(
-        /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview))?$/,
+        /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );
       if (campaign) {
         const [, id, action] = campaign;
         if (method === "GET" && !action) return send(store.campaign(id));
         if (method === "POST") {
+          if (action === "autosave")
+            return send(
+              store.saveCampaign({ ...data, id }, { draftPatch: true }),
+            );
           if (action === "name")
             return send(store.renameCampaignDraft(id, data.name));
           if (action === "import") {
@@ -583,6 +587,7 @@ export function createApp({
           "/leads.js",
           "/importer.js",
           "/sequence.js",
+          "/campaign-draft.js",
           "/full-inbox.js",
           "/full-inbox.css",
           "/style.css",
