@@ -108,7 +108,7 @@ export async function mountFullInbox({
     )
     .join(
       "",
-    )}<button data-refresh>Обновить</button></div><details class="full-mail-filter-disclosure"><summary>Фильтры и поиск<span data-filter-count></span></summary><div class="full-mail-filters"><label>Ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Кампания<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label><label>Тип<select data-filter="kind">${opts(
+    )}<button data-refresh>Обновить</button></div><section class="full-mail-filter-panel" aria-labelledby="mail-filters-heading"><h2 id="mail-filters-heading">Фильтры и поиск<span data-filter-count></span></h2><div class="full-mail-filters"><label>Ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Кампания<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label><label>Тип<select data-filter="kind">${opts(
     [
       ["", "Все типы"],
       ["mail", "Обычные"],
@@ -118,7 +118,7 @@ export async function mountFullInbox({
       ["bounce", "Недоставка"],
     ],
     "",
-  )}</select></label><form data-search><label>Поиск<input name="search" type="search" placeholder="Отправитель, тема, текст"></label><button>Найти</button></form></div></details><div data-warnings role="status"></div><section data-compose></section><div class="full-mail-layout"><section class="panel full-mail-list" aria-label="Список писем"><div data-list></div><div class="actions" data-pages></div></section><section data-detail aria-label="Письмо"><div class="empty">Выберите письмо</div></section></div></div>`;
+  )}</select></label><form data-search><label>Поиск<input name="search" type="search" placeholder="Отправитель, тема, текст"></label><button type="submit">Найти</button></form></div></section><div data-warnings role="status"></div><section data-compose></section><div class="full-mail-layout"><section class="panel full-mail-list" aria-label="Список писем"><div data-list></div><div class="actions" data-pages></div></section><section data-detail aria-label="Письмо"><div class="empty">Выберите письмо</div></section></div></div>`;
   const find = (s) => root.querySelector(s);
   const list = find("[data-list]"),
     detail = find("[data-detail]");

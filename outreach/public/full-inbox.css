@@ -1,8 +1,15 @@
-.full-mail-filter-disclosure {
-  margin-top: 16px;
-  border-block: 1px solid var(--border, #e5e7eb);
+.full-mail-filter-panel {
+  container-type: inline-size;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
 }
-.full-mail-filter-disclosure > summary,
+.full-mail-filter-panel h2 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+.full-mail-filter-panel [data-filter-count] {
+  font-weight: 400;
+}
 .full-mail-sync > summary {
   padding: 12px 0;
   cursor: pointer;
@@ -11,8 +18,7 @@
 .full-mail-filters {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  padding-bottom: 16px;
+  gap: 8px 10px;
 }
 .full-mail-filters label,
 .full-mail-compose label {
@@ -28,6 +34,28 @@
 }
 .full-mail-filters form label {
   flex: 1;
+}
+.full-mail-filters label {
+  margin: 0;
+  gap: 4px;
+}
+.full-mail-filters :is(select, input[type="search"], button) {
+  margin: 0;
+  height: 42px;
+  padding-block: 8px;
+}
+@container (min-width: 920px) {
+  .full-mail-filters {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(280px, 2fr);
+  }
+  .full-mail-filters form {
+    grid-column: auto;
+  }
+}
+@container (max-width: 600px) {
+  .full-mail-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .full-mail-sync {
   color: #68501a;
@@ -98,6 +126,7 @@
   justify-content: flex-start;
 }
 .full-inbox [data-views] {
+  margin-bottom: 0;
   border-bottom: 1px solid var(--border, #e5e7eb);
   padding-bottom: 12px;
 }
@@ -134,9 +163,6 @@
   }
   .full-mail-list {
     max-height: 65vh;
-  }
-  .full-mail-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .full-mail-back {
     display: inline-flex;
