@@ -16,6 +16,7 @@ import {
 } from "./import-table.mjs";
 import { previewImport, suggestColumnMappings } from "./import.mjs";
 import { handleFullInbox } from "./full-inbox-api.mjs";
+import { analyticsWorkbook } from "./analytics-workbook.mjs";
 import { Senders } from "./marketing/senders.mjs";
 import { MarketingTransport } from "./marketing/transport.mjs";
 import { MarketingAPI } from "./marketing/api.mjs";
@@ -506,7 +507,10 @@ export function createApp({
           return send(await worker.deliver(msg));
         }
       }
-      if (path === "/api/analytics" && method === "GET") {
+      if (
+        ["/api/analytics", "/api/analytics.xlsx"].includes(path) &&
+        method === "GET"
+      ) {
         const since = Number(url.searchParams.get("since") || 0);
         requireValue(Number.isFinite(since) && since >= 0, "Некорректная дата");
         const days = Number(url.searchParams.get("days") || 30);
@@ -514,9 +518,24 @@ export function createApp({
           [7, 30].includes(days),
           "Период должен быть 7 или 30 дней",
         );
-        return send(
-          store.analytics(url.searchParams.get("campaign") || "", since, days),
-        );
+        const campaign = url.searchParams.get("campaign") || "";
+        const report = store.analytics(campaign, since, days);
+        if (path.endsWith(".xlsx")) {
+          const name = campaign
+            ? store.campaign(campaign).name
+            : "Все кампании";
+          const buffer = await analyticsWorkbook(report, name);
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="dmailio-analytics.xlsx"',
+          );
+          return send(
+            buffer,
+            200,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          );
+        }
+        return send(report);
       }
       if (path.startsWith("/api/"))
         return send({ error: "Метод не найден" }, 404);

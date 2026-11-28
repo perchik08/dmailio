@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../store.mjs";
+import ExcelJS from "exceljs";
+import { analyticsWorkbook } from "../analytics-workbook.mjs";
 
-test("daily analytics zero-fills UTC dates and uses actual event timestamps with campaign isolation", (t) => {
+test("daily analytics zero-fills UTC dates and uses actual event timestamps with campaign isolation", async (t) => {
   const store = new Store(":memory:", "a".repeat(64));
   t.after(() => store.close());
   const now = Date.UTC(2026, 10, 28, 12);
@@ -78,4 +80,31 @@ test("daily analytics zero-fills UTC dates and uses actual event timestamps with
   );
   assert.equal(store.analyticsDaily(campaign.id, 30, now).length, 30);
   assert.throws(() => store.analyticsDaily(campaign.id, 14, now));
+  store.db
+    .prepare("UPDATE messages SET parent=? WHERE id IN (?,?)")
+    .run(sent.message_id, reply.id, bounce.id);
+  const { steps } = store.analytics(campaign.id);
+  assert.deepEqual(
+    { ...steps[0] },
+    { step: 1, sent: 2, opens: 1, clicks: 1, replies: 1, bounces: 1 },
+  );
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(
+    await analyticsWorkbook({ daily: series, steps }, campaign.name),
+  );
+  const dates = workbook.getWorksheet("По дням");
+  assert.equal(dates.rowCount, 8);
+  assert.deepEqual(dates.getRow(8).values.slice(1), [
+    new Date("2026-11-28T00:00:00Z"),
+    0,
+    0,
+    0,
+    1,
+    1,
+    0,
+  ]);
+  assert.deepEqual(
+    workbook.getWorksheet("Результаты шагов").getRow(2).values.slice(1),
+    ["Письмо 1", 2, 1, 1, 1, 1],
+  );
 });

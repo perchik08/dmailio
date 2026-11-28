@@ -2014,7 +2014,7 @@ function analyticsBody(a) {
     .map(([label, n]) => `<div><dt>${label}</dt><dd>${n ?? 0}</dd></div>`)
     .join(
       "",
-    )}</dl>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">Отправки и ответы по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Ответы на шаг</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.replies}</td></tr>`).join("") || '<tr><td colspan="3">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
+    )}</dl>${a.uncertain ? `<div class="alert">${a.uncertain} отправок с неизвестным результатом. Сверьтесь с журналом почтового провайдера. Затем подтвердите отправку или остановите цепочку в журнале ниже. Повторной отправки этого письма не будет.</div>` : ""}<div class="panel analytics-steps"><div class="analytics-section-head"><h2>Результаты шагов</h2><p class="hint">За всё время · по письмам цепочки</p></div><div class="table-scroll"><table><caption class="sr-only">Результаты каждого шага цепочки</caption><tr><th scope="col">Письмо</th><th scope="col" class="num">Отправлено</th><th scope="col" class="num">Открытия</th><th scope="col" class="num">Ответы на шаг</th><th scope="col" class="num">Переходы</th><th scope="col" class="num">Недоставки</th></tr>${a.steps.map((s) => `<tr><td>Письмо ${s.step}</td><td class="num">${s.sent}</td><td class="num">${s.opens ?? "—"}</td><td class="num">${s.replies}</td><td class="num">${s.clicks ?? "—"}</td><td class="num">${s.bounces ?? "—"}</td></tr>`).join("") || '<tr><td colspan="6">Отправок пока нет. Результаты появятся после отправки первых писем.</td></tr>'}</table></div></div><details class="panel analytics-events" ${a.uncertain ? "open" : ""}><summary>Журнал отправок <small>Последние 200 событий</small></summary><div class="table-scroll"><table><caption class="sr-only">Последние события отправки писем</caption><tr><th scope="col">Время</th><th scope="col">Получатель</th><th scope="col">Тип</th><th scope="col">Результат</th></tr>${a.events.map((e) => `<tr><td>${date(e.created)}</td><td>${escape(e.recipient)}</td><td>${escape(labels[e.kind] || e.kind)}</td><td>${badge(e.status)}${e.status === "unknown" ? `<p><button data-resolve='${e.id}' data-outcome='sent'>Подтвердить отправку</button> <button data-resolve='${e.id}' data-outcome='cancel'>Остановить цепочку</button></p>` : ""}<p class="hint">${escape(e.error)}</p>${deliveryNote(e.delivery)}</td></tr>`).join("") || '<tr><td colspan="4">Журнал пока пуст. Здесь появятся отправки, ответы и ошибки кампаний.</td></tr>'}</table></div></details><p class="hint analytics-definition">«Связались» и «Ответили» — уникальные контакты кампаний. «Отправлено» — сообщения, принятые SMTP. Открытия — уникальные сообщения с загрузкой пикселя. Прогрев исключён.</p></section>`;
 }
 async function analytics() {
   const campaign = analyticsCampaign;
@@ -2027,21 +2027,42 @@ async function analytics() {
   )
     return;
   shell(
-    `<div class="top"><h1>Аналитика</h1><div class="row">${campaignFilter("analytics-filter", analyticsCampaign)}<button id="export" class="icon-button">${icon("file-export")}Экспорт JSON</button></div></div>${analyticsBody(a)}`,
+    `<div class="top analytics-header"><h1>Аналитика</h1><div class="analytics-tools"><button type="button" id="export" class="icon-button" aria-label="Экспорт JSON" title="Экспорт JSON">${icon("file-export")}</button><button type="button" id="export-xlsx" class="icon-button" aria-label="Экспорт Excel" title="Экспорт Excel">${icon("file-table")}</button>${campaignFilter("analytics-filter", campaign)}</div></div>${analyticsBody(a)}`,
   );
   bindCampaignFilter("analytics-filter", async (value) => {
     analyticsCampaign = value;
     await analytics();
   });
-  click("export", () => {
-    const blob = new Blob([JSON.stringify(a, null, 2)], {
-      type: "application/json",
-    });
+  function download(blob, extension) {
     const aTag = document.createElement("a");
     aTag.href = URL.createObjectURL(blob);
-    aTag.download = "dmailio-analytics.json";
+    aTag.download = `dmailio-analytics.${extension}`;
     aTag.click();
     setTimeout(() => URL.revokeObjectURL(aTag.href), 1000);
+  }
+  click("export", () =>
+    download(
+      new Blob([JSON.stringify(a, null, 2)], { type: "application/json" }),
+      "json",
+    ),
+  );
+  click("export-xlsx", async () => {
+    const button = document.querySelector("#export-xlsx");
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    try {
+      const response = await fetch(
+        "/api/analytics.xlsx?" + new URLSearchParams({ campaign, days }),
+      );
+      if (!response.ok)
+        throw new Error(
+          (await response.json()).error || "Не удалось выгрузить Excel",
+        );
+      download(await response.blob(), "xlsx");
+    } finally {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
   });
 }
 refresh().catch((e) => {

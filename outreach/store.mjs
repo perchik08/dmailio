@@ -1579,20 +1579,27 @@ export class Store {
           "SELECT count(*) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.kind='open' AND (?='' OR m.campaign_id=?) AND e.created>=?",
         )
         .get(campaign, campaign, since).n,
-      steps: [
-        ...new Set(
-          sent.filter((m) => m.kind === "campaign").map((m) => m.step),
-        ),
-      ]
-        .sort((a, b) => a - b)
-        .map((step) => ({
-          step: step + 1,
-          sent: sent.filter((m) => m.kind === "campaign" && m.step === step)
-            .length,
-          replies: replies.filter((r) =>
-            sent.some((m) => m.step === step && m.message_id === r.parent),
-          ).length,
-        })),
+      steps: this.db
+        .prepare(
+          `WITH sent AS (
+          SELECT id, message_id, mailbox_id, step FROM messages
+          WHERE kind='campaign' AND direction='out' AND status='sent' AND created>=?
+            AND (?='' OR campaign_id=?)
+        ), feedback AS (
+          SELECT r.parent, r.mailbox_id, count(*) FILTER (WHERE r.kind='reply') AS replies,
+                 max(r.kind='bounce') AS bounced
+          FROM messages r JOIN sent m ON r.parent=m.message_id AND r.mailbox_id=m.mailbox_id
+          WHERE r.direction='in' AND r.kind IN ('reply','bounce') AND r.created>=?
+          GROUP BY r.parent,r.mailbox_id
+        )
+        SELECT m.step+1 AS step,count(*) AS sent,count(o.id) AS opens,count(c.id) AS clicks,
+               sum(coalesce(f.replies,0)) AS replies,sum(coalesce(f.bounced,0)) AS bounces
+        FROM sent m LEFT JOIN events o ON o.message_id=m.id AND o.kind='open'
+        LEFT JOIN events c ON c.message_id=m.id AND c.kind='click'
+        LEFT JOIN feedback f ON f.parent=m.message_id AND f.mailbox_id=m.mailbox_id
+        GROUP BY m.step ORDER BY m.step`,
+        )
+        .all(since, campaign, campaign, since),
       events: rows.slice(0, 200).map(({ body, token, ...m }) => ({
         ...m,
         delivery:
