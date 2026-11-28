@@ -101,8 +101,8 @@ button {
 .ui-icon-gear {
   --icon: url("/icons/gear.svg");
 }
-.ui-icon-unlink {
-  --icon: url("/icons/unlink.svg");
+.ui-icon-trash {
+  --icon: url("/icons/trash.svg");
 }
 .ui-icon-circle-check {
   --icon: url("/icons/circle-check.svg");

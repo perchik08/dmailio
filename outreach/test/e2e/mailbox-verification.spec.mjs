@@ -46,7 +46,9 @@ for (const fail of [false, true])
     expect(boxes.filter((m) => m.email === email)).toHaveLength(1);
     expect(boxes.find((m) => m.email === email).verified).toBe(true);
     page.once("dialog", (d) => d.accept());
-    await row.getByRole("button", { name: "Отвязать", exact: true }).click();
+    await row
+      .getByRole("button", { name: `Удалить: ${email}`, exact: true })
+      .click();
     await expect(row).toHaveCount(0);
   });
 
