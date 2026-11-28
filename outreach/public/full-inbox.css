@@ -249,32 +249,176 @@
   border: 0;
   box-shadow: none;
   background: transparent;
-  gap: 8px;
-  padding: 12px;
+  gap: 0;
+  padding: 0;
   margin: 0;
-}
-.full-mail-inline-reply .full-mail-compose textarea {
-  border: 0;
-  padding: 8px 4px;
-  resize: vertical;
-  min-height: 78px;
-}
-.full-mail-inline-reply .full-mail-compose textarea:focus-visible {
-  outline-offset: 0;
-}
-.full-mail-reply-options {
   min-width: 0;
 }
-.full-mail-reply-options summary {
-  cursor: pointer;
+.full-mail-inline-reply [hidden] {
+  display: none !important;
+}
+.reply-heading,
+.reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+}
+.reply-heading {
+  justify-content: space-between;
+}
+.reply-heading button {
+  font-size: 20px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  padding: 2px 8px;
+}
+.full-mail-compose .reply-row {
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 4px 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--border, #dfe2ed);
+  min-height: 42px;
+}
+.reply-row > span:first-child,
+.reply-row > label {
+  color: var(--muted, #59637a);
   font-size: 13px;
-  margin-bottom: 8px;
+  margin: 0;
 }
-.full-mail-reply-options label {
-  margin-top: 10px;
+.reply-row :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  padding: 5px 6px;
+  height: 34px;
+  margin: 0;
+  border: 1px solid transparent;
+  background-color: transparent;
 }
-.full-mail-inline-reply textarea {
-  min-height: 82px;
+.reply-row select {
+  cursor: pointer;
+}
+.reply-addresses,
+.reply-addresses [data-chips] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.reply-addresses input[type="email"] {
+  flex: 1 1 120px;
+}
+.reply-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+  background: #eef0fa;
+  padding: 2px 2px 2px 7px;
+  font-size: 13px;
+}
+.reply-chip button {
+  padding: 0;
+  min-width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+}
+.reply-body {
+  min-width: 0;
+}
+.reply-body .rich-editor.ql-container {
+  border: 0;
+  border-radius: 0;
+}
+.reply-body .rich-editor .ql-editor {
+  min-height: 154px;
+  padding: 14px;
+}
+.reply-body .ql-editor:focus-visible {
+  outline: 2px solid var(--primary, #5752e8);
+  outline-offset: -2px;
+}
+.reply-body .compose-tools {
+  margin: 0;
+}
+.reply-actions {
+  flex-wrap: wrap;
+}
+.reply-actions .compose-toolbar.ql-toolbar.ql-snow {
+  display: inline-flex;
+  position: static;
+  gap: 4px;
+  flex-wrap: nowrap;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+}
+.reply-actions [data-attach],
+.reply-actions .compose-toolbar.ql-toolbar.ql-snow button {
+  display: grid;
+  place-items: center;
+  float: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border, #dfe2ed);
+  border-radius: 8px;
+  background: #f8f9fc;
+  padding: 8px;
+}
+.reply-body .ql-tooltip {
+  display: none;
+}
+.reply-actions .compose-toolbar.ql-toolbar.ql-snow button {
+  flex: 0 0 36px;
+}
+.reply-actions .compose-toolbar.ql-toolbar.ql-snow button:hover,
+.reply-actions [data-attach]:hover {
+  background: #eef0fa;
+}
+.reply-actions svg {
+  width: 18px;
+  height: 18px;
+}
+.reply-actions [data-save],
+.reply-actions [data-delete] {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.reply-actions [data-save] {
+  margin-left: auto;
+}
+.reply-body .insert-panel {
+  margin: 8px;
+}
+.full-mail-inline-reply
+  :is([data-attachments], [data-send-status]):not(:empty) {
+  padding: 8px 14px;
+}
+@media (max-width: 600px) {
+  .full-mail-compose .reply-row {
+    grid-template-columns: 86px minmax(0, 1fr);
+    padding-inline: 8px;
+  }
+  .full-mail-compose .reply-row:has(.reply-addresses) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .reply-actions,
+  .reply-heading {
+    padding-inline: 8px;
+  }
+  .reply-body .rich-editor .ql-editor {
+    min-height: 120px;
+  }
 }
 .full-mail-list [aria-current="true"] {
   background: #e9e7ff;

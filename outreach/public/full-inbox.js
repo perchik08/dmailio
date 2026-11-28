@@ -1,3 +1,106 @@
+import { mountEditor } from "./editor.js";
+
+function renderReply(draft, senderOptions, escape) {
+  const addressList = (addresses) => escape([addresses].flat().join(", "));
+  return `<form class="panel full-mail-compose" aria-label="Ответ на письмо">
+    <header class="reply-heading"><strong>Ответить</strong><button type="button" data-close aria-label="Закрыть ответ" title="Закрыть ответ">×</button></header>
+    <label class="reply-row"><span>Отправитель</span><select name="mailboxId" required>${senderOptions}</select></label>
+    <div class="reply-row"><label for="reply-add-address">Кому</label><div class="reply-addresses">
+      <input type="hidden" name="to" value="${addressList(draft.to)}"><span data-chips></span>
+      <input id="reply-add-address" type="email" multiple data-add-address aria-label="Добавить получателя" placeholder="Добавить адрес">
+    </div></div>
+    ${[
+      ["cc", "Копия"],
+      ["bcc", "Скрытая копия"],
+    ]
+      .map(
+        ([key, label]) =>
+          `<label class="reply-row" ${draft[key]?.length ? "" : "hidden"}><span>${label}</span><input name="${key}" value="${addressList(draft[key])}"></label>`,
+      )
+      .join("")}
+    <label class="reply-row"><span>Тема</span><input name="subject" value="${escape(draft.subject)}" maxlength="998"></label>
+    <div class="reply-body"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="Текст ответа" placeholder="Текст письма">${escape(draft.body)}</textarea></div>
+    <div data-attachments></div><div data-send-status role="status"></div>
+    <footer class="reply-actions"><button class="primary" type="submit" data-send>Отправить</button>
+      <input type="file" multiple data-files hidden>
+      <button type="button" data-attach title="Прикрепить файл" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 7-7a2 2 0 0 0-3-3l-8 8a5 5 0 0 0 7 7l9-9M8 14l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+      <button type="button" data-save>Сохранить черновик</button>${draft.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}
+    </footer></form>`;
+}
+
+function bindReply(form, { api, notice, parseRecipients, locked }) {
+  const { to, cc, body, format, mailboxId } = form.elements;
+  const add = form.querySelector("[data-add-address]");
+  const chips = form.querySelector("[data-chips]");
+  const addresses = () => [
+    ...new Set(
+      parseRecipients([to.value, add.value].join(",")).map((s) =>
+        s.toLowerCase(),
+      ),
+    ),
+  ];
+  function renderChips() {
+    chips.replaceChildren();
+    for (const email of parseRecipients(to.value)) {
+      const chip = document.createElement("span");
+      chip.className = "reply-chip";
+      chip.append(email);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", "Убрать " + email);
+      remove.onclick = () => {
+        to.value = parseRecipients(to.value)
+          .filter((s) => s !== email)
+          .join(", ");
+        to.dispatchEvent(new Event("input", { bubbles: true }));
+        add.focus();
+      };
+      chip.append(remove);
+      chips.append(chip);
+    }
+    cc.closest("label").hidden = !cc.value;
+  }
+  function commit() {
+    if (!add.value.trim() || !add.checkValidity()) return;
+    to.value = addresses().join(", ");
+    add.value = "";
+    to.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  add.onblur = commit;
+  add.onkeydown = (event) => {
+    if (!["Enter", ",", ";"].includes(event.key)) return;
+    event.preventDefault();
+    if (add.reportValidity()) commit();
+  };
+  to.addEventListener("input", renderChips);
+  renderChips();
+  const editor = mountEditor(body, {
+    api,
+    notify: notice,
+    compact: true,
+    format: format.value,
+    onFormat: (v) => {
+      format.value = v;
+    },
+  });
+  const attach = form.querySelector("[data-attach]");
+  attach.after(form.querySelector(".compose-toolbar"));
+  attach.onclick = () => form.querySelector("[data-files]").click();
+  const refresh = () => {
+    form.querySelector("[data-send]").disabled =
+      locked() ||
+      !mailboxId.value ||
+      !addresses().length ||
+      !add.validity.valid ||
+      !body.value.trim();
+  };
+  form.addEventListener("input", refresh);
+  form.addEventListener("change", refresh);
+  refresh();
+  return { addresses, refresh, editor };
+}
+
 const MAX_ATTACHMENTS = 8 * 1024 * 1024;
 
 export function parseRecipients(value) {
@@ -327,7 +430,7 @@ export async function mountFullInbox({
         `[data-turn-${all ? "reply-all" : "reply"}="${index}"]`,
       );
       const host = body.querySelector(`[data-inline-reply="${index}"]`);
-      const recipients = replyRecipients(target, m.mailboxEmail, all);
+      const recipients = replyRecipients(target, target.mailboxEmail, all);
       if (composeInline && compose?.replyToId === target.id && !saved) {
         if (compose.locked) return;
         const form = host.querySelector("form");
@@ -337,7 +440,7 @@ export async function mountFullInbox({
           form.elements.cc.value = recipients.cc.join(", ");
           form.elements.to.dispatchEvent(new Event("input", { bubbles: true }));
         }
-        form.elements.body.focus();
+        form.querySelector(".ql-editor").focus();
         return;
       }
       openCompose(
@@ -422,59 +525,41 @@ export async function mountFullInbox({
     };
     composeInline = !!placement.inline;
     const host = placement.host || find("[data-compose]");
-    host.innerHTML = `<form class="panel full-mail-compose"><h2>${initial.draftId ? "Черновик" : "Новое письмо"}</h2><label>Отправитель<select name="mailboxId" required>${opts([["", "Выберите ящик"], ...mailboxes.filter((m) => !m.detached && m.enabled).map((m) => [m.id, m.email])], compose.mailboxId)}</select></label>${["to", "cc", "bcc"].map((name) => `<label>${{ to: "Кому", cc: "Копия", bcc: "Скрытая копия" }[name]}<input name="${name}" value="${e((Array.isArray(compose[name]) ? compose[name] : parseRecipients(compose[name])).join(", "))}" ${name === "to" ? "required" : ""} placeholder="email@example.com, второй адрес"></label>`).join("")}<label>Тема<input name="subject" value="${e(compose.subject)}" maxlength="998"></label><label>Формат<select name="format">${opts(
+    const senderOptions = opts(
       [
-        ["plain", "Обычный текст"],
-        ["markdown", "Markdown"],
+        ["", "Выберите ящик"],
+        ...mailboxes
+          .filter((m) => !m.detached && m.enabled)
+          .map((m) => [m.id, m.email]),
       ],
-      compose.format,
-    )}</select></label><label>Письмо<textarea name="body" rows="12" required maxlength="200000">${e(compose.body)}</textarea></label><label>Вложения (до 8 МБ суммарно, до 20 файлов)<input type="file" multiple data-files></label><div data-attachments></div><div data-send-status role="status"></div><div class="actions"><button class="primary" type="submit" data-send>Отправить</button><button type="button" data-save>Сохранить черновик</button>${compose.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}<button type="button" data-close>Закрыть</button></div></form>`;
-    if (placement.inline) {
-      host.classList.add("full-mail-inline-reply");
-      const formNode = host.querySelector("form");
-      formNode.setAttribute("aria-label", "Ответ на письмо");
-      formNode.querySelector("h2").remove();
-      const bodyField = formNode.elements.body;
-      bodyField.rows = 3;
-      bodyField.placeholder = "Напишите ответ…";
-      const bodyLabel = bodyField.closest("label");
-      bodyLabel.firstChild.textContent = "";
-      bodyField.setAttribute("aria-label", "Текст ответа");
-      const advanced = document.createElement("details");
-      advanced.className = "full-mail-reply-options";
-      const context = document.createElement("summary");
-      advanced.append(context);
-      [...formNode.children]
-        .filter(
-          (node) =>
-            node.tagName === "LABEL" &&
-            !node.querySelector("textarea,[data-files]"),
-        )
-        .forEach((label) => advanced.append(label));
-      function updateContext() {
-        context.textContent =
-          "Кому: " + (formNode.elements.to.value || "выберите получателя");
-      }
-      formNode.prepend(advanced);
-      formNode.elements.to.addEventListener("input", updateContext);
-      updateContext();
-      formNode.querySelector("[data-close]").textContent = "Закрыть ответ";
-      const filePicker = formNode
-        .querySelector("[data-files]")
-        .closest("label");
-      const files = document.createElement("details");
-      files.className = "full-mail-reply-options";
-      files.innerHTML = "<summary>Прикрепить файл</summary>";
-      filePicker.before(files);
-      files.append(filePicker);
-    }
+      compose.mailboxId,
+    );
+    host.classList.toggle("full-mail-inline-reply", !!placement.inline);
+    host.innerHTML = placement.inline
+      ? renderReply(compose, senderOptions, e)
+      : `<form class="panel full-mail-compose"><h2>${initial.draftId ? "Черновик" : "Новое письмо"}</h2><label>Отправитель<select name="mailboxId" required>${senderOptions}</select></label>${["to", "cc", "bcc"].map((name) => `<label>${{ to: "Кому", cc: "Копия", bcc: "Скрытая копия" }[name]}<input name="${name}" value="${e((Array.isArray(compose[name]) ? compose[name] : parseRecipients(compose[name])).join(", "))}" ${name === "to" ? "required" : ""} placeholder="email@example.com, второй адрес"></label>`).join("")}<label>Тема<input name="subject" value="${e(compose.subject)}" maxlength="998"></label><label>Формат<select name="format">${opts(
+          [
+            ["plain", "Обычный текст"],
+            ["markdown", "Markdown"],
+          ],
+          compose.format,
+        )}</select></label><label>Письмо<textarea name="body" rows="12" required maxlength="200000">${e(compose.body)}</textarea></label><label>Вложения (до 8 МБ суммарно, до 20 файлов)<input type="file" multiple data-files></label><div data-attachments></div><div data-send-status role="status"></div><div class="actions"><button class="primary" type="submit" data-send>Отправить</button><button type="button" data-save>Сохранить черновик</button>${compose.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}<button type="button" data-close>Закрыть</button></div></form>`;
     const form = host.querySelector("form"),
       status = form.querySelector("[data-send-status]");
+    const reply = placement.inline
+      ? bindReply(form, {
+          api,
+          notice,
+          parseRecipients,
+          locked: () => compose.locked,
+        })
+      : null;
     const read = () => {
       for (const name of ["mailboxId", "subject", "body", "format"])
         compose[name] = form.elements[name].value;
       for (const name of ["to", "cc", "bcc"])
         compose[name] = parseRecipients(form.elements[name].value);
+      if (reply) compose.to = reply.addresses();
       return { ...compose };
     };
     const snapshot = () => {
@@ -556,6 +641,7 @@ export async function mountFullInbox({
           "[data-send],[data-save],[data-close],[data-files],[data-delete]",
         ))
           element.disabled = false;
+        reply?.refresh();
       }
     });
     const close = () => {
@@ -580,6 +666,7 @@ export async function mountFullInbox({
       if (compose.locked || uploading) return;
       const payload = { ...read(), id: compose.draftId };
       compose.locked = true;
+      reply?.editor.setDisabled(true);
       Array.from(form.elements).forEach((element) => {
         element.disabled = true;
       });
@@ -594,6 +681,8 @@ export async function mountFullInbox({
         Array.from(form.elements).forEach((element) => {
           element.disabled = false;
         });
+        reply?.editor.setDisabled(false);
+        reply?.refresh();
       }
     });
     if (compose.draftId)
@@ -629,6 +718,7 @@ export async function mountFullInbox({
       compose.requestId ||= crypto.randomUUID();
       payload.requestId = compose.requestId;
       compose.locked = true;
+      reply?.editor.setDisabled(true);
       Array.from(form.elements).forEach((element) => {
         element.disabled = true;
       });
@@ -677,7 +767,7 @@ export async function mountFullInbox({
       form
         .querySelector(
           placement.inline
-            ? '[name="body"]'
+            ? ".ql-editor"
             : initial.mailboxId
               ? '[name="to"]'
               : '[name="mailboxId"]',

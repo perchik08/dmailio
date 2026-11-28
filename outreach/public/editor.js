@@ -17,13 +17,16 @@ export function mountEditor(
     format = "markdown",
     onFormat = () => {},
     disabled = false,
+    compact = false,
     signature = false,
     includeSignature = true,
     onSignature = () => {},
   },
 ) {
   const editorLabel =
-    area.previousElementSibling?.textContent?.trim() || "Текст письма";
+    area.getAttribute("aria-label") ||
+    area.previousElementSibling?.textContent?.trim() ||
+    "Текст письма";
   const Quill = window.Quill;
   if (!Quill) throw new Error("Не удалось загрузить редактор писем");
   const Font = Quill.import("attributors/style/font");
@@ -45,6 +48,13 @@ export function mountEditor(
     <span class="ql-formats"><button type="button" data-tool="md" title="Загрузить Markdown" aria-label="Загрузить Markdown">MD</button></span>
   </div><div data-insert-panel></div><input data-md type="file" accept=".md,.markdown,text/markdown,text/plain" hidden><input data-image type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>${signature ? `<label class="check"><input data-signature type="checkbox" ${includeSignature ? "checked" : ""} ${disabled ? "disabled" : ""}>Добавлять подпись отправителя</label>` : ""}`;
   area.before(tools);
+  if (compact) {
+    const bar = tools.querySelector(".compose-toolbar");
+    bar.innerHTML =
+      '<button type="button" data-tool="link" title="Добавить или изменить ссылку" aria-label="Добавить или изменить ссылку"></button><button type="button" data-tool="image" title="Вставить изображение" aria-label="Вставить изображение"></button>';
+    bar.querySelector('[data-tool="link"]').innerHTML =
+      Quill.import("ui/icons").link;
+  }
   tools.querySelector('[data-tool="image"]').innerHTML =
     Quill.import("ui/icons").image;
   const host = document.createElement("div");
@@ -65,6 +75,10 @@ export function mountEditor(
     readOnly: disabled,
   });
   quill.root.setAttribute("aria-label", editorLabel);
+  if (compact) {
+    quill.root.setAttribute("role", "textbox");
+    quill.root.setAttribute("aria-multiline", "true");
+  }
   if (disabled)
     tools.querySelectorAll("button,select").forEach((el) => {
       el.disabled = true;
@@ -123,25 +137,39 @@ export function mountEditor(
     quill.setSelection(range.index + (embed ? 1 : value.length), 0);
     sync();
   };
-  const openInsert = (kind) => {
+  const openInsert = (kind, clickedLink = null) => {
     const image = kind === "image";
-    const selected = quill.getSelection() || {
+    const selected = quill.getSelection(true) || {
       index: quill.getLength() - 1,
       length: 0,
     };
+    const [leaf] = quill.getLeaf(selected.index);
+    const anchor =
+      clickedLink || (!image && leaf?.domNode?.parentElement?.closest("a"));
+    if (anchor && (clickedLink || !selected.length)) {
+      selected.index = quill.getIndex(Quill.find(anchor));
+      selected.length = anchor.textContent.length;
+    }
     const caption = selected.length
       ? quill.getText(selected.index, selected.length)
       : "";
     panel.innerHTML = `<div class="insert-panel"><label>${image ? "Описание картинки" : "Текст ссылки"}<input data-caption value="${esc(caption)}" placeholder="${image ? "Логотип" : "Telegram"}"></label><label>${image ? "HTTPS-ссылка на картинку" : "Адрес ссылки"}<input data-url placeholder="https://${image ? "example.com/logo.png" : "t.me/username"}"></label><button type="button" data-confirm>Вставить</button>${image ? '<button type="button" data-upload>Загрузить с компьютера</button>' : ""}<button type="button" data-cancel>Закрыть</button></div>`;
+    if (anchor)
+      panel.querySelector("[data-url]").value =
+        anchor.getAttribute("href") || "";
+    panel.querySelector("[data-url]").focus();
+    panel.onkeydown = (event) => {
+      if (event.key === "Enter" && event.target.tagName === "INPUT") {
+        event.preventDefault();
+        panel.querySelector("[data-confirm]").click();
+      }
+    };
     const put = (url) => {
       const label =
         panel.querySelector("[data-caption]").value.trim() ||
         (image ? "Изображение" : url);
       if (image) {
-        const range = quill.getSelection(true) || {
-          index: quill.getLength() - 1,
-          length: 0,
-        };
+        const range = selected;
         quill.insertEmbed(range.index, "image", url, "user");
         quill.formatText(range.index, 1, "alt", label, "user");
         quill.setSelection(range.index + 1, 0);
@@ -183,6 +211,14 @@ export function mountEditor(
       if (panel.querySelector("[data-caption]")) put(uploaded.url);
     });
   };
+  if (compact)
+    quill.root.addEventListener("click", (event) => {
+      const link = event.target.closest("a");
+      if (link && quill.isEnabled()) {
+        event.preventDefault();
+        openInsert("link", link);
+      }
+    });
   tools.querySelectorAll("[data-tool]").forEach(
     (button) =>
       (button.onclick = safe(() => {
@@ -245,6 +281,7 @@ export function mountEditor(
       sync();
     },
     getFormat: () => format,
+    setDisabled: (value) => quill.enable(!value),
     focus: () => quill.focus(),
   };
 }

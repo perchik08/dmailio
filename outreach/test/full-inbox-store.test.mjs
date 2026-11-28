@@ -410,6 +410,43 @@ test("conversation joins RFC-linked messages across folders and local replies, n
   );
 });
 
+test("reply draft can switch sender and remains in the original conversation", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const second = owner.saveMailbox({
+    ...owner.mailbox(mailbox.id, true),
+    id: undefined,
+    email: "second@example.com",
+  });
+  owner.db.prepare("UPDATE mailboxes SET verified=1 WHERE id=?").run(second.id);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("parent", { from: "contact@example.com" }),
+  );
+  const draft = inbox.saveDraft({
+    mailboxId: mailbox.id,
+    replyToId: parent.id,
+    to: ["contact@example.com"],
+    body: "Hello",
+  });
+  const reply = inbox.reserveOutgoing(
+    {
+      mailboxId: second.id,
+      replyToId: parent.id,
+      draftId: draft.id,
+      requestId: "switch-sender",
+      body: "Hello",
+      to: ["contact@example.com", "extra@example.com"],
+    },
+    4000,
+  );
+  assert.equal(inbox.get(reply.id).mailboxId, second.id);
+  for (const id of [parent.id, reply.id])
+    assert.deepEqual(
+      inbox.conversation(id).items.map((item) => item.id),
+      [parent.id, reply.id],
+    );
+});
+
 test("conversation does not merge unlinked duplicate message IDs and handles missing root references", (t) => {
   const { inbox, mailbox } = setup(t);
   const a = inbox.capture(mailbox.id, incoming("dup-a", { uid: 401 }));

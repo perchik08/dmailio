@@ -100,6 +100,7 @@ export class FullInboxStore {
       CREATE TABLE IF NOT EXISTS full_inbox_attachments(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES full_inbox_messages(id) ON DELETE CASCADE,name TEXT NOT NULL,type TEXT NOT NULL,data BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS full_inbox_drafts(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),input TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS full_inbox_outgoing(message_id TEXT PRIMARY KEY REFERENCES messages(id),request_id TEXT NOT NULL UNIQUE,metadata TEXT NOT NULL,sent_copy_error TEXT,sent_copy_recorded INTEGER NOT NULL DEFAULT 0,attachment_count INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS full_inbox_reply_parent ON full_inbox_outgoing(json_extract(metadata,'$.replyToId'));
       CREATE TABLE IF NOT EXISTS full_inbox_local_flags(message_id TEXT PRIMARY KEY REFERENCES messages(id),read INTEGER NOT NULL DEFAULT 1,starred INTEGER NOT NULL DEFAULT 0);
     `);
     if (
@@ -474,6 +475,36 @@ export class FullInboxStore {
     return null;
   }
   conversation(id) {
+    const thread = this.mailboxConversation(id);
+    if (!thread) return null;
+    const items = new Map(thread.items.map((item) => [item.id, item]));
+    const links = this.db
+      .prepare(`SELECT message_id AS child, json_extract(metadata,'$.replyToId') AS parent
+      FROM full_inbox_outgoing WHERE json_extract(metadata,'$.replyToId') IN (SELECT value FROM json_each(?))
+      OR message_id IN (SELECT value FROM json_each(?))`);
+    let added = thread.items;
+    while (added.length) {
+      const ids = json(added.map((item) => item.id));
+      added = [];
+      for (const { child, parent } of links.all(ids, ids)) {
+        for (const next of [child, parent]) {
+          if (!next || items.has(next)) continue;
+          for (const item of this.mailboxConversation(next)?.items || []) {
+            if (items.has(item.id)) continue;
+            items.set(item.id, item);
+            added.push(item);
+          }
+        }
+      }
+    }
+    return {
+      ...thread,
+      items: [...items.values()].sort(
+        (a, b) => a.created - b.created || a.id.localeCompare(b.id),
+      ),
+    };
+  }
+  mailboxConversation(id) {
     const selected = this.get(id);
     if (!selected) return null;
     // Only explicit threading headers or stored parent links join a conversation.
@@ -702,7 +733,7 @@ export class FullInboxStore {
       cc = recipients(input.cc),
       bcc = recipients(input.bcc);
     const reply = input.replyToId ? this.get(input.replyToId) : null;
-    if (reply && !to.length)
+    if (reply && input.to === undefined)
       to.push(
         ...recipients(
           reply.direction === "out"
@@ -712,10 +743,13 @@ export class FullInboxStore {
               : [reply.from],
         ),
       );
-    if (reply && input.replyAll) {
-      const own = mailbox.email.toLowerCase();
+    if (reply && input.replyAll && input.cc === undefined) {
+      const own = new Set([
+        mailbox.email.toLowerCase(),
+        reply.mailboxEmail?.toLowerCase(),
+      ]);
       for (const address of recipients([...reply.to, ...reply.cc]))
-        if (address !== own && !to.includes(address) && !cc.includes(address))
+        if (!own.has(address) && !to.includes(address) && !cc.includes(address))
           cc.push(address);
     }
     requireValue(
@@ -835,10 +869,8 @@ export class FullInboxStore {
       if (input.draftId)
         requireValue(
           this.db
-            .prepare(
-              "SELECT id FROM full_inbox_drafts WHERE id=? AND mailbox_id=?",
-            )
-            .get(input.draftId, value.mailboxId),
+            .prepare("SELECT id FROM full_inbox_drafts WHERE id=?")
+            .get(input.draftId),
           "Черновик не найден",
         );
       const mailbox = this.owner.mailbox(value.mailboxId);
