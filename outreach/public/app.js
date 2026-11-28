@@ -101,6 +101,7 @@ let state = { mailboxes: [], campaigns: [] },
   importCSV = "",
   parsed = null,
   importSession = null,
+  openedLeadList = null,
   inboxCampaign = "",
   threadId = "",
   analyticsCampaign = "",
@@ -264,6 +265,7 @@ function shell(body) {
   const outreach = !page.startsWith("marketing-");
   root.innerHTML = `<div class="shell ${outreach ? "outreach-workspace" : ""}"><aside class="sidebar"><div class="logo">dmailio</div>${outreach ? '<button class="outreach-menu" type="button" aria-expanded="false" aria-controls="workspace-nav">Меню</button>' : '<div class="subtle">Аутрич для вашей команды</div>'}<nav id="workspace-nav">${[
     ["campaigns", "Кампании", "bullhorn"],
+    ["lead-lists", "Списки", "file-table"],
     ["inbox", "Инбокс", "inbox"],
     ["analytics", "Аналитика", "chart-bar"],
     ["mailboxes", "Почты", "envelope"],
@@ -303,11 +305,15 @@ function shell(body) {
           return;
         if (current?.status === "draft") await draftEditor?.flush();
         page = b.dataset.nav;
+        openedLeadList = null;
+        importSession = null;
         current = null;
         mailboxDetailId = "";
         const hash = page.startsWith("marketing-")
           ? `#marketing/${page.slice("marketing-".length)}`
-          : "";
+          : page === "lead-lists"
+            ? "#lists"
+            : "";
         history.pushState(null, "", location.pathname + location.search + hash);
         await refresh();
       })),
@@ -345,8 +351,21 @@ async function refresh() {
     return mountMarketing(root.querySelector("#marketing-root"), refresh);
   }
   if (page.startsWith("marketing-")) page = "campaigns";
+  if (location.hash === "#lists") {
+    if (page !== "lead-lists") {
+      openedLeadList = null;
+      importSession = null;
+      current = null;
+    }
+    page = "lead-lists";
+  } else if (page === "lead-lists") {
+    page = "campaigns";
+    openedLeadList = null;
+    importSession = null;
+  }
   if (current) return renderCampaign();
   if (page === "campaigns") campaigns();
+  if (page === "lead-lists") renderLeadLists();
   if (page === "mailboxes") {
     if (mailboxDetailId) return renderMailboxDetail();
     mailboxes();
@@ -761,6 +780,128 @@ function bindCampaignTitle() {
     );
   });
 }
+async function openLeadList(id, offset = 0) {
+  const list = await api("/lead-lists/" + id + "?offset=" + offset);
+  if (page !== "lead-lists") return;
+  openedLeadList = list;
+  renderLeadLists();
+}
+function renderLeadLists() {
+  const list = openedLeadList;
+  if (!list) {
+    const lists = state.leadLists || [];
+    shell(`<div class="top"><h1>Списки</h1></div>
+      <section class="panel"><form id="new-lead-list" class="row"><label>Название списка<input name="name" required maxlength="150" placeholder="Например, участники вебинара"></label><button class="primary">Создать список</button></form></section>
+      <section class="panel"><h2>Сохранённые списки</h2>${lists.length ? `<div class="campaign-draft-list">${lists.map((item) => `<button class="campaign-draft-card" data-open-list="${escape(item.id)}"><span class="draft-card-title">${escape(item.name)}</span><span class="hint">Контактов: ${item.count}</span><span class="draft-arrow" aria-hidden="true">›</span></button>`).join("")}</div>` : '<p class="hint">Создайте список и загрузите контакты из Excel или CSV. Список можно использовать в нескольких кампаниях.</p>'}</section>`);
+    const form = root.querySelector("#new-lead-list");
+    form.onsubmit = action(async (event) => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const { id } = await api("/lead-lists", {
+          name: form.elements.name.value,
+        });
+        state = await api("/state");
+        await openLeadList(id);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    root
+      .querySelectorAll("[data-open-list]")
+      .forEach(
+        (button) =>
+          (button.onclick = action(() =>
+            openLeadList(button.dataset.openList),
+          )),
+      );
+    return;
+  }
+  shell(`<div class="top"><div class="row"><button id="back-to-lists">← Списки</button><h1>${escape(list.name)}</h1></div></div>
+    <section class="panel"><h2>Добавить контакты</h2><p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. <a href="/api/template.csv">Скачать шаблон CSV</a></p>${importControls(false)}</section>
+    <section class="panel"><h2>Контакты · ${list.count}</h2>${
+      list.contacts.length
+        ? `<p class="hint">Переменные: ${list.variables.map(escape).join(", ")}</p>${list.contacts
+            .map(
+              (contact) =>
+                `<details class="list-contact"><summary>${escape(contact.email)}</summary><dl>${Object.entries(
+                  contact.fields,
+                )
+                  .filter(([k]) => k !== "email")
+                  .map(([k, v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`)
+                  .join("")}</dl></details>`,
+            )
+            .join("")}`
+        : '<p class="hint">После импорта здесь появятся адреса и значения их переменных.</p>'
+    }
+    ${list.count > 50 ? `<div class="actions"><button id="list-prev" ${list.offset === 0 ? "disabled" : ""}>Назад</button><span>${list.offset + 1}–${list.offset + list.contacts.length} из ${list.count}</span><button id="list-next" ${list.offset + 50 >= list.count ? "disabled" : ""}>Далее</button></div>` : ""}</section>`);
+  click("back-to-lists", () => {
+    importSession = null;
+    openedLeadList = null;
+    renderLeadLists();
+  });
+  click("list-prev", () => openLeadList(list.id, list.offset - 50));
+  click("list-next", () => openLeadList(list.id, list.offset + 50));
+  bindImportControls();
+}
+function importControls(withLists) {
+  const lists = (state.leadLists || []).filter((list) => list.count);
+  const selection =
+    withLists && lists.length
+      ? `<label>Добавить из списка<select id="import-list"><option value="">Выберите список</option>${options(
+          lists.map((l) => ({ ...l, name: l.name + " · " + l.count })),
+          importSession?.sourceListId,
+        )}</select></label>`
+      : "";
+  const file = !importSession?.source.format
+    ? '<label>Выберите таблицу<input id="import-file" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>'
+    : `<p>Файл: <strong>${escape(importSession.filename)}</strong></p>`;
+  return `<div class="lead-import-sources">${file}${selection}</div><div id="import-wizard">${importSession ? renderImportWizard(importSession) : ""}</div>`;
+}
+function renderImportPage() {
+  if (page === "lead-lists") renderLeadLists();
+  else renderCampaign();
+}
+function bindImportControls() {
+  const input = document.querySelector("#import-file");
+  input?.addEventListener(
+    "change",
+    action(async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const source = await fileToImportPayload(file);
+      const table = await api("/import/preview", source);
+      if (!input.isConnected) return;
+      importSession = {
+        source,
+        filename: file.name,
+        table,
+        mappings: table.suggestedMappings,
+        sourceListId: importSession?.sourceListId,
+        skipExisting: true,
+        replaceSteps: false,
+      };
+      renderImportPage();
+    }),
+  );
+  const select = document.querySelector("#import-list");
+  if (select)
+    select.onchange = () => {
+      if (!importSession)
+        importSession = {
+          source: {},
+          table: { columns: [], total: 0 },
+          mappings: [],
+          skipExisting: true,
+        };
+      importSession.sourceListId = select.value;
+      importSession.review = null;
+      if (!select.value && !importSession.source.format) importSession = null;
+      renderImportPage();
+    };
+  if (importSession) wireImportWizard();
+}
 function renderImportWizard(session) {
   const { table, mappings, review } = session;
   const selectedSheet = table.sheetId || session.source.sheetId || "";
@@ -795,7 +936,7 @@ function renderImportWizard(session) {
     })
     .join("");
   const existingSequence =
-    current.id && current.steps?.length
+    current?.id && current.steps?.length
       ? `<div class="alert"><strong>Текущая цепочка останется без изменений</strong><ol>${current.steps
           .map(
             (step, index) =>
@@ -820,20 +961,21 @@ function renderImportWizard(session) {
               .slice(0, 20)
               .map(
                 (item) =>
-                  `<li>Строка ${item.sourceRow}, ${escape(item.email)}: ${escape(item.reason)}</li>`,
+                  `<li>${item.sourceRow ? `Строка ${item.sourceRow}` : "Из списка"}, ${escape(item.email)}: ${escape(item.reason)}</li>`,
               )
               .join("")}</ul>`
           : ""
-      }${review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>${existingSequence}${review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} контактов</button></div></section>`
+      }${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
     : "";
-  return `${sheetPicker}<p>Строк в листе: ${table.total}. Настройте каждую колонку. Повторяющиеся названия различаются по позиции и не теряют данные.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div><div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
+  return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<p>Строк в листе: ${table.total}. Настройте каждую колонку. Повторяющиеся названия различаются по позиции и не теряют данные.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
 }
 
 function wireImportWizard() {
+  const wizard = document.querySelector("#import-wizard");
   document.querySelector("#import-cancel")?.addEventListener("click", () => {
     importSession = null;
     parsed = null;
-    renderCampaign();
+    renderImportPage();
   });
   document.querySelector("#import-sheet")?.addEventListener(
     "change",
@@ -842,13 +984,14 @@ function wireImportWizard() {
         ...importSession.source,
         sheetId: event.target.value,
       });
+      if (!wizard.isConnected || event.target.value !== table.sheetId) return;
       importSession.source.sheetId = table.sheetId;
       importSession.table = table;
       importSession.mappings = table.suggestedMappings;
       importSession.review = null;
       importSession.reviewStale = false;
       parsed = null;
-      renderCampaign();
+      renderImportPage();
     }),
   );
   document.querySelectorAll("[data-import-map]").forEach((select) => {
@@ -868,7 +1011,7 @@ function wireImportWizard() {
       importSession.review = null;
       importSession.reviewStale = false;
       parsed = null;
-      renderCampaign();
+      renderImportPage();
     });
   });
   document.querySelectorAll("[data-variable-name]").forEach((input) => {
@@ -880,7 +1023,7 @@ function wireImportWizard() {
       importSession.review = null;
       importSession.reviewStale = false;
       parsed = null;
-      renderCampaign();
+      renderImportPage();
     });
   });
   const preview = async () => {
@@ -891,17 +1034,21 @@ function wireImportWizard() {
     importSession.replaceSteps =
       document.querySelector("#replace-steps")?.checked ??
       importSession.replaceSteps;
+    const session = importSession;
     const result = await api("/import/preview", {
       ...importSession.source,
       mappings: importSession.mappings,
-      campaignId: current.id,
+      campaignId: current?.id,
+      targetListId: openedLeadList?.id,
+      sourceListId: importSession.sourceListId,
       skipExisting: importSession.skipExisting,
     });
+    if (session !== importSession || !wizard.isConnected) return;
     importSession.table = result;
     importSession.review = result.preview;
     importSession.reviewStale = false;
     parsed = { headers: result.preview.variables };
-    renderCampaign();
+    renderImportPage();
   };
   document
     .querySelector("#import-preview")
@@ -930,6 +1077,28 @@ function wireImportWizard() {
       const review = importSession.review;
       if (!review || importSession.reviewStale || !review.importable)
         throw new Error("Сначала проверьте таблицу и исправьте сопоставление");
+      if (page === "lead-lists") {
+        const listId = openedLeadList.id;
+        const button = document.querySelector("#import-confirm");
+        button.disabled = true;
+        try {
+          const result = await api("/lead-lists/" + listId + "/import", {
+            ...importSession.source,
+            mappings: importSession.mappings,
+          });
+          state = await api("/state");
+          if (openedLeadList?.id !== listId) return;
+          importSession = null;
+          await openLeadList(listId);
+          notice(
+            `Добавлено: ${result.added}. Повторов пропущено: ${result.duplicates}`,
+            "success",
+          );
+        } finally {
+          button.disabled = false;
+        }
+        return;
+      }
       if (review.steps.length && importSession.replaceSteps) {
         if (
           current.id &&
@@ -948,21 +1117,38 @@ function wireImportWizard() {
         }));
         stepIndex = 0;
       }
-      await draftEditor?.flush();
-      current = await api("/campaigns", current);
-      const result = await api(`/campaigns/${current.id}/import`, {
+      const target = current;
+      const payload = {
         ...importSession.source,
         mappings: importSession.mappings,
+        sourceListId: importSession.sourceListId,
         skipExisting: importSession.skipExisting,
         replaceSteps: importSession.replaceSteps,
-      });
-      importSession = null;
-      parsed = null;
-      current = await api(`/campaigns/${current.id}`);
-      beginDraft();
-      state = await api("/state");
-      notice(`Импортировано контактов: ${result.added}`, "success");
-      renderCampaign();
+      };
+      const button = wizard.querySelector("#import-confirm");
+      button.disabled = true;
+      try {
+        await draftEditor?.flush();
+        await api("/campaigns", target);
+        const result = await api(`/campaigns/${target.id}/import`, payload);
+        const [updated, nextState] = await Promise.all([
+          api(`/campaigns/${target.id}`),
+          api("/state"),
+        ]);
+        if (current !== target) return;
+        state = nextState;
+        current = updated;
+        importSession = null;
+        parsed = null;
+        beginDraft();
+        notice(
+          `Импортировано контактов: ${result.added}. Повторов пропущено: ${result.duplicates}`,
+          "success",
+        );
+        renderImportPage();
+      } finally {
+        button.disabled = false;
+      }
     }),
   );
 }
@@ -1056,27 +1242,9 @@ function renderCampaign() {
   box.dataset.view = activeTab;
   box.closest(".content").classList.add("campaign-detail");
   if (activeTab === "leads") {
-    box.innerHTML = `<div class="panel"><h2>Импорт контактов</h2><p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable && !importSession ? '<label>Выберите таблицу<input id="import-file" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' : ""}<div id="import-wizard">${editable && importSession ? renderImportWizard(importSession) : ""}</div></div><div class="panel" id="lead-browser"></div>`;
+    box.innerHTML = `<div class="panel"><h2>Импорт контактов</h2><p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable ? importControls(true) : ""}</div><div class="panel" id="lead-browser"></div>`;
     mountLeads(box.querySelector("#lead-browser"), current, api, notice);
-    document.querySelector("#import-file")?.addEventListener(
-      "change",
-      action(async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const source = await fileToImportPayload(file);
-        const table = await api("/import/preview", source);
-        importSession = {
-          source,
-          table,
-          mappings: table.suggestedMappings,
-          review: null,
-          skipExisting: true,
-          replaceSteps: !current.id,
-        };
-        renderCampaign();
-      }),
-    );
-    if (importSession) wireImportWizard();
+    if (editable) bindImportControls();
   }
   if (activeTab === "sequence") {
     const s = current.steps[stepIndex] || current.steps[0];

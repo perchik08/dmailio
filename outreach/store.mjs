@@ -65,6 +65,8 @@ export class Store {
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS mailboxes(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,config TEXT NOT NULL,secrets TEXT NOT NULL,verified INTEGER DEFAULT 0,error TEXT DEFAULT '',last_sync INTEGER DEFAULT 0,cursor TEXT DEFAULT '{}');
       CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft',config TEXT NOT NULL,created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS outreach_lists(id TEXT PRIMARY KEY,name TEXT NOT NULL,variables TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS outreach_list_contacts(list_id TEXT NOT NULL REFERENCES outreach_lists(id),email TEXT NOT NULL,fields TEXT NOT NULL,PRIMARY KEY(list_id,email));
       CREATE TABLE IF NOT EXISTS leads(id TEXT PRIMARY KEY,campaign_id TEXT NOT NULL REFERENCES campaigns(id),email TEXT NOT NULL,fields TEXT NOT NULL,mailbox_id TEXT REFERENCES mailboxes(id),step INTEGER DEFAULT 0,status TEXT DEFAULT 'pending',due INTEGER DEFAULT 0, UNIQUE(campaign_id,email));
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),campaign_id TEXT REFERENCES campaigns(id),lead_id TEXT REFERENCES leads(id),step INTEGER,kind TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,recipient TEXT NOT NULL,subject TEXT NOT NULL,body TEXT NOT NULL,parent TEXT,created INTEGER NOT NULL,sent INTEGER,error TEXT DEFAULT '',remote_id TEXT,token TEXT UNIQUE NOT NULL, UNIQUE(mailbox_id,remote_id),UNIQUE(mailbox_id,direction,message_id));
       CREATE UNIQUE INDEX IF NOT EXISTS automatic_step ON messages(lead_id,step) WHERE kind='campaign' AND direction='out';
@@ -845,6 +847,67 @@ export class Store {
         );
       }
       return { added, duplicates: contacts.length - added };
+    });
+  }
+  leadLists() {
+    return this.db
+      .prepare(
+        "SELECT l.id,l.name,(SELECT count(*) FROM outreach_list_contacts c WHERE c.list_id=l.id) AS count FROM outreach_lists l ORDER BY created DESC, name",
+      )
+      .all();
+  }
+  createLeadList(name) {
+    requireValue(
+      typeof name === "string" && name.trim() && name.trim().length <= 150,
+      "Введите название списка до 150 символов",
+    );
+    const id = randomUUID();
+    this.db
+      .prepare("INSERT INTO outreach_lists(id,name,created) VALUES(?,?,?)")
+      .run(id, name.trim(), Date.now());
+    return this.leadList(id);
+  }
+  leadList(id) {
+    const list = this.db
+      .prepare(
+        "SELECT id,name,variables,(SELECT count(*) FROM outreach_list_contacts WHERE list_id=?) AS count FROM outreach_lists WHERE id=?",
+      )
+      .get(id, id);
+    requireValue(list, "Список не найден");
+    return { ...list, variables: JSON.parse(list.variables) };
+  }
+  listContacts(id, limit = -1, offset = 0) {
+    return this.db
+      .prepare(
+        "SELECT email,fields FROM outreach_list_contacts WHERE list_id=? ORDER BY rowid LIMIT ? OFFSET ?",
+      )
+      .all(id, limit, offset)
+      .map((row) => ({ email: row.email, fields: JSON.parse(row.fields) }));
+  }
+  listEmails(id) {
+    return this.db
+      .prepare("SELECT email FROM outreach_list_contacts WHERE list_id=?")
+      .all(id)
+      .map((row) => row.email);
+  }
+  addListContacts(id, preview) {
+    return this.transaction(() => {
+      const list = this.leadList(id);
+      const insert = this.db.prepare(
+        "INSERT OR IGNORE INTO outreach_list_contacts(list_id,email,fields) VALUES(?,?,?)",
+      );
+      let added = 0;
+      for (const contact of preview.contacts)
+        added += Number(
+          insert.run(id, contact.email, json(contact.fields)).changes,
+        );
+      this.db
+        .prepare("UPDATE outreach_lists SET variables=? WHERE id=?")
+        .run(json([...new Set([...list.variables, ...preview.variables])]), id);
+      return {
+        added,
+        duplicates: preview.skippedCount + preview.contacts.length - added,
+      };
     });
   }
   existingLeadEmails() {

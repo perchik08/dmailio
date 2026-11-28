@@ -208,6 +208,7 @@ export function createApp({
         let size = 0;
         const importRoute =
           path === "/api/import/preview" ||
+          /^\/api\/lead-lists\/[^/]+\/import$/.test(path) ||
           path === "/api/marketing/imports/preview" ||
           path === "/api/marketing/imports" ||
           /\/api\/campaigns\/[^/]+\/import$/.test(path);
@@ -280,6 +281,7 @@ export function createApp({
         return send({
           mailboxes: store.mailboxOverview(),
           campaigns: store.campaigns(),
+          leadLists: store.leadLists(),
           workerError: worker.lastError || "",
         });
       if (
@@ -399,26 +401,52 @@ export function createApp({
           return send(store.warmup(mailbox[1], data));
         return send(await verifyMailbox(store, gateway, mailbox[1]));
       }
+      if (path === "/api/lead-lists" && method === "POST")
+        return send(store.createLeadList(data.name), 201);
+      const listRoute = path.match(/^\/api\/lead-lists\/([^/]+)(\/import)?$/);
+      if (listRoute) {
+        const id = listRoute[1];
+        if (!listRoute[2] && method === "GET") {
+          const offset = Number(url.searchParams.get("offset") || 0);
+          requireValue(
+            Number.isSafeInteger(offset) && offset >= 0,
+            "Некорректная страница",
+          );
+          return send({
+            ...store.leadList(id),
+            contacts: store.listContacts(id, 50, offset),
+            offset,
+          });
+        }
+        if (listRoute[2] && method === "POST") {
+          const source = await readImportTable(data);
+          const preview = mappedImport(store, source, data, {
+            targetListId: id,
+          });
+          return send(store.addListContacts(id, preview));
+        }
+      }
       if (path === "/api/import/preview" && method === "POST") {
         if (typeof data.csv === "string") return send(parseContacts(data.csv));
-        const source = await readImportTable(data);
-        const tableInfo = {
-          format: source.format,
-          sheetId: source.sheetId,
-          sheetName: source.sheetName,
-          sheets: source.sheets,
-          columns: source.columns,
-          suggestedMappings: suggestColumnMappings(source.columns),
-          total: source.total,
-        };
+        const source =
+          data.sourceListId && !data.format
+            ? null
+            : await readImportTable(data);
+        const tableInfo = source
+          ? {
+              format: source.format,
+              sheetId: source.sheetId,
+              sheetName: source.sheetName,
+              sheets: source.sheets,
+              columns: source.columns,
+              suggestedMappings: suggestColumnMappings(source.columns),
+              total: source.total,
+            }
+          : { columns: [], suggestedMappings: [], total: 0 };
         if (!Array.isArray(data.mappings)) return send(tableInfo);
-        const preview = previewImport(source.table, data.mappings, {
-          existingEmails:
-            data.skipExisting === false ? [] : store.existingLeadEmails(),
-          campaignEmails: data.campaignId
-            ? store.campaignLeadEmails(data.campaignId)
-            : [],
-          skipExisting: data.skipExisting !== false,
+        const preview = mappedImport(store, source, data, {
+          campaignId: data.campaignId,
+          targetListId: data.targetListId,
         });
         return send({ ...tableInfo, preview });
       }
@@ -460,18 +488,33 @@ export function createApp({
               );
               return send(store.importContacts(id, parsed.contacts));
             }
-            const source = await readImportTable(data);
-            const preview = previewImport(source.table, data.mappings, {
-              existingEmails:
-                data.skipExisting === false ? [] : store.existingLeadEmails(),
-              campaignEmails: store.campaignLeadEmails(id),
-              skipExisting: data.skipExisting !== false,
+            const source =
+              data.sourceListId && !data.format
+                ? null
+                : await readImportTable(data);
+            const preview = mappedImport(store, source, data, {
+              campaignId: id,
             });
+            if (
+              !preview.importable &&
+              preview.skippedCount &&
+              !preview.errorCount
+            ) {
+              requireValue(
+                store.campaignConfig(id).status === "draft",
+                "Импорт доступен только в черновик",
+              );
+              return send({ added: 0, duplicates: preview.skippedCount });
+            }
             requireValue(
               preview.importable > 0,
               "Нет контактов для импорта после проверки ошибок и дублей",
             );
-            return send(store.importContacts(id, preview.contacts));
+            const result = store.importContacts(id, preview.contacts);
+            return send({
+              ...result,
+              duplicates: result.duplicates + preview.skippedCount,
+            });
           }
           if (action === "status")
             return send(store.setCampaignStatus(id, data.status));
@@ -650,6 +693,23 @@ export function createApp({
   });
 }
 
+function mappedImport(store, source, data, { campaignId, targetListId }) {
+  const list = data.sourceListId ? store.leadList(data.sourceListId) : null;
+  const target = targetListId ? store.leadList(targetListId) : null;
+  const skipExisting = !target && data.skipExisting !== false;
+  return previewImport(source?.table, data.mappings, {
+    skipExisting,
+    targetList: Boolean(target),
+    existingEmails: skipExisting ? store.existingLeadEmails() : [],
+    campaignEmails: target
+      ? store.listEmails(target.id)
+      : campaignId
+        ? store.campaignLeadEmails(campaignId)
+        : [],
+    listContacts: list ? store.listContacts(list.id) : [],
+    listVariables: list?.variables,
+  });
+}
 async function readImportTable(data) {
   const format = String(data.format || "").toLowerCase();
   if (format === "csv") {

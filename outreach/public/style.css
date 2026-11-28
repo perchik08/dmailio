@@ -2368,6 +2368,40 @@ td.num .warmup-score-head b {
   display: flex;
   gap: 8px;
 }
+.lead-import-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  align-items: end;
+  gap: 16px;
+}
+.lead-import-sources > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#new-lead-list {
+  align-items: end;
+}
+#new-lead-list label {
+  flex: 1 1 240px;
+  margin: 0;
+}
+.list-contact {
+  padding: 12px 0;
+  border-top: 1px solid #e2e4ef;
+  overflow-wrap: anywhere;
+}
+.list-contact summary {
+  cursor: pointer;
+}
+.list-contact dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 3fr;
+  gap: 8px 16px;
+}
+.list-contact dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
 .campaign-query input {
   width: min(290px, 55%);
 }

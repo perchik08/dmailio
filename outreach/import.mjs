@@ -231,7 +231,13 @@ function addressSet(values) {
 }
 
 export function previewImport(table, mappings, options = {}) {
-  const { steps: stepNumbers } = validateMappings(table, mappings);
+  const { steps: stepNumbers } = table
+    ? validateMappings(table, mappings)
+    : { steps: [] };
+  if (!table) {
+    table = { columns: [], rows: [] };
+    mappings = [];
+  }
   const existingEmails = addressSet(options.existingEmails);
   const campaignEmails = addressSet(options.campaignEmails);
   const skipExisting = options.skipExisting !== false;
@@ -241,7 +247,7 @@ export function previewImport(table, mappings, options = {}) {
   const fieldMappings = mappings.filter(
     ({ target }) => typeof target === "string" && FIELD_TARGETS.has(target),
   );
-  const variables = new Set();
+  const variables = new Set(options.listVariables || []);
   for (const mapping of mappings) {
     if (mapping.target === "custom")
       variables.add(String(mapping.variableName).trim());
@@ -257,9 +263,35 @@ export function previewImport(table, mappings, options = {}) {
   }
 
   const contacts = [];
+  const acceptedFileContacts = new Map();
   const errors = [];
   const skipped = [];
   const seen = new Set();
+  function add(contact, fromList = false) {
+    const { email: address, sourceRow } = contact;
+    let reason;
+    if (fromList && acceptedFileContacts.has(address)) {
+      const winner = acceptedFileContacts.get(address);
+      winner.fields = { ...contact.fields, ...winner.fields };
+    }
+    if (seen.has(address))
+      reason = fromList
+        ? "Дубликат: email есть и в файле, и в списке"
+        : "Дубликат: этот email уже есть в загруженном файле";
+    else if (campaignEmails.has(address))
+      reason = options.targetList
+        ? "Контакт уже есть в этом списке"
+        : "Контакт уже есть в этой кампании";
+    else if (skipExisting && existingEmails.has(address))
+      reason = "Контакт уже есть в кампании или другой кампании";
+    seen.add(address);
+    if (reason) skipped.push({ sourceRow, email: address, reason });
+    else {
+      contacts.push(contact);
+      if (!fromList && options.listContacts?.length)
+        acceptedFileContacts.set(address, contact);
+    }
+  }
   for (const row of table.rows) {
     const fields = {};
     for (const mapping of mappings) {
@@ -302,32 +334,7 @@ export function previewImport(table, mappings, options = {}) {
         !String(row.values[columns.get(subjectMapping.columnId)] ?? "").trim()
       )
         throw new Error("Не заполнена тема цепочки");
-      if (seen.has(address)) {
-        skipped.push({
-          sourceRow: row.sourceRow,
-          email: address,
-          reason: "Дубликат: этот email уже есть в загруженном файле",
-        });
-        continue;
-      }
-      seen.add(address);
-      if (campaignEmails.has(address)) {
-        skipped.push({
-          sourceRow: row.sourceRow,
-          email: address,
-          reason: "Контакт уже есть в этой кампании",
-        });
-        continue;
-      }
-      if (skipExisting && existingEmails.has(address)) {
-        skipped.push({
-          sourceRow: row.sourceRow,
-          email: address,
-          reason: "Контакт уже есть в кампании или другой кампании",
-        });
-        continue;
-      }
-      contacts.push({ email: address, fields, sourceRow: row.sourceRow });
+      add({ email: address, fields, sourceRow: row.sourceRow });
     } catch (error) {
       errors.push({
         sourceRow: row.sourceRow,
@@ -337,6 +344,7 @@ export function previewImport(table, mappings, options = {}) {
     }
   }
 
+  for (const contact of options.listContacts || []) add(contact, true);
   const subjectMapping = mappings.find(
     ({ target }) => target === "sequence_subject",
   );
@@ -355,7 +363,7 @@ export function previewImport(table, mappings, options = {}) {
     importable: contacts.length,
     skippedCount: skipped.length,
     errorCount: errors.length,
-    total: table.rows.length,
+    total: table.rows.length + (options.listContacts?.length || 0),
     stepsReplaceRequired: steps.length > 0,
   };
 }
