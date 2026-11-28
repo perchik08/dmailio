@@ -305,7 +305,6 @@ a {
 .campaign-filter-option[aria-selected="true"] {
   background: #eef0ff;
   color: #3542b5;
-  font-weight: 600;
 }
 .campaign-filter-option[aria-selected="true"]::after {
   content: "✓";
@@ -1923,7 +1922,6 @@ td.num .warmup-score-head b {
   select:not([multiple]):not([size]) option:checked {
     color: #3b46c9;
     background: #eef0ff;
-    font-weight: 600;
   }
 
   select:not([multiple]):not([size]) option:hover:not(:disabled),
@@ -2360,7 +2358,6 @@ td.num .warmup-score-head b {
   button.selected {
   color: #363f9e;
   border-bottom-color: #444cd6;
-  font-weight: 650;
 }
 .outreach-workspace #campaign-content {
   min-width: 0;

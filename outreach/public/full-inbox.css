@@ -102,7 +102,6 @@
   padding-bottom: 12px;
 }
 .full-inbox [aria-pressed="true"] {
-  font-weight: 700;
   color: #4039a4;
   background: #f1f0ff;
 }
