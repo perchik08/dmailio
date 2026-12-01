@@ -971,6 +971,7 @@ function wireImportWizard() {
     importSession = null;
     parsed = null;
     renderImportPage();
+    document.querySelector(".lead-add-contacts > summary")?.focus();
   });
   document.querySelector("#import-sheet")?.addEventListener(
     "change",
@@ -1154,8 +1155,10 @@ function renderCampaign() {
   const busy = campaignActionsPending.has(current.id);
   const editable = current.status === "draft" && !busy;
   const settingsEditable = !busy;
+  const reviewingLeads =
+    current.status === "draft" && activeTab === "leads" && current.leads?.length > 0;
   shell(
-    `<div class="top"><div class="row"><button id="back">← Кампании</button><h1>${settingsEditable ? `<button id="campaign-title" type="button" class="campaign-title" aria-label="Изменить название кампании">${escape(current.name)}</button>` : escape(current.name)}</h1>${campaignBadge(current.status)}</div><div class="row">${settingsEditable ? '<button id="save" class="primary">Сохранить</button>' : ""}${current.id ? `<button id="toggle" ${current.status === "completed" || busy ? "disabled" : ""} aria-busy="${busy}">${busy ? (current.status === "active" ? "Приостанавливаем…" : current.status === "paused" ? "Возобновляем…" : "Запускаем…") : campaignActionLabel(current.status)}</button>` : ""}</div></div>${progressSummary()}<div class="tabs">${[
+    `<div class="top"><div class="row"><button id="back">← Кампании</button><h1>${settingsEditable ? `<button id="campaign-title" type="button" class="campaign-title" aria-label="Изменить название кампании">${escape(current.name)}</button>` : escape(current.name)}</h1>${campaignBadge(current.status)}</div><div class="row">${settingsEditable ? '<button id="save" class="primary">Сохранить</button>' : ""}${current.id ? `<button id="toggle" ${current.status === "completed" || busy ? "disabled" : ""} aria-busy="${busy}">${busy ? (current.status === "active" ? "Приостанавливаем…" : current.status === "paused" ? "Возобновляем…" : "Запускаем…") : campaignActionLabel(current.status)}</button>` : ""}</div></div>${reviewingLeads ? "" : progressSummary()}<div class="tabs">${[
       ["leads", "1. Лиды"],
       ["sequence", "2. Цепочка"],
       ["settings", "3. Настройки"],
@@ -1165,7 +1168,7 @@ function renderCampaign() {
         ([id, name]) =>
           `<button data-tab="${id}" class="${activeTab === id ? "selected" : ""}">${name}</button>`,
       )
-      .join("")}</div><div id="campaign-content"></div>`,
+      .join("")}</div><div id="campaign-content"></div>${reviewingLeads ? progressSummary() : ""}`,
   );
   bindCampaignTitle();
   if (editable && draftEditor) {
@@ -1239,8 +1242,19 @@ function renderCampaign() {
   box.dataset.view = activeTab;
   box.closest(".content").classList.add("campaign-detail");
   if (activeTab === "leads") {
-    box.innerHTML = `<div class="panel"><h2>Импорт контактов</h2><p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable ? importControls(true) : ""}</div><div class="panel" id="lead-browser"></div>`;
-    mountLeads(box.querySelector("#lead-browser"), current, api, notice);
+    const hasRecipients = Boolean(current.leads?.length);
+    const importForm = `<p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable ? importControls(true) : ""}`;
+    const showImportPanel = !hasRecipients || !editable;
+    box.innerHTML = `${showImportPanel ? `<section class="panel campaign-import"><h2>Импорт контактов</h2>${importForm}</section>` : ""}<div class="panel" id="lead-browser"></div>`;
+    mountLeads(
+      box.querySelector("#lead-browser"),
+      current,
+      api,
+      notice,
+      hasRecipients && editable
+        ? `<details class="lead-add-contacts" ${importSession ? "open" : ""}><summary>Добавить контакты</summary>${importForm}</details>`
+        : "",
+    );
     if (editable) bindImportControls();
   }
   if (activeTab === "sequence") {

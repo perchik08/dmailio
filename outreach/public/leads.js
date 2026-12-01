@@ -28,7 +28,7 @@ const operators = {
   not_empty: "Не пусто",
 };
 
-export function mountLeads(container, campaign, api, notify) {
+export function mountLeads(container, campaign, api, notify, addContacts = "") {
   if (!campaign.id) {
     container.innerHTML =
       '<div class="lead-empty"><h2>Добавьте лиды</h2><p>Загрузите CSV и сохраните кампанию, чтобы увидеть контакты.</p></div>';
@@ -45,7 +45,14 @@ export function mountLeads(container, campaign, api, notify) {
   );
   let serial = 0,
     timer;
-  container.innerHTML = `<div class="lead-toolbar"><h2>Лиды <span id="lead-total"></span></h2><div class="row"><button type="button" id="lead-filter">☷ Фильтры</button><input id="lead-search" type="search" aria-label="Поиск лидов" placeholder="Email, имя или компания" value="${esc(filters.search)}"><button type="button" id="lead-reset">Сбросить</button></div></div><div id="lead-active" class="lead-active"></div><div id="lead-results" aria-live="polite"></div>`;
+  const search = `<input id="lead-search" type="search" aria-label="Поиск лидов" placeholder="Email, имя или компания" value="${esc(filters.search)}">`;
+  const heading = '<h2>Лиды <span id="lead-total"></span></h2>';
+  const draft = campaign.status === "draft";
+  container.classList.toggle(
+    "draft-recipients",
+    draft && Boolean(campaign.leads?.length),
+  );
+  container.innerHTML = `${addContacts ? `<div class="lead-list-heading">${heading}${addContacts}</div>` : ""}<div class="lead-toolbar">${addContacts ? "" : heading}<div class="row">${addContacts ? search : ""}<button type="button" id="lead-filter">☷ Фильтры</button>${addContacts ? "" : search}<button type="button" id="lead-reset">Сбросить</button></div></div><div id="lead-active" class="lead-active"></div><div id="lead-results" aria-live="polite"></div>`;
   const result = container.querySelector("#lead-results");
   async function load() {
     const request = ++serial;
@@ -67,9 +74,9 @@ export function mountLeads(container, campaign, api, notify) {
       container.querySelector("#lead-active").innerHTML = active
         .map((t) => `<span class="badge">${esc(t)}</span>`)
         .join("");
-      const keys = data.fields.filter(
-        (k) => !["email", "sender", "step"].includes(k),
-      );
+      const displayedFields = ["email", "sender", "step"];
+      if (draft) displayedFields.push("Имя", "Компания");
+      const keys = data.fields.filter((key) => !displayedFields.includes(key));
       const badges = (l) =>
         Object.entries(l.flags)
           .filter(
@@ -82,10 +89,19 @@ export function mountLeads(container, campaign, api, notify) {
               `<span class="badge lead-${k}">${esc(data.actions[k])}</span>`,
           )
           .join(" ");
+      const tracking = `<p class="hint">${data.tracking.opens ? "Открытия могут включать автоматическую загрузку изображений." : "Открытия: нет данных — отслеживание выключено."} ${data.tracking.clicks ? "Переходы могут включать автоматические проверки ссылок." : "Клики: нет данных — отслеживание выключено."}</p>`;
+      const identity = (lead) => {
+        const detail = draft
+          ? [lead.fields["Имя"], lead.fields["Компания"]]
+              .filter(Boolean)
+              .join(" · ")
+          : "";
+        return `${esc(lead.email)}${detail ? `<small class="lead-identity">${esc(detail)}</small>` : ""}`;
+      };
       result.innerHTML =
         data.campaignTotal === 0
           ? '<div class="lead-empty"><h2>Добавьте лиды</h2><p>Загрузите контакты через форму импорта выше.</p></div>'
-          : `<p class="hint">${data.tracking.opens ? "Открытия могут включать автоматическую загрузку изображений." : "Открытия: нет данных — отслеживание выключено."} ${data.tracking.clicks ? "Переходы могут включать автоматические проверки ссылок." : "Клики: нет данных — отслеживание выключено."}</p><div class="table-scroll"><table class="lead-table"><thead><tr><th>Email</th><th>Статус и действия</th><th>Шаг</th><th>Отправитель</th>${keys.map((k) => `<th>${esc(k)}</th>`).join("")}<th>Причина ошибки</th></tr></thead><tbody>${data.rows.map((l) => `<tr><td>${esc(l.email)}</td><td><div class="lead-badges">${badges(l)}${stateLabels[l.status] ? `<span class="badge">${esc(stateLabels[l.status])}</span>` : ""}${campaign.status === "paused" ? '<span class="badge">Кампания на паузе</span>' : ""}${l.suppression && !["unsubscribed", "bounced"].includes(l.status) ? `<span class="badge">Отправка запрещена: ${esc(l.suppression)}</span>` : ""}</div></td><td>${l.flags.completed ? `${l.totalSteps} из ${l.totalSteps}` : `${Math.min(l.step + 1, l.totalSteps)} из ${l.totalSteps}`}</td><td>${esc(l.sender || "Ещё не назначен")}</td>${keys.map((k) => `<td><div class="lead-cell" title="${esc(l.fields[k])}">${esc(l.fields[k])}</div></td>`).join("")}<td><div class="lead-cell" title="${esc(l.error)}">${esc(l.error || "—")}</div></td></tr>`).join("") || `<tr><td colspan="${keys.length + 5}">Нет лидов по выбранным условиям. Измените фильтры или сбросьте их.</td></tr>`}</tbody></table></div><div class="lead-pagination"><button id="lead-prev" ${data.page <= 1 ? "disabled" : ""}>← Назад</button><span>Страница ${data.page} из ${data.pages}</span><button id="lead-next" ${data.page >= data.pages ? "disabled" : ""}>Далее →</button></div>`;
+          : `${draft ? "" : tracking}<div class="table-scroll"><table class="lead-table"><thead><tr><th>${draft ? "Получатель" : "Email"}</th><th>Статус и действия</th><th>Шаг</th><th>Отправитель</th>${keys.map((k) => `<th>${esc(k)}</th>`).join("")}<th>Причина ошибки</th></tr></thead><tbody>${data.rows.map((l) => `<tr><td>${identity(l)}</td><td><div class="lead-badges">${badges(l)}${stateLabels[l.status] ? `<span class="badge">${esc(stateLabels[l.status])}</span>` : ""}${campaign.status === "paused" ? '<span class="badge">Кампания на паузе</span>' : ""}${l.suppression && !["unsubscribed", "bounced"].includes(l.status) ? `<span class="badge">Отправка запрещена: ${esc(l.suppression)}</span>` : ""}</div></td><td>${l.flags.completed ? `${l.totalSteps} из ${l.totalSteps}` : `${Math.min(l.step + 1, l.totalSteps)} из ${l.totalSteps}`}</td><td>${esc(l.sender || "Ещё не назначен")}</td>${keys.map((k) => `<td><div class="lead-cell" title="${esc(l.fields[k])}">${esc(l.fields[k])}</div></td>`).join("")}<td><div class="lead-cell" title="${esc(l.error)}">${esc(l.error || "—")}</div></td></tr>`).join("") || `<tr><td colspan="${keys.length + 5}">Нет лидов по выбранным условиям. Измените фильтры или сбросьте их.</td></tr>`}</tbody></table></div><div class="lead-pagination"><button id="lead-prev" ${data.page <= 1 ? "disabled" : ""}>← Назад</button><span>Страница ${data.page} из ${data.pages}</span><button id="lead-next" ${data.page >= data.pages ? "disabled" : ""}>Далее →</button></div>${draft ? tracking : ""}`;
       result.querySelector("#lead-prev")?.addEventListener("click", () => {
         filters.page--;
         load();
