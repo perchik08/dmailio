@@ -900,6 +900,33 @@ function bindImportControls() {
     };
   if (importSession) wireImportWizard();
 }
+function importReviewRows(review) {
+  const rows = [
+    ...review.contacts.slice(0, 5).map((item) => {
+      const detail = Object.entries(item.fields || {})
+        .filter(([, value]) => {
+          const text = String(value).trim();
+          return text && text.toLowerCase() !== item.email.toLowerCase();
+        })
+        .slice(0, 6)
+        .map(([field, value]) => `${field}: ${String(value).slice(0, 100)}`)
+        .join(" · ");
+      return { ...item, outcome: "Добавим", detail };
+    }),
+    ...review.skipped.slice(0, 20).map((item) => ({
+      ...item, outcome: "Пропустим", detail: item.reason,
+    })),
+    ...review.errors.slice(0, 20).map((item) => ({
+      ...item, outcome: "Исключим", detail: item.reason,
+    })),
+  ].sort((a, b) => (a.sourceRow ?? Infinity) - (b.sourceRow ?? Infinity));
+  const summary = rows.length < review.total
+    ? `<p class="hint">Показаны примеры: до 5 добавлений, 20 пропусков и 20 ошибок. Счётчики учитывают все строки.</p>`
+    : "";
+  return `${summary}<ol class="import-outcomes">${rows.map((row) =>
+    `<li><span class="import-origin">${row.sourceRow ? `Строка ${Number(row.sourceRow)}` : "Из списка"}</span><b>${row.outcome}</b><div><strong>${escape(row.email || "Email не указан")}</strong>${row.detail ? `<small>${escape(row.detail)}</small>` : ""}</div></li>`
+  ).join("")}</ol>`;
+}
 function renderImportWizard(session) {
   const { table, mappings, review } = session;
   const selectedSheet = table.sheetId || session.source.sheetId || "";
@@ -922,17 +949,6 @@ function renderImportWizard(session) {
       return `<tr><td>${escape(column.header || `Колонка ${column.position + 1}`)}<small class="hint">№ ${column.position + 1}</small></td><td><select data-import-map="${escape(column.id)}">${importTargets.map((target) => `<option value="${escape(target.value)}" ${target.value === selected ? "selected" : ""}>${escape(target.label)}</option>`).join("")}</select>${selected === "custom" ? `<input data-variable-name="${escape(column.id)}" maxlength="64" value="${escape(mapping.variableName || column.header)}" placeholder="Например: Направление">` : ""}</td><td>${column.samples.map((sample) => `<span class="sample-value">${escape(sample.slice(0, 160))}</span>`).join("<br>") || "—"}</td></tr>`;
     })
     .join("");
-  const examples = review?.contacts
-    .slice(0, 5)
-    .map((contact) => {
-      const fields = Object.entries(contact.fields || {})
-        .filter(([key, value]) => key !== "email" && String(value).trim())
-        .slice(0, 6)
-        .map(([key, value]) => `${key}: ${String(value).slice(0, 100)}`)
-        .join(" · ");
-      return `<li>${escape(contact.email)}${fields ? ` — ${escape(fields)}` : ""}</li>`;
-    })
-    .join("");
   const existingSequence =
     current?.id && current.steps?.length
       ? `<div class="alert"><strong>Текущая цепочка останется без изменений</strong><ol>${current.steps
@@ -943,27 +959,7 @@ function renderImportWizard(session) {
           .join("")}</ol></div>`
       : "";
   const reviewBox = review
-    ? `<section class="import-review"><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Будут пропущены: ${review.skippedCount}</span><span>Ошибки строк: ${review.errorCount}</span></div>${examples ? `<h3>Примеры полей после сопоставления</h3><ul>${examples}</ul>` : ""}${
-        review.errors.length
-          ? `<h3>Строки с ошибками</h3><ul>${review.errors
-              .slice(0, 20)
-              .map(
-                (item) =>
-                  `<li>Строка ${item.sourceRow}: ${escape(item.reason)}</li>`,
-              )
-              .join("")}</ul>`
-          : ""
-      }${
-        review.skipped.length
-          ? `<h3>Будут пропущены</h3><ul>${review.skipped
-              .slice(0, 20)
-              .map(
-                (item) =>
-                  `<li>${item.sourceRow ? `Строка ${item.sourceRow}` : "Из списка"}, ${escape(item.email)}: ${escape(item.reason)}</li>`,
-              )
-              .join("")}</ul>`
-          : ""
-      }${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
+    ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span></div>${importReviewRows(review)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
     : "";
   return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<p>Строк в листе: ${table.total}. Настройте каждую колонку. Повторяющиеся названия различаются по позиции и не теряют данные.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
 }
@@ -1047,6 +1043,7 @@ function wireImportWizard() {
     importSession.reviewStale = false;
     parsed = { headers: result.preview.variables };
     renderImportPage();
+    document.getElementById("import-result-title")?.focus();
   };
   document
     .querySelector("#import-preview")

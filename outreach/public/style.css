@@ -1844,6 +1844,34 @@ td.num .warmup-score-head b {
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
+.import-outcomes {
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+}
+.import-outcomes li {
+  display: grid;
+  grid-template-columns: 6rem 7rem minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.import-outcomes small {
+  display: block;
+}
+.import-origin, .import-outcomes small {
+  color: var(--text-muted);
+}
+@media (max-width: 640px) {
+  .import-outcomes li {
+    grid-template-columns: auto 1fr;
+  }
+  .import-outcomes li > div {
+    grid-column: 1 / -1;
+  }
+}
 .import-counts {
   display: flex;
   flex-wrap: wrap;
