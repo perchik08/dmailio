@@ -526,7 +526,7 @@ function campaignRow(campaign) {
   const attention = campaign.counts
     .filter((item) => ["failed", "invalid", "uncertain"].includes(item.status))
     .reduce((sum, item) => sum + item.count, 0);
-  return `<tr data-progress-id="${escape(campaign.id)}">
+  return `<tr data-progress-id="${escape(campaign.id)}" data-subject="${escape(campaign.steps?.[0]?.subject)}">
     <td><button class="campaign-link" data-campaign="${escape(campaign.id)}">${escape(campaign.name)}</button></td>
     <td>${campaignBadge(campaign.status)}</td>
     ${campaignMetric("Контакты", "totalContacts", total)}
@@ -537,10 +537,13 @@ function campaignRow(campaign) {
   </tr>`;
 }
 function draftCard(campaign) {
-  const title = recoveredFields(campaign.id).name || campaign.name;
+  const recovered = recoveredFields(campaign.id);
+  const title = recovered.name || campaign.name;
+  const subject = (recovered.steps || campaign.steps)?.[0]?.subject || "";
   const count = campaign.counts.reduce((sum, item) => sum + item.count, 0);
-  return `<button type="button" class="campaign-draft-card" data-campaign="${escape(campaign.id)}" data-progress-id="${escape(campaign.id)}">
+  return `<button type="button" class="campaign-draft-card" data-campaign="${escape(campaign.id)}" data-progress-id="${escape(campaign.id)}" data-subject="${escape(subject)}">
     <span class="draft-card-title">${escape(title)}</span>
+    ${subject ? `<span class="draft-card-subject">Тема: ${escape(subject)}</span>` : ""}
     <span class="hint">Шагов: ${campaign.steps.length} · Контактов: <span data-live-metric="totalContacts">${count}</span></span>
     <span class="draft-arrow" aria-hidden="true">›</span></button>`;
 }
@@ -555,11 +558,12 @@ function filterCampaignRows() {
     ".outreach-campaigns tbody tr, .campaign-draft-card",
   )) {
     const isDraft = row.classList.contains("campaign-draft-card");
+    const title = row.querySelector(".campaign-link, .draft-card-title").textContent;
+    const matchesText = [title, row.dataset.subject || ""].some((text) =>
+      text.toLocaleLowerCase("ru").includes(query),
+    );
     row.hidden =
-      !row
-        .querySelector(".campaign-link, .draft-card-title")
-        .textContent.toLocaleLowerCase("ru")
-        .includes(query) ||
+      !matchesText ||
       Boolean(
         status &&
         !(isDraft
@@ -584,7 +588,7 @@ function campaigns() {
       state.campaigns.length
         ? `<section class="panel outreach-campaigns" id="campaign-progress">
       <header><h2>Кампании <small id="campaign-result-count">${state.campaigns.length}</small></h2><div class="row"><span class="hint" data-progress-hint>Автообновление каждые 30 с</span>${refreshStatsButton()}</div></header>
-      <div class="campaign-query"><input type="search" id="campaign-search" aria-label="Поиск по названию кампании" placeholder="Поиск по названию"><select id="campaign-status-filter" aria-label="Статус кампании"><option value="">Все статусы</option><option value="active">Активна</option><option value="paused">Остановлена</option><option value="draft">Черновик</option><option value="completed">Закончена</option></select></div>
+      <div class="campaign-query"><input type="search" id="campaign-search" aria-label="Поиск по названию кампании или теме первого письма" placeholder="Название или тема первого письма"><select id="campaign-status-filter" aria-label="Статус кампании"><option value="">Все статусы</option><option value="active">Активна</option><option value="paused">Остановлена</option><option value="draft">Черновик</option><option value="completed">Закончена</option></select></div>
       <section id="campaign-drafts" aria-labelledby="draft-heading"><h3 id="draft-heading">Черновики <small id="draft-count"></small></h3><div class="campaign-draft-list">${state.campaigns
         .filter((c) => c.status === "draft")
         .map(draftCard)

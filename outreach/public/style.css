@@ -2350,6 +2350,15 @@ td.num .warmup-score-head b {
   background: white;
   border: 1px solid #d6daeb;
 }
+.draft-card-subject {
+  grid-column: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.campaign-draft-card:has(.draft-card-subject) .draft-arrow {
+  grid-row: 1 / 4;
+}
 .draft-card-title {
   color: #363f9e;
   font-weight: 600;
