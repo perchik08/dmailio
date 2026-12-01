@@ -1358,13 +1358,27 @@ function renderCampaign() {
 }
 async function preview() {
   const c = await api("/campaigns/" + current.id);
+  const connected = state.mailboxes.filter((m) => !m.detached);
+  const assigned = connected.filter((m) => c.mailboxIds.includes(m.id));
+  const senders = assigned.length
+    ? assigned
+    : connected.filter((m) => m.verified && m.enabled);
+  const empty = !c.leads.length
+    ? "Добавьте контакты на вкладке «Лиды», чтобы проверить подстановки."
+    : !senders.length
+      ? "Подключите и проверьте ящик в разделе «Почты», чтобы увидеть письмо с данными отправителя."
+      : "";
+  if (empty) {
+    dialog(`<h2>Предпросмотр письма ${stepIndex + 1}</h2><p>${empty}</p>`);
+    return;
+  }
   dialog(
-    `<h2>Предпросмотр</h2><div class="grid"><label>Лид<select id="preview-lead">${options(c.leads, "", "id", "email")}</select></label><label>Отправитель<select id="preview-sender">${options(
-      state.mailboxes.filter((m) => c.mailboxIds.includes(m.id)),
+    `<h2>Предпросмотр письма ${stepIndex + 1}</h2><div class="grid"><label>Получатель<select id="preview-lead">${options(c.leads, "", "id", "email")}</select></label><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
+      senders,
       "",
       "id",
       "email",
-    )}</select></label></div><button id="preview-update">Показать письмо ${stepIndex + 1}</button><div id="preview-text" class="preview"></div>`,
+    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<button id="preview-update">Показать письмо ${stepIndex + 1}</button><div id="preview-text" class="preview"></div>`,
   );
   click("preview-update", async () => {
     const p = await api("/campaigns/" + c.id + "/preview", {

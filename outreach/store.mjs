@@ -927,7 +927,9 @@ export class Store {
     const c = this.campaign(id);
     const l = c.leads.find((l) => l.id === leadId) || c.leads[0];
     requireValue(l, "Загрузите контакты");
-    return this.compose(c, l, this.mailbox(mailboxId || c.mailboxIds[0]), step);
+    const senderId = mailboxId || c.mailboxIds[0];
+    requireValue(senderId, "Выберите ящик для предпросмотра");
+    return this.compose(c, l, this.mailbox(senderId), step);
   }
   compose(c, l, m, step, validateOnly = false) {
     requireValue(c.steps[step], "Шаг не найден");
