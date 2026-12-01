@@ -98,6 +98,7 @@ let state = { mailboxes: [], campaigns: [] },
   current = null,
   activeTab = "sequence",
   stepIndex = 0,
+  editorPreviewRecipient = "",
   importCSV = "",
   parsed = null,
   importSession = null,
@@ -112,6 +113,7 @@ let state = { mailboxes: [], campaigns: [] },
 let progressRevision = 0;
 let draftEditor;
 function beginDraft() {
+  editorPreviewRecipient = "";
   draftEditor =
     current.status === "draft"
       ? editDraft(
@@ -1440,7 +1442,10 @@ function renderCampaign() {
       const select = bodyEditor.findVariable(key);
       return select && { label: "Найти в тексте", select };
     };
-    click("preview", ({ currentTarget }) => preview(currentTarget, { locateVariable: editable ? locateVariable : null }));
+    click("preview", ({ currentTarget }) => preview(currentTarget, {
+      locateVariable: editable ? locateVariable : null,
+      leadId: editable ? editorPreviewRecipient : "",
+    }));
   }
   if (activeTab === "settings") {
     const s = current.schedule;
@@ -1483,6 +1488,7 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
   const connected = state.mailboxes.filter((m) => !m.detached);
   button.focus({ preventScroll: true });
   if (leadId && !c.leads.some((lead) => lead.id === leadId)) {
+    if (editorPreviewRecipient === leadId) editorPreviewRecipient = "";
     throw new Error("Этого получателя больше нет в кампании. Обновите список лидов.");
   }
   const assigned = connected.filter((m) => c.mailboxIds.includes(m.id));
@@ -1504,9 +1510,18 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
       "",
       "id",
       "email",
-    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><button id="preview-refresh" type="button">Обновить пример</button>`,
+    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><div class="row"><button id="preview-refresh" type="button">Обновить пример</button>${activeTab === "leads" && c.status === "draft" ? `<button id="preview-edit" type="button">Редактировать письмо ${step + 1}</button>` : ""}</div>`,
   );
   const lead = document.querySelector("#preview-lead");
+  click("preview-edit", () => {
+    if (current?.id !== c.id || current.status !== "draft") return;
+    editorPreviewRecipient = lead.value;
+    lead.closest("dialog").close();
+    activeTab = "sequence";
+    stepIndex = step;
+    renderCampaign();
+    document.getElementById("subject")?.focus();
+  });
   const sender = document.querySelector("#preview-sender");
   const output = document.querySelector("#preview-text");
   const refresh = document.querySelector("#preview-refresh");
@@ -1546,7 +1561,10 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
       }
     }
   }
-  lead.addEventListener("change", update);
+  lead.addEventListener("change", () => {
+    if (activeTab === "sequence" && c.status === "draft") editorPreviewRecipient = lead.value;
+    update();
+  });
   sender.addEventListener("change", update);
   refresh.addEventListener("click", update);
   await update();

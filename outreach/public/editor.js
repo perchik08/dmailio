@@ -118,7 +118,8 @@ export function mountEditor(
       .then((p) => {
         if (!host.isConnected || edited) return;
         loading = true;
-        quill.clipboard.dangerouslyPasteHTML(p.html || "", "silent");
+        const contents = quill.clipboard.convert({ html: p.html || "", text: "" });
+        quill.setContents(contents, "silent");
         quill.history.clear();
         loading = false;
       })
