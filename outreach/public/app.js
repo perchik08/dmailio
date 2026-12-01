@@ -11,6 +11,7 @@ import {
 } from "/sequence.js";
 import {
   fileToImportPayload,
+  bindEmailCorrections,
   importTargets,
   mappingFromTargetValue,
   mappingTargetValue,
@@ -959,7 +960,7 @@ function importReviewRows(review) {
     ? `<p class="hint">Показаны примеры: до 5 добавлений, 20 пропусков и 20 ошибок. Счётчики учитывают все строки.</p>`
     : "";
   return `${summary}<ol class="import-outcomes">${rows.map((row) =>
-    `<li><span class="import-origin">${row.sourceRow ? `Строка ${Number(row.sourceRow)}` : "Из списка"}</span><b>${row.outcome}</b><div><strong>${escape(row.email || "Email не указан")}</strong>${row.detail ? `<small>${escape(row.detail)}</small>` : ""}</div></li>`
+    `<li><span class="import-origin">${row.sourceRow ? `Строка ${Number(row.sourceRow)}` : "Из списка"}</span><b>${row.outcome}</b><div><strong>${escape(row.email || "Email не указан")}</strong>${row.detail ? `<small>${escape(row.detail)}</small>` : ""}${row.field === "email" ? `<button type="button" class="link-button" data-repair-row="${Number(row.sourceRow)}">Исправить email</button>` : ""}</div></li>`
   ).join("")}</ol>`;
 }
 function renderImportWizard(session) {
@@ -1026,9 +1027,11 @@ function wireImportWizard() {
       const table = await api("/import/preview", {
         ...importSession.source,
         sheetId: event.target.value,
+        emailEdits: undefined,
       });
       if (!wizard.isConnected || event.target.value !== table.sheetId) return;
       importSession.source.sheetId = table.sheetId;
+      delete importSession.source.emailEdits;
       importSession.table = table;
       importSession.mappings = table.suggestedMappings;
       importSession.review = null;
@@ -1044,6 +1047,7 @@ function wireImportWizard() {
       const previous = importSession.mappings.find(
         (mapping) => mapping.columnId === columnId,
       ) || { columnId };
+      if (previous.target === "email" || select.value === "email") delete importSession.source.emailEdits;
       previous.target = mappingFromTargetValue(select.value);
       if (select.value === "custom" && !previous.variableName)
         previous.variableName =
@@ -1072,6 +1076,25 @@ function wireImportWizard() {
     });
   });
   let reviewRequest = 0;
+  const fetchReview = (session, emailEdits = session.source.emailEdits) => api("/import/preview", {
+    ...session.source, emailEdits, mappings: session.mappings, campaignId: current?.id,
+    targetListId: openedLeadList?.id, sourceListId: session.sourceListId, skipExisting: session.skipExisting,
+  });
+  if (importSession.review && importSession.source.format) {
+    const session = importSession;
+    bindEmailCorrections(wizard, session, async edits => {
+      const request = ++reviewRequest;
+      const result = await fetchReview(session, edits);
+      if (session !== importSession || !wizard.isConnected || request !== reviewRequest) return;
+      session.source.emailEdits = edits;
+      session.table = result;
+      session.review = result.preview;
+      session.reviewStale = false;
+      parsed = { headers: result.preview.variables };
+      renderImportPage();
+      document.getElementById("import-result-title")?.focus();
+    });
+  }
   const preview = async (event) => {
     const request = ++reviewRequest;
     readEditor();
@@ -1093,14 +1116,7 @@ function wireImportWizard() {
     }
     let result;
     try {
-      result = await api("/import/preview", {
-        ...session.source,
-        mappings: session.mappings,
-        campaignId: current?.id,
-        targetListId: openedLeadList?.id,
-        sourceListId: session.sourceListId,
-        skipExisting: session.skipExisting,
-      });
+      result = await fetchReview(session);
     } catch (error) {
       if (!isCurrent()) return;
       if (!status) throw error;

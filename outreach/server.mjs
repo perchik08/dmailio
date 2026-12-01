@@ -14,7 +14,7 @@ import {
   parseCsvTable,
   parseXlsxSheet,
 } from "./import-table.mjs";
-import { previewImport, suggestColumnMappings } from "./import.mjs";
+import { applyEmailCorrections, previewImport, suggestColumnMappings } from "./import.mjs";
 import { handleFullInbox } from "./full-inbox-api.mjs";
 import { analyticsWorkbook } from "./analytics-workbook.mjs";
 import { Senders } from "./marketing/senders.mjs";
@@ -715,6 +715,11 @@ function mappedImport(store, source, data, { campaignId, targetListId }) {
   });
 }
 async function readImportTable(data) {
+  const source = await readSourceTable(data);
+  applyEmailCorrections(source.table, data.mappings, data.emailEdits);
+  return source;
+}
+async function readSourceTable(data) {
   const format = String(data.format || "").toLowerCase();
   if (format === "csv") {
     requireValue(typeof data.content === "string", "Загрузите CSV-файл");

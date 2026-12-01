@@ -234,6 +234,24 @@ function addressSet(values) {
   );
 }
 
+export function applyEmailCorrections(table, mappings, edits) {
+  if (edits === undefined) return;
+  if (!Array.isArray(edits) || edits.length > table.rows.length) throw new Error("Некорректный список правок email");
+  if (!edits.length) return;
+  const mapped = mappings?.filter(item => item.target === "email");
+  const column = mapped?.length === 1 && table.columns.find(item => item.id === mapped[0].columnId);
+  if (!column) throw new Error("Для правки адреса выберите одну колонку Email");
+  const rows = new Map(table.rows.map(row => [row.sourceRow, row]));
+  for (const edit of edits) {
+    const row = rows.get(edit?.sourceRow);
+    if (!row || edit.columnId !== column.id || String(row.values[column.position] ?? "").trim() !== edit.original)
+      throw new Error("Исходная ячейка изменилась. Заново проверьте таблицу.");
+    if (typeof edit.value !== "string") throw new Error("Введите новый email");
+    row.values[column.position] = email(edit.value);
+    rows.delete(edit.sourceRow);
+  }
+}
+
 export function previewImport(table, mappings, options = {}) {
   const { steps: stepNumbers } = table
     ? validateMappings(table, mappings)
@@ -318,6 +336,7 @@ export function previewImport(table, mappings, options = {}) {
         fields[`Письмо ${target.step}`] = value;
       }
     }
+    let checkingEmail = true;
     try {
       const emailMapping = fieldMappings.find(
         ({ target }) => target === "email",
@@ -326,6 +345,7 @@ export function previewImport(table, mappings, options = {}) {
         row.values[columns.get(emailMapping.columnId)] ?? "",
       ).trim();
       const address = email(rawEmail);
+      checkingEmail = false;
       fields.email = address;
       for (const step of stepNumbers)
         if (!String(fields[`Письмо ${step}`] || "").trim())
@@ -344,6 +364,7 @@ export function previewImport(table, mappings, options = {}) {
         sourceRow: row.sourceRow,
         email: String(fields.email || ""),
         reason: error.message,
+        ...(checkingEmail && { field: "email" }),
       });
     }
   }
