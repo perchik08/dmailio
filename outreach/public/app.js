@@ -885,6 +885,7 @@ function bindImportControls() {
         replaceSteps: false,
       };
       renderImportPage();
+      document.querySelector("#import-wizard :is(#import-sheet, [data-import-map], #import-preview)")?.focus();
     }),
   );
   const select = document.querySelector("#import-list");
@@ -966,7 +967,7 @@ function renderImportWizard(session) {
   const reviewBox = review
     ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span></div>${importReviewRows(review)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
     : "";
-  return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<p>Строк в листе: ${table.total}. Настройте каждую колонку. Повторяющиеся названия различаются по позиции и не теряют данные.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
+  return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<h3>Сопоставление колонок</h3><p class="hint">Строк в листе: ${table.total}. Проверьте назначение полей по примерам из файла.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
 }
 
 function wireImportWizard() {
@@ -992,6 +993,7 @@ function wireImportWizard() {
       importSession.reviewStale = false;
       parsed = null;
       renderImportPage();
+      document.getElementById("import-sheet")?.focus();
     }),
   );
   document.querySelectorAll("[data-import-map]").forEach((select) => {
