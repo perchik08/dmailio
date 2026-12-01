@@ -1504,8 +1504,15 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
     dialog(`<h2>Предпросмотр письма ${step + 1}</h2><p>${empty}</p>`);
     return;
   }
+  const recipientNavigation = c.leads.length > 1
+    ? `<div class="preview-recipient-nav" role="group" aria-label="Переключить получателя">
+        <button type="button" id="preview-prev" aria-label="Предыдущий получатель">Назад</button>
+        <span id="preview-position" aria-live="polite"></span>
+        <button type="button" id="preview-next" aria-label="Следующий получатель">Далее</button>
+      </div>`
+    : "";
   dialog(
-    `<h2>Предпросмотр письма ${step + 1}</h2><div class="grid"><label>Получатель<select id="preview-lead">${options(c.leads, leadId, "id", "email")}</select></label><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
+    `<h2>Предпросмотр письма ${step + 1}</h2><div class="grid"><div><label>Получатель<select id="preview-lead">${options(c.leads, leadId, "id", "email")}</select></label>${recipientNavigation}</div><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
       senders,
       "",
       "id",
@@ -1525,9 +1532,17 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
   const sender = document.querySelector("#preview-sender");
   const output = document.querySelector("#preview-text");
   const refresh = document.querySelector("#preview-refresh");
+  const position = document.querySelector("#preview-position");
+  const previous = document.querySelector("#preview-prev");
+  const next = document.querySelector("#preview-next");
   let revision = 0;
   async function update() {
     const request = ++revision;
+    if (position) {
+      position.textContent = `${lead.selectedIndex + 1} из ${lead.length}`;
+      previous.disabled = lead.selectedIndex === 0;
+      next.disabled = lead.selectedIndex === lead.length - 1;
+    }
     output.setAttribute("aria-busy", "true");
     output.textContent = "Загружаем письмо…";
     refresh.disabled = true;
@@ -1565,6 +1580,13 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
     if (activeTab === "sequence" && c.status === "draft") editorPreviewRecipient = lead.value;
     update();
   });
+  function moveRecipient(offset, button, other) {
+    lead.selectedIndex += offset;
+    lead.dispatchEvent(new Event("change"));
+    if (button.disabled) other.focus();
+  }
+  previous?.addEventListener("click", () => moveRecipient(-1, previous, next));
+  next?.addEventListener("click", () => moveRecipient(1, next, previous));
   sender.addEventListener("change", update);
   refresh.addEventListener("click", update);
   await update();

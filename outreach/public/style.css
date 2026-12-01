@@ -1679,6 +1679,19 @@ td.num .warmup-score-head b {
   display: block;
   margin: 8px 0 12px;
 }
+.preview-recipient-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: var(--type-sm);
+  font-variant-numeric: tabular-nums;
+}
+.preview-recipient-nav button {
+  min-height: 32px;
+  padding: 4px 10px;
+}
 .subject-variables {
   margin: 0 0 16px;
 }
