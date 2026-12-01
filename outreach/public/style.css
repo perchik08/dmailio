@@ -1688,6 +1688,13 @@ td.num .warmup-score-head b {
   font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
 }
+.preview-review-tools { margin: 0 0 10px; }
+.scan-result { margin-block: 10px; padding: 10px 14px; background: #f4f5fa; border-radius: 8px; overflow-wrap: anywhere; }
+.scan-result p { margin: 0; }
+.scan-result ul { padding: 0; list-style: none; }
+.scan-result ul:empty { display: none; }
+.scan-result li { margin-top: 6px; }
+.scan-result li button { text-align: left; overflow-wrap: anywhere; }
 .preview-recipient-nav button {
   min-height: 32px;
   padding: 4px 10px;

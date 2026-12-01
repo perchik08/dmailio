@@ -931,6 +931,27 @@ export class Store {
     requireValue(senderId, "Выберите ящик для предпросмотра");
     return this.compose(c, l, this.mailbox(senderId), step);
   }
+  checkPersonalization(id, { leadIds, mailboxId, step }) {
+    const campaign = this.campaignConfig(id);
+    requireValue(campaign.status === "draft", "Проверка доступна в черновике");
+    requireValue(Number.isInteger(step) && campaign.steps[step], "Шаг не найден");
+    requireValue(Array.isArray(leadIds) && leadIds.length > 0 && leadIds.length <= 25 &&
+      leadIds.every((key) => typeof key === "string") && new Set(leadIds).size === leadIds.length,
+      "Выберите до 25 разных получателей");
+    const sender = this.mailbox(mailboxId);
+    const rows = this.db.prepare(`SELECT id, email, fields FROM leads WHERE campaign_id=? AND id IN (${leadIds.map(() => "?").join(",")})`).all(id, ...leadIds);
+    requireValue(rows.length === leadIds.length, "Состав кампании изменился. Откройте предпросмотр заново.");
+    const issues = [];
+    for (const row of rows) {
+      try {
+        requireValue(campaign.steps[0].subject?.trim() && campaign.steps[step].body?.trim(), "Заполните тему первого письма и текст выбранного шага");
+        this.compose(campaign, { ...row, fields: JSON.parse(row.fields) }, sender, step, true);
+      } catch (error) {
+        issues.push({ id: row.id, email: row.email, reason: error.message });
+      }
+    }
+    return { checked: rows.length, issues };
+  }
   compose(c, l, m, step, validateOnly = false) {
     requireValue(c.steps[step], "Шаг не найден");
     let subject = "";

@@ -3,6 +3,7 @@ import { editDraft, recoveredFields } from "/campaign-draft.js";
 import { mountFullInbox } from "/full-inbox.js";
 import { mountMarketing } from "/marketing/index.js";
 import { mountLeads } from "/leads.js";
+import { bindPersonalizationCheck } from "/draft-review.js";
 import {
   dayUnit,
   renderSequenceSidebar,
@@ -1535,6 +1536,12 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
   const position = document.querySelector("#preview-position");
   const previous = document.querySelector("#preview-prev");
   const next = document.querySelector("#preview-next");
+  if (c.status === "draft") {
+    bindPersonalizationCheck({
+      output, lead, sender,
+      check: (leadIds) => api(`/campaigns/${c.id}/personalization-check`, { leadIds, mailboxId: sender.value, step }),
+    });
+  }
   let revision = 0;
   async function update() {
     const request = ++revision;

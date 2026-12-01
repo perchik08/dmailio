@@ -466,6 +466,8 @@ export function createApp({
       const leads = path.match(/^\/api\/campaigns\/([^/]+)\/leads$/);
       if (leads && method === "POST")
         return send(store.leadPage(leads[1], data));
+      const check = path.match(/^\/api\/campaigns\/([^/]+)\/personalization-check$/);
+      if (check && method === "POST") return send(store.checkPersonalization(check[1], data));
       const campaign = path.match(
         /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );
