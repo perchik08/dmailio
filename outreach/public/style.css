@@ -1730,6 +1730,23 @@ td.num .warmup-score-head b {
 .draft-recipients .lead-active:empty {
   margin: 0;
 }
+.lead-preview-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+.lead-letter-link {
+  min-height: 24px;
+  padding: 1px 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: #363f9e;
+  font-size: var(--type-sm);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .draft-recipients .lead-toolbar > .row {
   display: flex;
   align-items: center;

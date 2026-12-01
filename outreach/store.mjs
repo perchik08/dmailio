@@ -925,8 +925,8 @@ export class Store {
   }
   preview(id, leadId, mailboxId, step = 0) {
     const c = this.campaign(id);
-    const l = c.leads.find((l) => l.id === leadId) || c.leads[0];
-    requireValue(l, "Загрузите контакты");
+    const l = leadId ? c.leads.find((lead) => lead.id === leadId) : c.leads[0];
+    requireValue(l, leadId ? "Получатель больше не входит в кампанию" : "Загрузите контакты");
     const senderId = mailboxId || c.mailboxIds[0];
     requireValue(senderId, "Выберите ящик для предпросмотра");
     return this.compose(c, l, this.mailbox(senderId), step);

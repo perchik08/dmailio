@@ -1282,6 +1282,9 @@ function renderCampaign() {
       hasRecipients && editable
         ? `<details class="lead-add-contacts" ${importSession ? "open" : ""}><summary>Добавить контакты</summary>${importForm}</details>`
         : "",
+      editable && current.steps[0]?.body?.trim()
+        ? action(({ currentTarget }) => preview(currentTarget, { leadId: currentTarget.dataset.leadPreview, step: 0 }))
+        : null,
     );
     if (editable) bindImportControls();
   }
@@ -1412,7 +1415,7 @@ function renderCampaign() {
       const select = bodyEditor.findVariable(key);
       return select && { label: "Найти в тексте", select };
     };
-    click("preview", (event) => preview(event, editable ? locateVariable : null));
+    click("preview", ({ currentTarget }) => preview(currentTarget, { locateVariable: editable ? locateVariable : null }));
   }
   if (activeTab === "settings") {
     const s = current.schedule;
@@ -1431,8 +1434,7 @@ function renderCampaign() {
         .catch((e) => notice(e.message));
   }
 }
-async function preview(event, locateVariable) {
-  const button = event.currentTarget;
+async function preview(button, { leadId = "", step = stepIndex, locateVariable } = {}) {
   const label = button.textContent;
   const target = current;
   button.disabled = true;
@@ -1454,6 +1456,10 @@ async function preview(event, locateVariable) {
     button.disabled = false;
   }
   const connected = state.mailboxes.filter((m) => !m.detached);
+  button.focus({ preventScroll: true });
+  if (leadId && !c.leads.some((lead) => lead.id === leadId)) {
+    throw new Error("Этого получателя больше нет в кампании. Обновите список лидов.");
+  }
   const assigned = connected.filter((m) => c.mailboxIds.includes(m.id));
   const senders = assigned.length
     ? assigned
@@ -1464,11 +1470,11 @@ async function preview(event, locateVariable) {
       ? "Подключите и проверьте ящик в разделе «Почты», чтобы увидеть письмо с данными отправителя."
       : "";
   if (empty) {
-    dialog(`<h2>Предпросмотр письма ${stepIndex + 1}</h2><p>${empty}</p>`);
+    dialog(`<h2>Предпросмотр письма ${step + 1}</h2><p>${empty}</p>`);
     return;
   }
   dialog(
-    `<h2>Предпросмотр письма ${stepIndex + 1}</h2><div class="grid"><label>Получатель<select id="preview-lead">${options(c.leads, "", "id", "email")}</select></label><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
+    `<h2>Предпросмотр письма ${step + 1}</h2><div class="grid"><label>Получатель<select id="preview-lead">${options(c.leads, leadId, "id", "email")}</select></label><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
       senders,
       "",
       "id",
@@ -1479,7 +1485,6 @@ async function preview(event, locateVariable) {
   const sender = document.querySelector("#preview-sender");
   const output = document.querySelector("#preview-text");
   const refresh = document.querySelector("#preview-refresh");
-  const step = stepIndex;
   let revision = 0;
   async function update() {
     const request = ++revision;
@@ -1527,7 +1532,7 @@ function dialog(content) {
   el.innerHTML = `<div class="right"><button id="close-dialog" aria-label="Закрыть">Закрыть</button></div>${content}`;
   document.body.append(el);
   el.showModal();
-  click("close-dialog", () => el.remove());
+  click("close-dialog", () => el.close());
   el.addEventListener("close", () => el.remove());
 }
 function mailboxes() {

@@ -28,7 +28,7 @@ const operators = {
   not_empty: "Не пусто",
 };
 
-export function mountLeads(container, campaign, api, notify, addContacts = "") {
+export function mountLeads(container, campaign, api, notify, addContacts = "", previewLead) {
   if (!campaign.id) {
     container.innerHTML =
       '<div class="lead-empty"><h2>Добавьте лиды</h2><p>Загрузите CSV и сохраните кампанию, чтобы увидеть контакты.</p></div>';
@@ -96,12 +96,17 @@ export function mountLeads(container, campaign, api, notify, addContacts = "") {
               .filter(Boolean)
               .join(" · ")
           : "";
-        return `${esc(lead.email)}${detail ? `<small class="lead-identity">${esc(detail)}</small>` : ""}`;
+        const info = detail ? `<small class="lead-identity">${esc(detail)}</small>` : "";
+        const preview = previewLead ? `<button type="button" class="lead-letter-link" data-lead-preview="${esc(lead.id)}" aria-label="Открыть письмо 1 для ${esc(lead.email)}">Письмо 1</button>` : "";
+        return `${esc(lead.email)}<div class="lead-preview-line">${info}${preview}</div>`;
       };
       result.innerHTML =
         data.campaignTotal === 0
           ? '<div class="lead-empty"><h2>Добавьте лиды</h2><p>Загрузите контакты через форму импорта выше.</p></div>'
           : `${draft ? "" : tracking}<div class="table-scroll"><table class="lead-table"><thead><tr><th>${draft ? "Получатель" : "Email"}</th><th>Статус и действия</th><th>Шаг</th><th>Отправитель</th>${keys.map((k) => `<th>${esc(k)}</th>`).join("")}<th>Причина ошибки</th></tr></thead><tbody>${data.rows.map((l) => `<tr><td>${identity(l)}</td><td><div class="lead-badges">${badges(l)}${stateLabels[l.status] ? `<span class="badge">${esc(stateLabels[l.status])}</span>` : ""}${campaign.status === "paused" ? '<span class="badge">Кампания на паузе</span>' : ""}${l.suppression && !["unsubscribed", "bounced"].includes(l.status) ? `<span class="badge">Отправка запрещена: ${esc(l.suppression)}</span>` : ""}</div></td><td>${l.flags.completed ? `${l.totalSteps} из ${l.totalSteps}` : `${Math.min(l.step + 1, l.totalSteps)} из ${l.totalSteps}`}</td><td>${esc(l.sender || "Ещё не назначен")}</td>${keys.map((k) => `<td><div class="lead-cell" title="${esc(l.fields[k])}">${esc(l.fields[k])}</div></td>`).join("")}<td><div class="lead-cell" title="${esc(l.error)}">${esc(l.error || "—")}</div></td></tr>`).join("") || `<tr><td colspan="${keys.length + 5}">Нет лидов по выбранным условиям. Измените фильтры или сбросьте их.</td></tr>`}</tbody></table></div><div class="lead-pagination"><button id="lead-prev" ${data.page <= 1 ? "disabled" : ""}>← Назад</button><span>Страница ${data.page} из ${data.pages}</span><button id="lead-next" ${data.page >= data.pages ? "disabled" : ""}>Далее →</button></div>${draft ? tracking : ""}`;
+      result.querySelectorAll("[data-lead-preview]").forEach((button) => {
+        button.addEventListener("click", previewLead);
+      });
       result.querySelector("#lead-prev")?.addEventListener("click", () => {
         filters.page--;
         load();

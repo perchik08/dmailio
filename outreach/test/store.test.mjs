@@ -338,6 +338,18 @@ test("campaign activation rejects errors in any rotation branch on any step", ()
   }
 });
 
+test("preview rejects an explicitly selected recipient missing from the campaign", () => {
+  const { s, m, c } = setup();
+  try {
+    assert.throws(
+      () => s.preview(c.id, "removed-lead", m.id),
+      /Получатель больше не входит в кампанию/,
+    );
+  } finally {
+    s.close();
+  }
+});
+
 test("follow-up without a subject inherits the saved rotated subject", () => {
   const { s, m, c } = setup();
   const now = new Date("2026-09-21T12:00:00Z").getTime();
