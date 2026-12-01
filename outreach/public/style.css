@@ -1675,6 +1675,15 @@ td.num .warmup-score-head b {
     grid-template-columns: 1fr 1fr;
   }
 }
+.subject-variables {
+  margin: 0 0 16px;
+}
+.subject-variables summary {
+  width: fit-content;
+  padding-block: 6px;
+  color: #363f9e;
+  cursor: pointer;
+}
 .lead-list-heading {
   display: flex;
   justify-content: space-between;
