@@ -127,15 +127,24 @@ export function mountEditor(
       notify(err.message);
     }
   };
-  const insert = (value, embed) => {
+  const insert = (value, replaceSelection = false) => {
     const range = quill.getSelection(true) || {
       index: quill.getLength() - 1,
       length: 0,
     };
-    if (embed) quill.insertEmbed(range.index, embed, value, "user");
-    else quill.insertText(range.index, value, "user");
-    quill.setSelection(range.index + (embed ? 1 : value.length), 0);
-    sync();
+    if (replaceSelection && range.length) {
+      const Delta = Quill.import("delta");
+      const attributes = quill.getContents(range.index, 1).ops[0]?.attributes;
+      quill.history.cutoff();
+      quill.updateContents(
+        new Delta().retain(range.index).delete(range.length).insert(value, attributes),
+        "user",
+      );
+      quill.history.cutoff();
+    } else {
+      quill.insertText(range.index, value, "user");
+    }
+    quill.setSelection(range.index + value.length, 0);
   };
   const openInsert = (kind, clickedLink = null) => {
     const image = kind === "image";
@@ -274,7 +283,7 @@ export function mountEditor(
     onSignature(e.target.checked),
   );
   return {
-    insertText: (value) => insert(value),
+    insertText: (value) => insert(value, true),
     setContent: async (body, bodyFormat = "markdown") => {
       const result = await render(body, bodyFormat);
       quill.clipboard.dangerouslyPasteHTML(result.html || "", "user");
