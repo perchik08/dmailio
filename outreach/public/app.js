@@ -1,4 +1,4 @@
-import { mountEditor } from "/editor.js";
+import { mountEditor, variableRange } from "/editor.js";
 import { editDraft, recoveredFields } from "/campaign-draft.js";
 import { mountFullInbox } from "/full-inbox.js";
 import { mountMarketing } from "/marketing/index.js";
@@ -153,6 +153,7 @@ async function api(path, data) {
   if (!r.ok)
     throw Object.assign(new Error(out.error || "Ошибка запроса"), {
       code: out.code,
+      missingVariable: out.missingVariable,
       status: r.status,
     });
   return out;
@@ -1397,7 +1398,21 @@ function renderCampaign() {
       stepIndex = 0;
       renderCampaign();
     });
-    click("preview", preview);
+    const locateVariable = (key) => {
+      const range = variableRange(subject.value, key);
+      if (range) {
+        return {
+          label: "Найти в теме",
+          select() {
+            subject.focus();
+            subject.setSelectionRange(range.index, range.index + range.length);
+          },
+        };
+      }
+      const select = bodyEditor.findVariable(key);
+      return select && { label: "Найти в тексте", select };
+    };
+    click("preview", (event) => preview(event, editable ? locateVariable : null));
   }
   if (activeTab === "settings") {
     const s = current.schedule;
@@ -1416,7 +1431,7 @@ function renderCampaign() {
         .catch((e) => notice(e.message));
   }
 }
-async function preview(event) {
+async function preview(event, locateVariable) {
   const button = event.currentTarget;
   const label = button.textContent;
   const target = current;
@@ -1480,8 +1495,20 @@ async function preview(event) {
       if (request === revision)
         output.innerHTML = `<h3>${escape(mail.subject)}</h3><div class="mail-preview">${mail.html}</div>`;
     } catch (error) {
-      if (request === revision)
-        output.textContent = `Не удалось показать письмо. ${error.message}`;
+      if (request !== revision) return;
+      output.textContent = `Не удалось показать письмо. ${error.message}`;
+      const target = error.missingVariable && locateVariable?.(error.missingVariable);
+      if (target) {
+        const find = document.createElement("button");
+        find.type = "button";
+        find.id = "preview-correct";
+        find.textContent = target.label;
+        find.onclick = () => {
+          find.closest("dialog").close();
+          target.select();
+        };
+        output.append(find);
+      }
     } finally {
       if (request === revision) {
         output.setAttribute("aria-busy", "false");

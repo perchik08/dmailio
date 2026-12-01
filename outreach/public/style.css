@@ -1675,6 +1675,10 @@ td.num .warmup-score-head b {
     grid-template-columns: 1fr 1fr;
   }
 }
+#preview-correct {
+  display: block;
+  margin: 8px 0 12px;
+}
 .subject-variables {
   margin: 0 0 16px;
 }

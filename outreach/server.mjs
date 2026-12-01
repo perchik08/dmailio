@@ -682,6 +682,7 @@ export function createApp({
         send(
           {
             ...(e.code === "MAILBOX_BUSY" ? { code: e.code } : {}),
+            ...(e.missingVariable ? { missingVariable: e.missingVariable } : {}),
             error: e.code?.includes("SQLITE")
               ? "Не удалось сохранить: проверьте уникальность и связанные данные"
               : e instanceof SyntaxError

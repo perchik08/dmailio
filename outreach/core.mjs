@@ -139,12 +139,11 @@ export function render(
             stack.length < 8 && !stack.includes(key),
             `Переменные: цикл ${key}`,
           );
-          requireValue(
-            Object.hasOwn(variables, key) &&
-              variables[key] !== undefined &&
-              String(variables[key]).trim() !== "",
-            `Не заполнена переменная: ${key}`,
-          );
+          if (!Object.hasOwn(variables, key) || variables[key] === undefined || !String(variables[key]).trim()) {
+            throw Object.assign(new Error(`Не заполнена переменная: ${key}`), {
+              missingVariable: key,
+            });
+          }
           if (!validating || options.validateOnly) used.add(key);
           if (options.literalVariables) return String(variables[key]);
           return expand(variables[key], [...stack, key], validating);

@@ -1,3 +1,10 @@
+export function variableRange(text, key) {
+  for (const match of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
+    if (match[1] === key) return { index: match.index, length: match[0].length };
+  }
+  return null;
+}
+
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -284,6 +291,14 @@ export function mountEditor(
   );
   return {
     insertText: (value) => insert(value, true),
+    findVariable(key) {
+      // Quill counts each embedded image as one position in its document.
+      const text = quill.getContents().ops.map(({ insert }) =>
+        typeof insert === "string" ? insert : "\uFFFC",
+      ).join("");
+      const range = variableRange(text, key);
+      return range && (() => quill.setSelection(range.index, range.length, "user"));
+    },
     setContent: async (body, bodyFormat = "markdown") => {
       const result = await render(body, bodyFormat);
       quill.clipboard.dangerouslyPasteHTML(result.html || "", "user");
