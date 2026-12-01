@@ -1834,6 +1834,51 @@ td.num .warmup-score-head b {
 .import-map-table td small {
   display: block;
 }
+.map-mobile-label {
+  display: none;
+}
+@media (max-width: 720px) {
+  .import-map-table {
+    display: block;
+    min-width: 0;
+  }
+  .import-map-table thead {
+    display: none;
+  }
+  .import-map-table tbody {
+    display: block;
+  }
+  .import-map-table tr {
+    display: grid;
+    gap: 8px;
+    padding: 16px 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .import-map-table td {
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .import-map-table td:first-child,
+  .import-map-table td:nth-child(2) {
+    min-width: 0;
+  }
+  .import-map-table td:first-child small {
+    display: inline;
+    margin-inline-start: 8px;
+  }
+  .import-map-table td:nth-child(2) {
+    grid-row: 3;
+  }
+  .import-map-table .map-mobile-label {
+    display: block;
+    color: var(--text-muted);
+    font-size: var(--type-sm);
+  }
+  .import-map-table td select {
+    margin: 4px 0 0;
+  }
+}
 .sample-value {
   overflow-wrap: anywhere;
   color: var(--text-muted);

@@ -946,7 +946,8 @@ function renderImportWizard(session) {
       )
         ? targetValue
         : "skip";
-      return `<tr><td>${escape(column.header || `Колонка ${column.position + 1}`)}<small class="hint">№ ${column.position + 1}</small></td><td><select data-import-map="${escape(column.id)}">${importTargets.map((target) => `<option value="${escape(target.value)}" ${target.value === selected ? "selected" : ""}>${escape(target.label)}</option>`).join("")}</select>${selected === "custom" ? `<input data-variable-name="${escape(column.id)}" maxlength="64" value="${escape(mapping.variableName || column.header)}" placeholder="Например: Направление">` : ""}</td><td>${column.samples.map((sample) => `<span class="sample-value">${escape(sample.slice(0, 160))}</span>`).join("<br>") || "—"}</td></tr>`;
+      const name = escape(column.header || `Колонка ${column.position + 1}`);
+      return `<tr><td>${name}<small class="hint">№ ${column.position + 1}</small></td><td><span class="map-mobile-label" aria-hidden="true">Импортировать как</span><select aria-label="Импортировать «${name}» (№ ${column.position + 1}) как" data-import-map="${escape(column.id)}">${importTargets.map((target) => `<option value="${escape(target.value)}" ${target.value === selected ? "selected" : ""}>${escape(target.label)}</option>`).join("")}</select>${selected === "custom" ? `<input aria-label="Название переменной для «${name}»" data-variable-name="${escape(column.id)}" maxlength="64" value="${escape(mapping.variableName || column.header)}" placeholder="Например: Направление">` : ""}</td><td><span class="map-mobile-label" aria-hidden="true">Примеры</span>${column.samples.map((sample) => `<span class="sample-value">${escape(sample.slice(0, 160))}</span>`).join("<br>") || "—"}</td></tr>`;
     })
     .join("");
   const existingSequence =
@@ -1006,6 +1007,7 @@ function wireImportWizard() {
       importSession.reviewStale = false;
       parsed = null;
       renderImportPage();
+      document.querySelector(`[data-import-map="${CSS.escape(columnId)}"]`)?.focus();
     });
   });
   document.querySelectorAll("[data-variable-name]").forEach((input) => {
