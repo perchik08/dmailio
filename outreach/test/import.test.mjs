@@ -45,6 +45,18 @@ test("standard person and organization fields include full name without splittin
   );
 });
 
+test("work email is suggested without displacing an existing email column", async () => {
+  const { suggestColumnMappings } = await importer();
+  const work = { id: "work", header: "Рабочая почта" };
+  assert.equal(suggestColumnMappings([work])[0].target, "email");
+  assert.deepEqual(
+    suggestColumnMappings([work, { id: "main", header: "Email" }]).map(
+      (mapping) => mapping.target,
+    ),
+    ["custom", "email"],
+  );
+});
+
 test("preview requires exactly one email, rejects conflicting fields and validates custom variables", async () => {
   const { previewImport } = await importer();
   const table = parseCsvTable(

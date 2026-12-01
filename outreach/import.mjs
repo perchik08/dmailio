@@ -98,6 +98,9 @@ const HEADER_ALIASES = new Map([
 ]);
 
 export function suggestColumnMappings(columns) {
+  const hasEmail = columns.some(
+    (column) => HEADER_ALIASES.get(normalizedHeader(column.header)) === "email",
+  );
   const usedTargets = new Set();
   const mappings = [];
   for (const column of columns) {
@@ -129,7 +132,8 @@ export function suggestColumnMappings(columns) {
       } else mappings.push({ columnId: column.id, target: "skip" });
       continue;
     }
-    const target = HEADER_ALIASES.get(key);
+    const target =
+      !hasEmail && key === "рабочаяпочта" ? "email" : HEADER_ALIASES.get(key);
     const identity = target || "";
     if (target && !usedTargets.has(identity)) {
       usedTargets.add(identity);
