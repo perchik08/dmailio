@@ -1167,7 +1167,20 @@ function wireImportWizard() {
           receipt.setAttribute("role", "status");
           receipt.tabIndex = -1;
           receipt.textContent = summary;
-          listHeading.after(receipt);
+          const next = document.createElement("button");
+          next.id = "import-open-letter";
+          next.type = "button";
+          next.textContent = "Перейти к письму 1";
+          next.onclick = () => {
+            stepIndex = 0;
+            activeTab = "sequence";
+            renderCampaign();
+            document.getElementById("subject")?.focus();
+          };
+          const confirmation = document.createElement("div");
+          confirmation.className = "import-confirmation";
+          confirmation.append(receipt, next);
+          listHeading.after(confirmation);
           receipt.focus();
         } else {
           notice(summary, "success");
