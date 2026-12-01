@@ -1996,6 +1996,13 @@ td.num .warmup-score-head b {
     grid-column: 1 / -1;
   }
 }
+.import-receipt {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #eef4f0;
+  color: #28553b;
+}
 .import-counts {
   display: flex;
   flex-wrap: wrap;

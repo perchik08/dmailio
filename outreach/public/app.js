@@ -1139,11 +1139,22 @@ function wireImportWizard() {
         importSession = null;
         parsed = null;
         beginDraft();
-        notice(
-          `Импортировано контактов: ${result.added}. Повторов пропущено: ${result.duplicates}`,
-          "success",
-        );
+        const total = result.added + result.duplicates + result.errors;
+        const summary = `Строк обработано: ${total}. Добавлено: ${result.added}. Повторов: ${result.duplicates}. Строк с ошибками: ${result.errors}.`;
         renderImportPage();
+        const listHeading = document.querySelector("#lead-browser .lead-list-heading");
+        if (listHeading) {
+          notice("");
+          const receipt = document.createElement("p");
+          receipt.className = "import-receipt";
+          receipt.setAttribute("role", "status");
+          receipt.tabIndex = -1;
+          receipt.textContent = summary;
+          listHeading.after(receipt);
+          receipt.focus();
+        } else {
+          notice(summary, "success");
+        }
       } finally {
         button.disabled = false;
       }

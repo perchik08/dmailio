@@ -504,7 +504,7 @@ export function createApp({
                 store.campaignConfig(id).status === "draft",
                 "Импорт доступен только в черновик",
               );
-              return send({ added: 0, duplicates: preview.skippedCount });
+              return send({ added: 0, duplicates: preview.skippedCount, errors: 0 });
             }
             requireValue(
               preview.importable > 0,
@@ -514,6 +514,7 @@ export function createApp({
             return send({
               ...result,
               duplicates: result.duplicates + preview.skippedCount,
+              errors: preview.errorCount,
             });
           }
           if (action === "status")

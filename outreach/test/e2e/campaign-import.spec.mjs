@@ -43,8 +43,8 @@ for (const format of ["xlsx", "csv"])
     await page
       .getByRole("button", { name: "Импортировать 167 контактов", exact: true })
       .click();
-    await expect(page.locator("#notice")).toContainText(
-      "Импортировано контактов: 167",
+    await expect(page.locator(".import-receipt")).toContainText(
+      "Добавлено: 167",
     );
     const state = await (await page.request.get("/api/state")).json();
     const campaign = state.campaigns.find((c) =>
