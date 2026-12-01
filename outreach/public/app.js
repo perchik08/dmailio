@@ -1280,7 +1280,7 @@ function renderCampaign() {
           .map((name) => `<button type="button" data-subject-variable="${escape(name)}">${escape(name)}</button>`)
           .join("")}</div></details>`
       : "";
-    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>Предпросмотр сохранённой версии</button></div></div></div>`;
+    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
     const bodyEditor = mountEditor(document.querySelector("#body"), {
       api,
       notify: notice,
@@ -1389,8 +1389,28 @@ function renderCampaign() {
         .catch((e) => notice(e.message));
   }
 }
-async function preview() {
-  const c = await api("/campaigns/" + current.id);
+async function preview(event) {
+  const button = event.currentTarget;
+  const label = button.textContent;
+  const target = current;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.textContent = "Готовим предпросмотр…";
+  let c;
+  try {
+    if (draftEditor && target.status === "draft") {
+      captureDraft();
+      if (!(await draftEditor.flush()))
+        throw new Error("Не удалось сохранить черновик на сервере. Повторите проверку письма.");
+    }
+    if (!button.isConnected) return;
+    c = await api("/campaigns/" + target.id);
+    if (!button.isConnected) return;
+  } finally {
+    button.textContent = label;
+    button.removeAttribute("aria-busy");
+    button.disabled = false;
+  }
   const connected = state.mailboxes.filter((m) => !m.detached);
   const assigned = connected.filter((m) => c.mailboxIds.includes(m.id));
   const senders = assigned.length

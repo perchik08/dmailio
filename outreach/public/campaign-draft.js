@@ -75,7 +75,7 @@ export function editDraft(campaign, send, report) {
             ? "Сохранено в этом браузере. "
             : "Не удалось сохранить. ") + error.message,
         );
-        return;
+        return false;
       }
       saved = inFlight;
       inFlight = null;
@@ -83,6 +83,7 @@ export function editDraft(campaign, send, report) {
       retain(patch);
     }
     inform("Черновик сохранён");
+    return true;
   }
   function flush() {
     clearTimeout(timer);

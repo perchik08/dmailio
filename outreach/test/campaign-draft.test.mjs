@@ -24,7 +24,7 @@ test("draft edits survive a failed save and reload, including a revert during a 
     );
     campaign.name = "После ввода";
     failed.capture(campaign);
-    await failed.flush();
+    assert.equal(await failed.flush(), false);
     assert.deepEqual(recoveredFields(campaign.id), { name: campaign.name });
 
     const reopened = { id: campaign.id, name: "Начало" };
@@ -48,7 +48,7 @@ test("draft edits survive a failed save and reload, including a revert during a 
     assert.deepEqual(recoveredFields(campaign.id), { name: "Начало" });
     acknowledge();
     await pending;
-    await editor.flush();
+    assert.equal(await editor.flush(), true);
     assert.deepEqual(writes, [{ name: campaign.name }, { name: "Начало" }]);
     assert.equal(data.size, 0);
   } finally {
