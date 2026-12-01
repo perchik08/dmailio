@@ -1695,6 +1695,14 @@ td.num .warmup-score-head b {
 .scan-result ul:empty { display: none; }
 .scan-result li { margin-top: 6px; }
 .scan-result li button { text-align: left; overflow-wrap: anywhere; }
+#paste-contacts summary { cursor: pointer; width: fit-content; padding-block: 8px; }
+#paste-contacts textarea { width: 100%; }
+#paste-error:empty { display: none; }
+.draft-tool { margin-block: 1rem; }
+.draft-tool summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.draft-tool form { max-width: 32rem; margin-block: .75rem; }
+.draft-tool [role="status"] { overflow-wrap: anywhere; }
+.draft-tool :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .preview-recipient-nav button {
   min-height: 32px;
   padding: 4px 10px;

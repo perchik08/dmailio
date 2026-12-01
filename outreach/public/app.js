@@ -863,7 +863,12 @@ function importControls(withLists) {
   const file = !importSession?.source.format
     ? '<label>Выберите таблицу<input id="import-file" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>'
     : `<p>Файл: <strong>${escape(importSession.filename)}</strong></p>`;
-  return `<div class="lead-import-sources">${file}${selection}</div><div id="import-wizard">${importSession ? renderImportWizard(importSession) : ""}</div>`;
+  const paste = !importSession?.source.format
+    ? `<details id="paste-contacts"><summary>Вставить строки из таблицы</summary>
+       <label>Строки с заголовками<textarea id="paste-table" rows="5" spellcheck="false" placeholder="Скопируйте диапазон из таблицы или вставьте текст CSV"></textarea></label>
+       <p id="paste-error" role="alert"></p><button id="parse-paste" type="button" disabled>Сопоставить колонки</button></details>`
+    : "";
+  return `<div class="lead-import-sources">${file}${selection}</div>${paste}<div id="import-wizard">${importSession ? renderImportWizard(importSession) : ""}</div>`;
 }
 function renderImportPage() {
   if (page === "lead-lists") renderLeadLists();
@@ -871,25 +876,46 @@ function renderImportPage() {
 }
 function bindImportControls() {
   const input = document.querySelector("#import-file");
+  let revision = 0;
+  async function openTable(source, filename, request) {
+    const table = await api("/import/preview", source);
+    if (!input?.isConnected || revision !== request) return;
+    importSession = {
+      source, filename, table, mappings: table.suggestedMappings,
+      sourceListId: importSession?.sourceListId, skipExisting: true, replaceSteps: false,
+    };
+    renderImportPage();
+    document.querySelector("#import-wizard :is(#import-sheet, [data-import-map], #import-preview)")?.focus();
+  }
+  const paste = document.querySelector("#paste-table");
+  if (paste) {
+    const parse = document.querySelector("#parse-paste");
+    const error = document.querySelector("#paste-error");
+    paste.oninput = () => {
+      revision++;
+      parse.disabled = !paste.value.trim();
+      error.textContent = "";
+    };
+    parse.onclick = async () => {
+      const request = ++revision;
+      parse.disabled = true;
+      try {
+        await openTable({ format: "csv", content: paste.value }, "Вставка из таблицы", request);
+      } catch (e) {
+        if (paste.isConnected && revision === request) {
+          error.textContent = e.message;
+          paste.focus();
+        }
+      } finally { if (parse.isConnected && revision === request) parse.disabled = !paste.value.trim(); }
+    };
+  }
   input?.addEventListener(
     "change",
     action(async () => {
       const file = input.files[0];
       if (!file) return;
-      const source = await fileToImportPayload(file);
-      const table = await api("/import/preview", source);
-      if (!input.isConnected) return;
-      importSession = {
-        source,
-        filename: file.name,
-        table,
-        mappings: table.suggestedMappings,
-        sourceListId: importSession?.sourceListId,
-        skipExisting: true,
-        replaceSteps: false,
-      };
-      renderImportPage();
-      document.querySelector("#import-wizard :is(#import-sheet, [data-import-map], #import-preview)")?.focus();
+      const request = ++revision;
+      await openTable(await fileToImportPayload(file), file.name, request);
     }),
   );
   const select = document.querySelector("#import-list");
