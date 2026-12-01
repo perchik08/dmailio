@@ -965,7 +965,7 @@ function renderImportWizard(session) {
           .join("")}</ol></div>`
       : "";
   const reviewBox = review
-    ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span></div>${importReviewRows(review)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
+    ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span></div>${importReviewRows(review)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" role="status" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
     : "";
   return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<h3>Сопоставление колонок</h3><p class="hint">Строк в листе: ${table.total}. Проверьте назначение полей по примерам из файла.</p><div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary">Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
 }
@@ -1029,7 +1029,9 @@ function wireImportWizard() {
       renderImportPage();
     });
   });
-  const preview = async () => {
+  let reviewRequest = 0;
+  const preview = async (event) => {
+    const request = ++reviewRequest;
     readEditor();
     importSession.skipExisting =
       document.querySelector("#skip-existing")?.checked ??
@@ -1038,21 +1040,39 @@ function wireImportWizard() {
       document.querySelector("#replace-steps")?.checked ??
       importSession.replaceSteps;
     const session = importSession;
-    const result = await api("/import/preview", {
-      ...importSession.source,
-      mappings: importSession.mappings,
-      campaignId: current?.id,
-      targetListId: openedLeadList?.id,
-      sourceListId: importSession.sourceListId,
-      skipExisting: importSession.skipExisting,
-    });
-    if (session !== importSession || !wizard.isConnected) return;
+    const isCurrent = () =>
+      request === reviewRequest && session === importSession && wizard.isConnected;
+    const status = wizard.querySelector("#review-stale");
+    if (status) {
+      session.reviewStale = true;
+      wizard.querySelector("#import-confirm").disabled = true;
+      status.textContent = "Проверяем строки с выбранными настройками…";
+      status.hidden = false;
+    }
+    let result;
+    try {
+      result = await api("/import/preview", {
+        ...session.source,
+        mappings: session.mappings,
+        campaignId: current?.id,
+        targetListId: openedLeadList?.id,
+        sourceListId: session.sourceListId,
+        skipExisting: session.skipExisting,
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (!status) throw error;
+      status.textContent = "Не удалось пересчитать строки. Нажмите «Обновить проверку», чтобы повторить.";
+      return;
+    }
+    if (!isCurrent()) return;
     importSession.table = result;
     importSession.review = result.preview;
     importSession.reviewStale = false;
     parsed = { headers: result.preview.variables };
     renderImportPage();
-    document.getElementById("import-result-title")?.focus();
+    const focusId = event.type === "change" ? "skip-existing" : "import-result-title";
+    document.getElementById(focusId)?.focus();
   };
   document
     .querySelector("#import-preview")
@@ -1060,20 +1080,10 @@ function wireImportWizard() {
   document
     .querySelector("#import-check")
     ?.addEventListener("click", action(preview));
-  for (const id of ["skip-existing", "replace-steps"])
-    document.querySelector(`#${id}`)?.addEventListener("change", () => {
-      if (id === "skip-existing")
-        importSession.skipExisting =
-          document.querySelector("#skip-existing").checked;
-      if (id === "replace-steps")
-        importSession.replaceSteps =
-          document.querySelector("#replace-steps").checked;
-      importSession.reviewStale = true;
-      const confirmButton = document.querySelector("#import-confirm");
-      if (confirmButton) confirmButton.disabled = true;
-      const staleMessage = document.querySelector("#review-stale");
-      if (staleMessage) staleMessage.hidden = false;
-    });
+  wizard.querySelector("#skip-existing")?.addEventListener("change", action(preview));
+  wizard.querySelector("#replace-steps")?.addEventListener("change", (event) => {
+    importSession.replaceSteps = event.target.checked;
+  });
   document.querySelector("#import-confirm")?.addEventListener(
     "click",
     action(async () => {
