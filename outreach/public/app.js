@@ -1378,22 +1378,41 @@ async function preview() {
       "",
       "id",
       "email",
-    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<button id="preview-update">Показать письмо ${stepIndex + 1}</button><div id="preview-text" class="preview"></div>`,
+    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><button id="preview-refresh" type="button">Обновить пример</button>`,
   );
-  click("preview-update", async () => {
-    const p = await api("/campaigns/" + c.id + "/preview", {
-      leadId: document.querySelector("#preview-lead").value,
-      mailboxId: document.querySelector("#preview-sender").value,
-      step: stepIndex,
-    });
-    document.querySelector("#preview-text").innerHTML =
-      "<h3>" +
-      escape(p.subject) +
-      '</h3><div class="mail-preview">' +
-      p.html +
-      "</div>";
-  });
-  document.querySelector("#preview-update").click();
+  const lead = document.querySelector("#preview-lead");
+  const sender = document.querySelector("#preview-sender");
+  const output = document.querySelector("#preview-text");
+  const refresh = document.querySelector("#preview-refresh");
+  const step = stepIndex;
+  let revision = 0;
+  async function update() {
+    const request = ++revision;
+    output.setAttribute("aria-busy", "true");
+    output.textContent = "Загружаем письмо…";
+    refresh.disabled = true;
+    try {
+      const mail = await api(`/campaigns/${c.id}/preview`, {
+        leadId: lead.value,
+        mailboxId: sender.value,
+        step,
+      });
+      if (request === revision)
+        output.innerHTML = `<h3>${escape(mail.subject)}</h3><div class="mail-preview">${mail.html}</div>`;
+    } catch (error) {
+      if (request === revision)
+        output.textContent = `Не удалось показать письмо. ${error.message}`;
+    } finally {
+      if (request === revision) {
+        output.setAttribute("aria-busy", "false");
+        refresh.disabled = false;
+      }
+    }
+  }
+  lead.addEventListener("change", update);
+  sender.addEventListener("change", update);
+  refresh.addEventListener("click", update);
+  await update();
 }
 function dialog(content) {
   document.querySelector("dialog")?.remove();
