@@ -1507,7 +1507,7 @@ function renderCampaign() {
         .catch((e) => notice(e.message));
   }
 }
-async function preview(button, { leadId = "", step = stepIndex, locateVariable } = {}) {
+async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, locateVariable } = {}) {
   const label = button.textContent;
   const target = current;
   button.disabled = true;
@@ -1557,10 +1557,10 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
   dialog(
     `<h2>Предпросмотр письма ${step + 1}</h2><div class="grid"><div><label>Получатель<select id="preview-lead">${options(c.leads, leadId, "id", "email")}</select></label>${recipientNavigation}</div><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
       senders,
-      "",
+      mailboxId,
       "id",
       "email",
-    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><div class="row"><button id="preview-refresh" type="button">Обновить пример</button>${activeTab === "leads" && c.status === "draft" ? `<button id="preview-edit" type="button">Редактировать письмо ${step + 1}</button>` : ""}</div>`,
+    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><div class="row"><button id="preview-refresh" type="button">Обновить пример</button>${(activeTab === "leads" || step !== stepIndex) && c.status === "draft" ? `<button id="preview-edit" type="button">Редактировать письмо ${step + 1}</button>` : ""}</div>`,
   );
   const lead = document.querySelector("#preview-lead");
   click("preview-edit", () => {
@@ -1580,8 +1580,9 @@ async function preview(button, { leadId = "", step = stepIndex, locateVariable }
   const next = document.querySelector("#preview-next");
   if (c.status === "draft") {
     bindPersonalizationCheck({
-      output, lead, sender,
-      check: (leadIds) => api(`/campaigns/${c.id}/personalization-check`, { leadIds, mailboxId: sender.value, step }),
+      output, lead, sender, step, stepCount: c.steps.length,
+      openStep: action(issue => preview(button, { leadId: issue.id, mailboxId: sender.value, step: issue.step })),
+      check: (leadIds, scope) => api(`/campaigns/${c.id}/personalization-check`, { leadIds, mailboxId: sender.value, step, ...scope }),
     });
   }
   let revision = 0;

@@ -759,6 +759,7 @@ code {
     grid-template-columns: 200px 1fr;
   }
 }
+.scan-scope { margin: 0; min-width: min(100%, 12rem); }
 @media (max-width: 720px) {
   .shell {
     display: block;

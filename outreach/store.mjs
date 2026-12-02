@@ -10,6 +10,7 @@ import {
   randomBytes,
   createCipheriv,
   createDecipheriv,
+  createHash,
 } from "node:crypto";
 import {
   email,
@@ -26,6 +27,12 @@ import {
 } from "./warmup-scenarios.mjs";
 
 const json = JSON.stringify;
+function sequenceDigest(steps) {
+  requireValue(Array.isArray(steps) && steps.length >= 1 && steps.length <= 20, "Некорректная цепочка");
+  return createHash("sha256").update(json(steps.map(step => [
+    step.subject, step.body, step.delay, contentFormat(step.format), step.includeSignature !== false,
+  ]))).digest("hex");
+}
 const warmupProviders = ["google", "yandex", "mailru", "other"];
 const automaticWarmupPlan = [2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 10];
 const mailboxProvider = (mailbox) => {
@@ -931,7 +938,7 @@ export class Store {
     requireValue(senderId, "Выберите ящик для предпросмотра");
     return this.compose(c, l, this.mailbox(senderId), step);
   }
-  checkPersonalization(id, { leadIds, mailboxId, step }) {
+  reviewBatch(id, { leadIds, mailboxId, step }) {
     const campaign = this.campaignConfig(id);
     requireValue(campaign.status === "draft", "Проверка доступна в черновике");
     requireValue(Number.isInteger(step) && campaign.steps[step], "Шаг не найден");
@@ -941,16 +948,33 @@ export class Store {
     const sender = this.mailbox(mailboxId);
     const rows = this.db.prepare(`SELECT id, email, fields FROM leads WHERE campaign_id=? AND id IN (${leadIds.map(() => "?").join(",")})`).all(id, ...leadIds);
     requireValue(rows.length === leadIds.length, "Состав кампании изменился. Откройте предпросмотр заново.");
+    const byId = new Map(rows.map(row => [row.id, { ...row, fields: JSON.parse(row.fields) }]));
+    return { campaign, sender, step, leads: leadIds.map(key => byId.get(key)) };
+  }
+  checkPersonalization(id, input) {
+    const { campaign, sender, step, leads } = this.reviewBatch(id, input);
+    const entire = input.scope === "sequence";
+    let revision;
+    if (entire) {
+      const { total } = this.db.prepare("SELECT COUNT(*) AS total FROM leads WHERE campaign_id=?").get(id);
+      requireValue(input.audienceSize === total && input.stepCount === campaign.steps.length, "Состав цепочки изменился. Откройте предпросмотр заново.");
+      requireValue(leads.length * campaign.steps.length <= 100, "Уменьшите число писем за одну проверку");
+      revision = sequenceDigest(campaign.steps);
+      requireValue(!input.revision || input.revision === revision, "Письма изменились. Повторите проверку.");
+    }
+    const steps = entire ? campaign.steps.map((_, index) => index) : [step];
     const issues = [];
-    for (const row of rows) {
-      try {
-        requireValue(campaign.steps[0].subject?.trim() && campaign.steps[step].body?.trim(), "Заполните тему первого письма и текст выбранного шага");
-        this.compose(campaign, { ...row, fields: JSON.parse(row.fields) }, sender, step, true);
-      } catch (error) {
-        issues.push({ id: row.id, email: row.email, reason: error.message });
+    for (const row of leads) {
+      for (const index of steps) {
+        try {
+          requireValue(campaign.steps[0].subject?.trim() && campaign.steps[index].body?.trim(), "Заполните тему первого письма и текст выбранного шага");
+          this.compose(campaign, row, sender, index, true);
+        } catch (error) {
+          issues.push({ id: row.id, email: row.email, reason: error.message, ...(entire && { step: index }) });
+        }
       }
     }
-    return { checked: rows.length, issues };
+    return { checked: leads.length * steps.length, issues, ...(entire && { revision }) };
   }
   compose(c, l, m, step, validateOnly = false) {
     requireValue(c.steps[step], "Шаг не найден");

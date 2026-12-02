@@ -1,4 +1,4 @@
-export function bindPersonalizationCheck({ output, lead, sender, check }) {
+export function bindPersonalizationCheck({ output, lead, sender, check, step, stepCount, openStep }) {
   const tools = document.createElement("div");
   tools.className = "row preview-review-tools";
   output.before(tools);
@@ -6,6 +6,19 @@ export function bindPersonalizationCheck({ output, lead, sender, check }) {
   button.type = "button";
   button.id = "scan-leads";
   button.textContent = "Проверить подстановки у всех";
+  let scope;
+  if (stepCount > 1) {
+    const label = document.createElement("label");
+    label.className = "scan-scope";
+    label.textContent = "Проверять у всех получателей";
+    scope = document.createElement("select");
+    scope.id = "scan-scope";
+    scope.add(new Option("Всю цепочку · " + stepCount, "sequence"));
+    scope.add(new Option("Только письмо " + (step + 1), "step"));
+    label.append(scope);
+    tools.append(label);
+    button.textContent = "Проверить подстановки";
+  }
   tools.append(button);
   const result = document.createElement("div");
   result.className = "scan-result";
@@ -29,8 +42,9 @@ export function bindPersonalizationCheck({ output, lead, sender, check }) {
       const item = document.createElement("li");
       const open = document.createElement("button");
       open.type = "button";
-      open.textContent = issue.email;
+      open.textContent = issue.step === undefined ? issue.email : "Письмо " + (issue.step + 1) + " · " + issue.email;
       open.onclick = () => {
+        if (issue.step !== undefined && issue.step !== step) { openStep(issue); return; }
         lead.value = issue.id;
         lead.dispatchEvent(new Event("change"));
         lead.focus();
@@ -43,23 +57,29 @@ export function bindPersonalizationCheck({ output, lead, sender, check }) {
   }
   more.onclick = showIssues;
   sender.addEventListener("change", reset);
+  scope?.addEventListener("change", reset);
   button.onclick = async () => {
     if (button.getAttribute("aria-disabled") === "true") return;
     reset();
     const request = version;
     const ids = Array.from(lead.options, (option) => option.value);
+    const entire = scope?.value === "sequence";
+    const total = ids.length * (entire ? stepCount : 1);
+    const size = entire ? Math.min(25, Math.floor(100 / stepCount)) : 25;
     button.setAttribute("aria-disabled", "true");
     result.hidden = false;
-    let checked = 0;
+    let checked = 0, revision;
     try {
-      for (let start = 0; start < ids.length; start += 25) {
-        status.textContent = `Проверяем подстановки… ${checked} из ${ids.length}`;
-        const batch = await check(ids.slice(start, start + 25));
+      for (let start = 0; start < ids.length; start += size) {
+        status.textContent = `Проверяем подстановки… ${checked} из ${total}`;
+        const batch = await check(ids.slice(start, start + size), entire ? { scope: "sequence", audienceSize: ids.length, stepCount, revision } : {});
         if (version !== request || !button.isConnected) return;
+        revision = batch.revision;
         checked += batch.checked;
         issues.push(...batch.issues);
       }
-      status.textContent = `Без ошибок: ${checked - issues.length}. С ошибкой: ${issues.length}. Проверено: ${checked}.`;
+      status.textContent = (entire ? `Получателей: ${ids.length} · Шагов: ${stepCount}. ` : "") +
+        `Без ошибок: ${checked - issues.length}. С ошибкой: ${issues.length}. Проверено: ${checked}.`;
       showIssues();
     } catch (error) {
       if (version === request) status.textContent = `Проверка не завершена. ${error.message}`;
