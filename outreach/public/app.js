@@ -6,6 +6,7 @@ import { mountLeads } from "/leads.js";
 import { bindPersonalizationCheck } from "/draft-review.js";
 import {
   dayUnit,
+  bindOptionalVariable,
   renderSequenceSidebar,
   updateSequenceDelay,
 } from "/sequence.js";
@@ -1420,6 +1421,9 @@ function renderCampaign() {
               ?.focus({ preventScroll: true });
         }),
     );
+    if (editable) {
+      bindOptionalVariable(box, variables, bodyEditor.insertText);
+    }
     const subject = box.querySelector("#subject");
     box.querySelector(".subject-variables")?.addEventListener("click", (event) => {
       const button = event.target.closest("[data-subject-variable]");
@@ -1608,8 +1612,15 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
         mailboxId: sender.value,
         step,
       });
-      if (request === revision)
+      if (request === revision) {
         output.innerHTML = `<h3>${escape(mail.subject)}</h3><div class="mail-preview">${mail.html}</div>`;
+        if (mail.fallbackVariables?.length) {
+          const note = document.createElement("p");
+          note.className = "preview-fallback-note";
+          note.textContent = "Использован запасной текст для " + mail.fallbackVariables.map(key => "«" + key + "»").join(", ") + ".";
+          output.append(note);
+        }
+      }
     } catch (error) {
       if (request !== revision) return;
       output.textContent = `Не удалось показать письмо. ${error.message}`;

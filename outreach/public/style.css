@@ -3395,3 +3395,6 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
 .overlap-list li { display: grid; gap: 3px; margin-block: 6px; overflow-wrap: anywhere; }
 .overlap-list span { color: var(--text-muted); font-size: .9rem; }
 .disclosure-body [role=status]:empty { display: none; }
+.preview-fallback-note { border-block-start: 1px solid var(--line); padding-block-start: 8px; color: var(--text-muted); }
+#optional-variable form { display: grid; gap: 8px; }
+#optional-variable button { justify-self: start; }

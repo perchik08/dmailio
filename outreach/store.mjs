@@ -992,19 +992,22 @@ export class Store {
     }
     return { checked: leads.length * steps.length, issues, ...(entire && { revision }) };
   }
-  compose(c, l, m, step, validateOnly = false) {
+  compose(c, l, m, step, validateOnly = false, variables) {
     requireValue(c.steps[step], "Шаг не найден");
     let subject = "";
+    const fallbacks = new Set();
     for (let n = 0; n <= step; n++)
-      if (c.steps[n].subject)
-        subject = render(c.steps[n].subject, l.fields, m, new Set(), {
-          validateOnly,
+      if (c.steps[n].subject) {
+        fallbacks.clear();
+        subject = render(c.steps[n].subject, l.fields, m, variables ?? new Set(), {
+          validateOnly, fallbacks,
           check: (value) =>
             requireValue(
               !/[\r\n]/.test(value) && value.length <= 998,
               "Тема после подстановки некорректна",
             ),
         });
+      }
     requireValue(
       !/[\r\n]/.test(subject) && subject.length <= 998,
       "Тема после подстановки некорректна",
@@ -1018,6 +1021,7 @@ export class Store {
     if (marker)
       render(c.steps[step].body, l.fields, m, new Set(), {
         validateOnly: true,
+        fallbacks: new Set(),
         html: format === "markdown",
       });
     // Render once: replacing an inline rich signature must not reroll phrases.
@@ -1027,7 +1031,7 @@ export class Store {
       marker ? { ...m, signature: marker } : m,
       used,
       {
-        validateOnly,
+        validateOnly, fallbacks,
         html: format === "markdown",
         check: (value) => {
           if (format === "markdown") this.rendered({ body: value, format });
@@ -1040,8 +1044,8 @@ export class Store {
       (c.steps[step].includeSignature !== false &&
         m.signatureEnabled !== false &&
         !used.has("Подпись Отправителя"))
-        ? render(m.signature || "", l.fields, m, new Set(), {
-            validateOnly,
+        ? render(m.signature || "", l.fields, m, variables ?? new Set(), {
+            validateOnly, fallbacks,
             html: m.signatureFormat === "markdown",
             check: (value) => {
               if (m.signatureFormat === "markdown")
@@ -1069,6 +1073,7 @@ export class Store {
       signature_format: content.signature_format,
       html: formatted.html,
       plainText: formatted.text,
+      ...(fallbacks.size && { fallbackVariables: [...fallbacks] }),
       to: l.email,
       from: m.email,
     };
