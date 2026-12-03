@@ -923,6 +923,22 @@ export class Store {
       .all()
       .map(({ email: address }) => address);
   }
+  overlapEmails(id, addresses) {
+    return this.db.prepare(`SELECT DISTINCT l.email FROM leads l
+      WHERE l.campaign_id <> ? AND l.email IN (SELECT value FROM json_each(?))
+      ORDER BY l.email`).all(id, json(addresses)).map(row => row.email);
+  }
+  recipientCampaigns(id, address, offset) {
+    this.campaignConfig(id);
+    requireValue(Number.isSafeInteger(offset) && offset >= 0, "Некорректная страница");
+    const rows = this.db.prepare(`SELECT c.name, c.status,
+      (SELECT count(*) FROM messages m WHERE m.lead_id=l.id AND m.kind='campaign'
+        AND m.direction='out' AND m.status='sent') AS sent
+      FROM leads l JOIN campaigns c ON c.id=l.campaign_id
+      WHERE l.email=? AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`)
+      .all(email(address), id, offset);
+    return { campaigns: rows.slice(0, 20), more: rows.length > 20 };
+  }
   campaignLeadEmails(campaignId) {
     this.campaign(campaignId);
     return this.db

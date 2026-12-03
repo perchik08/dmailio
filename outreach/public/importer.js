@@ -124,6 +124,48 @@ export function bindEmailCorrections(wizard, session, apply) {
   });
 }
 
+export function bindImportOverlaps(wizard, addresses, labels, load) {
+  if (!addresses?.length) return;
+  const panel = document.createElement("details");
+  panel.id = "import-overlaps";
+  panel.className = "draft-disclosure";
+  panel.innerHTML = '<summary>Совпадения в других кампаниях</summary><div class="disclosure-body"><label>Адрес в таблице<select></select></label><ul class="overlap-list"></ul><p role="status" class="hint"></p><button type="button" hidden></button></div>';
+  const select = panel.querySelector("select"), list = panel.querySelector("ul");
+  const note = panel.querySelector("[role=status]"), more = panel.querySelector("button");
+  addresses.forEach(address => select.add(new Option(address, address)));
+  let revision = 0, loaded = false;
+  async function show(append = false) {
+    const request = ++revision;
+    if (!append) list.replaceChildren();
+    note.textContent = "Ищем кампании…";
+    more.hidden = true;
+    try {
+      const result = await load(select.value, list.children.length);
+      if (request !== revision || !panel.isConnected) return;
+      for (const campaign of result.campaigns) {
+        const row = document.createElement("li"), name = document.createElement("strong"), detail = document.createElement("span");
+        name.textContent = campaign.name;
+        detail.textContent = (labels[campaign.status] || campaign.status) + " · Подтверждённых отправок: " + campaign.sent;
+        row.append(name, detail);
+        list.append(row);
+      }
+      note.textContent = list.children.length ? "" : "Адрес больше не входит в другие кампании.";
+      more.textContent = "Ещё кампании";
+      more.hidden = !result.more;
+      loaded = true;
+    } catch (error) {
+      if (request !== revision) return;
+      note.textContent = error.message;
+      more.textContent = "Повторить поиск";
+      more.hidden = false;
+    }
+  }
+  select.onchange = () => show();
+  more.onclick = () => show(true);
+  panel.ontoggle = () => { if (panel.open && !loaded) show(); };
+  wizard.querySelector(".import-counts").after(panel);
+}
+
 export function mappingTargetLabel(target) {
   const value = mappingTargetValue(target);
   return (

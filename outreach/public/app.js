@@ -12,6 +12,7 @@ import {
 import {
   fileToImportPayload,
   bindEmailCorrections,
+  bindImportOverlaps,
   importTargets,
   mappingFromTargetValue,
   mappingTargetValue,
@@ -1015,6 +1016,11 @@ function renderImportWizard(session) {
 
 function wireImportWizard() {
   const wizard = document.querySelector("#import-wizard");
+  if (current && !importSession.reviewStale) {
+    const campaignId = current.id;
+    bindImportOverlaps(wizard, importSession.review?.overlapEmails, labels, (address, offset) =>
+      api("/campaigns/" + campaignId + "/recipient-campaigns?" + new URLSearchParams({ email: address, offset })));
+  }
   document.querySelector("#import-cancel")?.addEventListener("click", () => {
     importSession = null;
     parsed = null;

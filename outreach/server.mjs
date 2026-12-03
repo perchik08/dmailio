@@ -448,6 +448,10 @@ export function createApp({
           campaignId: data.campaignId,
           targetListId: data.targetListId,
         });
+        if (data.campaignId && !data.targetListId) {
+          const addresses = new Set([...preview.contacts, ...preview.skipped].map(row => row.email));
+          preview.overlapEmails = store.overlapEmails(data.campaignId, [...addresses]);
+        }
         return send({ ...tableInfo, preview });
       }
       if (path === "/api/template.csv" && method === "GET") {
@@ -464,6 +468,9 @@ export function createApp({
       if (path === "/api/campaigns" && method === "POST")
         return send(store.saveCampaign(data), 201);
       const leads = path.match(/^\/api\/campaigns\/([^/]+)\/leads$/);
+      const overlap = path.match(/^\/api\/campaigns\/([^/]+)\/recipient-campaigns$/);
+      if (overlap && method === "GET")
+        return send(store.recipientCampaigns(overlap[1], url.searchParams.get("email"), Number(url.searchParams.get("offset") || 0)));
       if (leads && method === "POST")
         return send(store.leadPage(leads[1], data));
       const check = path.match(/^\/api\/campaigns\/([^/]+)\/personalization-check$/);

@@ -3387,3 +3387,11 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
     padding: 16px;
   }
 }
+.draft-disclosure { margin-block: 12px; border-block: 1px solid var(--line); padding-block: 8px; }
+.draft-disclosure > summary { cursor: pointer; font-weight: 600; padding-block: 5px; }
+.disclosure-body { display: grid; gap: 10px; padding-block: 10px; max-width: 62ch; }
+.disclosure-body button { justify-self: start; }
+.overlap-list { list-style: none; padding: 0; margin: 0; }
+.overlap-list li { display: grid; gap: 3px; margin-block: 6px; overflow-wrap: anywhere; }
+.overlap-list span { color: var(--text-muted); font-size: .9rem; }
+.disclosure-body [role=status]:empty { display: none; }
