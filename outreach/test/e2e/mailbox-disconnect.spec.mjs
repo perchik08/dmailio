@@ -22,21 +22,25 @@ test("disconnect requires confirmation, persists after reload and reconnects the
   const row = page
     .locator("[data-mailbox-row]")
     .filter({ has: page.locator(`[data-mailbox-detail="${box.id}"]`) });
-  for (const name of ["Подпись", "Настройки", "Проверить", "Отвязать"]) {
-    const action = row.getByRole("button", { name, exact: true });
+  for (const name of ["Подпись", "Настройки", "Проверить", "Удалить"]) {
+    const action = row.getByTitle(name, { exact: true });
     await expect(action).toHaveAttribute("title", name);
     await expect(action.locator(".ui-icon")).toBeVisible();
     expect((await action.textContent()).trim()).toBe("");
   }
   page.once("dialog", (d) => d.dismiss());
-  await row.getByRole("button", { name: "Отвязать", exact: true }).click();
+  await row
+    .getByRole("button", { name: `Удалить: ${address}`, exact: true })
+    .click();
   expect(
     (await (await page.request.get("/api/mailboxes")).json()).find(
       (m) => m.id === box.id,
     ).detached,
   ).toBe(false);
   page.once("dialog", (d) => d.accept());
-  await row.getByRole("button", { name: "Отвязать", exact: true }).click();
+  await row
+    .getByRole("button", { name: `Удалить: ${address}`, exact: true })
+    .click();
   await expect(row).toHaveCount(0);
   await page.reload();
   await page.getByRole("button", { name: "Почты", exact: true }).click();
@@ -61,7 +65,7 @@ test("disconnect requires confirmation, persists after reload and reconnects the
     .getByRole("button", { name: "Сохранить подключение", exact: true })
     .click();
   await expect(
-    row.getByRole("button", { name: "Отвязать", exact: true }),
+    row.getByRole("button", { name: `Удалить: ${address}`, exact: true }),
   ).toBeVisible();
   const boxes = await (await page.request.get("/api/mailboxes")).json();
   expect(boxes.filter((m) => m.email === address)).toHaveLength(1);
@@ -71,6 +75,8 @@ test("disconnect requires confirmation, persists after reload and reconnects the
   });
   // Leave the disposable fixture detached; no provider connections were opened.
   page.once("dialog", (d) => d.accept());
-  await row.getByRole("button", { name: "Отвязать", exact: true }).click();
+  await row
+    .getByRole("button", { name: `Удалить: ${address}`, exact: true })
+    .click();
   await expect(row).toHaveCount(0);
 });

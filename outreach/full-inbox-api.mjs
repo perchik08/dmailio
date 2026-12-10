@@ -14,8 +14,30 @@ export async function handleFullInbox({
 }) {
   if (!path.startsWith("/api/mailbox/")) return false;
   const inbox = store.fullInbox;
+  if (path === "/api/mailbox/chats" && method === "GET") {
+    send(inbox.chats(Object.fromEntries(url.searchParams)));
+    return true;
+  }
   if (path === "/api/mailbox/messages" && method === "GET") {
     send(inbox.list(Object.fromEntries(url.searchParams)));
+    return true;
+  }
+  const conversation = path.match(
+    /^\/api\/mailbox\/messages\/([^/]+)\/conversation$/,
+  );
+  if (conversation && method === "GET") {
+    const result = inbox.conversation(decodeURIComponent(conversation[1]));
+    send(result || { error: "Письмо не найдено" }, result ? 200 : 404);
+    return true;
+  }
+  if (conversation && method === "POST") {
+    send(
+      inbox.changeChat(
+        decodeURIComponent(conversation[1]),
+        data.action,
+        data.status,
+      ),
+    );
     return true;
   }
   const message = path.match(

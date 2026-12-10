@@ -26,7 +26,9 @@ for (const fail of [false, true])
     if (fail) {
       await expect(row).toContainText("IMAP: провайдер отклонил вход");
       await expect(row.locator("[data-warmup-toggle]")).toBeDisabled();
-      await row.getByRole("button", { name: "Настройки", exact: true }).click();
+      await row
+        .getByRole("button", { name: `Настройки: ${email}`, exact: true })
+        .click();
       await page
         .getByRole("button", { name: "Подключение SMTP / IMAP", exact: true })
         .click();
@@ -46,7 +48,9 @@ for (const fail of [false, true])
     expect(boxes.filter((m) => m.email === email)).toHaveLength(1);
     expect(boxes.find((m) => m.email === email).verified).toBe(true);
     page.once("dialog", (d) => d.accept());
-    await row.getByRole("button", { name: "Отвязать", exact: true }).click();
+    await row
+      .getByRole("button", { name: `Удалить: ${email}`, exact: true })
+      .click();
     await expect(row).toHaveCount(0);
   });
 

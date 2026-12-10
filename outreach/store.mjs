@@ -10,6 +10,7 @@ import {
   randomBytes,
   createCipheriv,
   createDecipheriv,
+  createHash,
 } from "node:crypto";
 import {
   email,
@@ -26,6 +27,25 @@ import {
 } from "./warmup-scenarios.mjs";
 
 const json = JSON.stringify;
+function sequenceDigest(steps) {
+  requireValue(
+    Array.isArray(steps) && steps.length >= 1 && steps.length <= 20,
+    "Некорректная цепочка",
+  );
+  return createHash("sha256")
+    .update(
+      json(
+        steps.map((step) => [
+          step.subject,
+          step.body,
+          step.delay,
+          contentFormat(step.format),
+          step.includeSignature !== false,
+        ]),
+      ),
+    )
+    .digest("hex");
+}
 const warmupProviders = ["google", "yandex", "mailru", "other"];
 const automaticWarmupPlan = [2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 10];
 const mailboxProvider = (mailbox) => {
@@ -65,10 +85,13 @@ export class Store {
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS mailboxes(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,config TEXT NOT NULL,secrets TEXT NOT NULL,verified INTEGER DEFAULT 0,error TEXT DEFAULT '',last_sync INTEGER DEFAULT 0,cursor TEXT DEFAULT '{}');
       CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft',config TEXT NOT NULL,created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS outreach_lists(id TEXT PRIMARY KEY,name TEXT NOT NULL,variables TEXT NOT NULL DEFAULT '[]',created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS outreach_list_contacts(list_id TEXT NOT NULL REFERENCES outreach_lists(id),email TEXT NOT NULL,fields TEXT NOT NULL,PRIMARY KEY(list_id,email));
       CREATE TABLE IF NOT EXISTS leads(id TEXT PRIMARY KEY,campaign_id TEXT NOT NULL REFERENCES campaigns(id),email TEXT NOT NULL,fields TEXT NOT NULL,mailbox_id TEXT REFERENCES mailboxes(id),step INTEGER DEFAULT 0,status TEXT DEFAULT 'pending',due INTEGER DEFAULT 0, UNIQUE(campaign_id,email));
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),campaign_id TEXT REFERENCES campaigns(id),lead_id TEXT REFERENCES leads(id),step INTEGER,kind TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,recipient TEXT NOT NULL,subject TEXT NOT NULL,body TEXT NOT NULL,parent TEXT,created INTEGER NOT NULL,sent INTEGER,error TEXT DEFAULT '',remote_id TEXT,token TEXT UNIQUE NOT NULL, UNIQUE(mailbox_id,remote_id),UNIQUE(mailbox_id,direction,message_id));
       CREATE UNIQUE INDEX IF NOT EXISTS automatic_step ON messages(lead_id,step) WHERE kind='campaign' AND direction='out';
       CREATE INDEX IF NOT EXISTS due_leads ON leads(status,due);
+      CREATE INDEX IF NOT EXISTS leads_by_address ON leads(email COLLATE NOCASE,campaign_id);
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),kind TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(message_id,kind));
@@ -587,9 +610,20 @@ export class Store {
       ),
     };
   }
-  saveCampaign(input) {
+  saveCampaign(input, { draftPatch = false } = {}) {
     const id = input.id || randomUUID();
-    const previous = input.id ? this.campaign(id) : null;
+    const previous = input.id
+      ? draftPatch
+        ? this.campaignConfig(id)
+        : this.campaign(id)
+      : null;
+    if (draftPatch) {
+      requireValue(
+        previous?.status === "draft",
+        "Кампания уже вышла из черновиков",
+      );
+      input = { ...previous, ...input };
+    }
     requireValue(
       typeof input.name === "string" &&
         input.name.trim() &&
@@ -633,7 +667,7 @@ export class Store {
       steps,
       mailboxIds,
       schedule: validateSchedule(input.schedule || defaultSchedule),
-      trackOpens: !!input.trackOpens,
+      trackOpens: Boolean(input.trackOpens ?? previous?.trackOpens ?? true),
       trackClicks: !!input.trackClicks,
       dailyLimit: input.dailyLimit ?? previous?.dailyLimit ?? 0,
     };
@@ -669,7 +703,7 @@ export class Store {
         "INSERT INTO campaigns(id,name,config,created) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config",
       )
       .run(id, input.name.trim(), json(cfg), Date.now());
-    return this.campaign(id);
+    return draftPatch ? { saved: true } : this.campaign(id);
   }
   campaigns() {
     const deliveryCounts = new Map(
@@ -763,13 +797,14 @@ export class Store {
       .run(randomUUID(), link.message_id, "click", Date.now());
     return link.url;
   }
-  campaign(id) {
+  campaignConfig(id) {
     const r = this.db.prepare("SELECT * FROM campaigns WHERE id=?").get(id);
     requireValue(r, "Кампания не найдена");
+    return { ...r, ...JSON.parse(r.config), config: undefined };
+  }
+  campaign(id) {
     return {
-      ...r,
-      ...JSON.parse(r.config),
-      config: undefined,
+      ...this.campaignConfig(id),
       leads: this.db
         .prepare("SELECT * FROM leads WHERE campaign_id=? ORDER BY rowid")
         .all(id)
@@ -794,7 +829,7 @@ export class Store {
       ],
       mailboxIds: [],
       schedule: defaultSchedule,
-      trackOpens: false,
+      trackOpens: true,
       trackClicks: false,
     };
     this.db
@@ -835,11 +870,99 @@ export class Store {
       return { added, duplicates: contacts.length - added };
     });
   }
+  leadLists() {
+    return this.db
+      .prepare(
+        "SELECT l.id,l.name,(SELECT count(*) FROM outreach_list_contacts c WHERE c.list_id=l.id) AS count FROM outreach_lists l ORDER BY created DESC, name",
+      )
+      .all();
+  }
+  createLeadList(name) {
+    requireValue(
+      typeof name === "string" && name.trim() && name.trim().length <= 150,
+      "Введите название списка до 150 символов",
+    );
+    const id = randomUUID();
+    this.db
+      .prepare("INSERT INTO outreach_lists(id,name,created) VALUES(?,?,?)")
+      .run(id, name.trim(), Date.now());
+    return this.leadList(id);
+  }
+  leadList(id) {
+    const list = this.db
+      .prepare(
+        "SELECT id,name,variables,(SELECT count(*) FROM outreach_list_contacts WHERE list_id=?) AS count FROM outreach_lists WHERE id=?",
+      )
+      .get(id, id);
+    requireValue(list, "Список не найден");
+    return { ...list, variables: JSON.parse(list.variables) };
+  }
+  listContacts(id, limit = -1, offset = 0) {
+    return this.db
+      .prepare(
+        "SELECT email,fields FROM outreach_list_contacts WHERE list_id=? ORDER BY rowid LIMIT ? OFFSET ?",
+      )
+      .all(id, limit, offset)
+      .map((row) => ({ email: row.email, fields: JSON.parse(row.fields) }));
+  }
+  listEmails(id) {
+    return this.db
+      .prepare("SELECT email FROM outreach_list_contacts WHERE list_id=?")
+      .all(id)
+      .map((row) => row.email);
+  }
+  addListContacts(id, preview) {
+    return this.transaction(() => {
+      const list = this.leadList(id);
+      const insert = this.db.prepare(
+        "INSERT OR IGNORE INTO outreach_list_contacts(list_id,email,fields) VALUES(?,?,?)",
+      );
+      let added = 0;
+      for (const contact of preview.contacts)
+        added += Number(
+          insert.run(id, contact.email, json(contact.fields)).changes,
+        );
+      this.db
+        .prepare("UPDATE outreach_lists SET variables=? WHERE id=?")
+        .run(json([...new Set([...list.variables, ...preview.variables])]), id);
+      return {
+        added,
+        duplicates: preview.skippedCount + preview.contacts.length - added,
+      };
+    });
+  }
   existingLeadEmails() {
     return this.db
       .prepare("SELECT DISTINCT lower(email) email FROM leads")
       .all()
       .map(({ email: address }) => address);
+  }
+  overlapEmails(id, addresses) {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT lower(l.email) AS email FROM leads l
+      WHERE l.campaign_id <> ? AND l.email COLLATE NOCASE IN (SELECT value FROM json_each(?))
+      ORDER BY email`,
+      )
+      .all(id, json(addresses))
+      .map((row) => row.email);
+  }
+  recipientCampaigns(id, address, offset) {
+    this.campaignConfig(id);
+    requireValue(
+      Number.isSafeInteger(offset) && offset >= 0,
+      "Некорректная страница",
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT c.name, c.status,
+      (SELECT count(*) FROM messages m WHERE m.lead_id=l.id AND m.kind='campaign'
+        AND m.direction='out' AND m.status='sent') AS sent
+      FROM leads l JOIN campaigns c ON c.id=l.campaign_id
+      WHERE l.email=? COLLATE NOCASE AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`,
+      )
+      .all(email(address), id, offset);
+    return { campaigns: rows.slice(0, 20), more: rows.length > 20 };
   }
   campaignLeadEmails(campaignId) {
     this.campaign(campaignId);
@@ -850,23 +973,123 @@ export class Store {
   }
   preview(id, leadId, mailboxId, step = 0) {
     const c = this.campaign(id);
-    const l = c.leads.find((l) => l.id === leadId) || c.leads[0];
-    requireValue(l, "Загрузите контакты");
-    return this.compose(c, l, this.mailbox(mailboxId || c.mailboxIds[0]), step);
+    const l = leadId ? c.leads.find((lead) => lead.id === leadId) : c.leads[0];
+    requireValue(
+      l,
+      leadId ? "Получатель больше не входит в кампанию" : "Загрузите контакты",
+    );
+    const senderId = mailboxId || c.mailboxIds[0];
+    requireValue(senderId, "Выберите ящик для предпросмотра");
+    return this.compose(c, l, this.mailbox(senderId), step);
   }
-  compose(c, l, m, step, validateOnly = false) {
+  reviewBatch(id, { leadIds, mailboxId, step }) {
+    const campaign = this.campaignConfig(id);
+    requireValue(campaign.status === "draft", "Проверка доступна в черновике");
+    requireValue(
+      Number.isInteger(step) && campaign.steps[step],
+      "Шаг не найден",
+    );
+    requireValue(
+      Array.isArray(leadIds) &&
+        leadIds.length > 0 &&
+        leadIds.length <= 25 &&
+        leadIds.every((key) => typeof key === "string") &&
+        new Set(leadIds).size === leadIds.length,
+      "Выберите до 25 разных получателей",
+    );
+    const sender = this.mailbox(mailboxId);
+    const rows = this.db
+      .prepare(
+        `SELECT id, email, fields FROM leads WHERE campaign_id=? AND id IN (${leadIds.map(() => "?").join(",")})`,
+      )
+      .all(id, ...leadIds);
+    requireValue(
+      rows.length === leadIds.length,
+      "Состав кампании изменился. Откройте предпросмотр заново.",
+    );
+    const byId = new Map(
+      rows.map((row) => [row.id, { ...row, fields: JSON.parse(row.fields) }]),
+    );
+    return {
+      campaign,
+      sender,
+      step,
+      leads: leadIds.map((key) => byId.get(key)),
+    };
+  }
+  checkPersonalization(id, input) {
+    const { campaign, sender, step, leads } = this.reviewBatch(id, input);
+    const entire = input.scope === "sequence";
+    let revision;
+    if (entire) {
+      const { total } = this.db
+        .prepare("SELECT COUNT(*) AS total FROM leads WHERE campaign_id=?")
+        .get(id);
+      requireValue(
+        input.audienceSize === total &&
+          input.stepCount === campaign.steps.length,
+        "Состав цепочки изменился. Откройте предпросмотр заново.",
+      );
+      requireValue(
+        leads.length * campaign.steps.length <= 100,
+        "Уменьшите число писем за одну проверку",
+      );
+      revision = sequenceDigest(campaign.steps);
+      requireValue(
+        !input.revision || input.revision === revision,
+        "Письма изменились. Повторите проверку.",
+      );
+    }
+    const steps = entire ? campaign.steps.map((_, index) => index) : [step];
+    const issues = [];
+    for (const row of leads) {
+      for (const index of steps) {
+        try {
+          requireValue(
+            campaign.steps[0].subject?.trim() &&
+              campaign.steps[index].body?.trim(),
+            "Заполните тему первого письма и текст выбранного шага",
+          );
+          this.compose(campaign, row, sender, index, true);
+        } catch (error) {
+          issues.push({
+            id: row.id,
+            email: row.email,
+            reason: error.message,
+            ...(entire && { step: index }),
+          });
+        }
+      }
+    }
+    return {
+      checked: leads.length * steps.length,
+      issues,
+      ...(entire && { revision }),
+    };
+  }
+  compose(c, l, m, step, validateOnly = false, variables) {
     requireValue(c.steps[step], "Шаг не найден");
     let subject = "";
+    const fallbacks = new Set();
     for (let n = 0; n <= step; n++)
-      if (c.steps[n].subject)
-        subject = render(c.steps[n].subject, l.fields, m, new Set(), {
-          validateOnly,
-          check: (value) =>
-            requireValue(
-              !/[\r\n]/.test(value) && value.length <= 998,
-              "Тема после подстановки некорректна",
-            ),
-        });
+      if (c.steps[n].subject) {
+        fallbacks.clear();
+        subject = render(
+          c.steps[n].subject,
+          l.fields,
+          m,
+          variables ?? new Set(),
+          {
+            validateOnly,
+            fallbacks,
+            check: (value) =>
+              requireValue(
+                !/[\r\n]/.test(value) && value.length <= 998,
+                "Тема после подстановки некорректна",
+              ),
+          },
+        );
+      }
     requireValue(
       !/[\r\n]/.test(subject) && subject.length <= 998,
       "Тема после подстановки некорректна",
@@ -880,6 +1103,7 @@ export class Store {
     if (marker)
       render(c.steps[step].body, l.fields, m, new Set(), {
         validateOnly: true,
+        fallbacks: new Set(),
         html: format === "markdown",
       });
     // Render once: replacing an inline rich signature must not reroll phrases.
@@ -890,6 +1114,7 @@ export class Store {
       used,
       {
         validateOnly,
+        fallbacks,
         html: format === "markdown",
         check: (value) => {
           if (format === "markdown") this.rendered({ body: value, format });
@@ -902,8 +1127,9 @@ export class Store {
       (c.steps[step].includeSignature !== false &&
         m.signatureEnabled !== false &&
         !used.has("Подпись Отправителя"))
-        ? render(m.signature || "", l.fields, m, new Set(), {
+        ? render(m.signature || "", l.fields, m, variables ?? new Set(), {
             validateOnly,
+            fallbacks,
             html: m.signatureFormat === "markdown",
             check: (value) => {
               if (m.signatureFormat === "markdown")
@@ -931,6 +1157,7 @@ export class Store {
       signature_format: content.signature_format,
       html: formatted.html,
       plainText: formatted.text,
+      ...(fallbacks.size && { fallbackVariables: [...fallbacks] }),
       to: l.email,
       from: m.email,
     };
@@ -1439,7 +1666,9 @@ export class Store {
   }
   label(id, status) {
     requireValue(
-      ["new", "interested", "closed", "not_interested"].includes(status),
+      ["new", "interested", "closed", "not_interested", "auto"].includes(
+        status,
+      ),
       "Статус диалога",
     );
     this.db
@@ -1500,7 +1729,60 @@ export class Store {
       );
     });
   }
-  analytics(campaign = "", since = 0) {
+  analyticsDaily(campaign = "", days = 30, now = Date.now()) {
+    requireValue([7, 30].includes(days), "Период должен быть 7 или 30 дней");
+    const day = 86400000;
+    const today = Math.floor(now / day) * day;
+    const since = today - (days - 1) * day;
+    const buckets = Array.from({ length: days }, (_, index) => ({
+      date: new Date(since + index * day).toISOString().slice(0, 10),
+      sent: 0,
+      replies: 0,
+      opens: 0,
+      clicks: 0,
+      bounces: 0,
+      errors: 0,
+    }));
+    // Aggregate inside SQLite: at most one returned row per UTC day, regardless
+    // of the number of messages or tracking events in the selected period.
+    const totals = this.db
+      .prepare(
+        `WITH
+      bounds AS (SELECT ? AS campaign, ? AS since, ? AS until),
+      scoped AS (
+        SELECT m.* FROM messages m, bounds b
+        WHERE m.campaign_id IS NOT NULL
+          AND m.kind NOT IN ('warmup','marketing','marketing_test')
+          AND (b.campaign='' OR m.campaign_id=b.campaign)
+          AND ((m.created BETWEEN b.since AND b.until)
+            OR (coalesce(m.sent,m.created) BETWEEN b.since AND b.until))
+      ),
+      observations AS (
+        SELECT coalesce(sent,created) AS timestamp,'sent' AS metric FROM scoped
+          WHERE direction='out' AND status='sent'
+        UNION ALL SELECT created,'replies' FROM scoped WHERE direction='in' AND kind='reply'
+        UNION ALL SELECT created,'bounces' FROM scoped WHERE kind='bounce'
+        UNION ALL SELECT created,'errors' FROM scoped WHERE status='failed'
+        UNION ALL SELECT e.created, CASE e.kind WHEN 'open' THEN 'opens' ELSE 'clicks' END
+          FROM events e JOIN messages m ON m.id=e.message_id, bounds b
+          WHERE e.kind IN ('open','click') AND m.kind='campaign'
+            AND (b.campaign='' OR m.campaign_id=b.campaign)
+            AND e.created BETWEEN b.since AND b.until
+      )
+      SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch') AS date,
+        sum(metric='sent') AS sent, sum(metric='replies') AS replies,
+        sum(metric='opens') AS opens, sum(metric='clicks') AS clicks,
+        sum(metric='bounces') AS bounces, sum(metric='errors') AS errors
+      FROM observations, bounds b WHERE timestamp BETWEEN b.since AND b.until
+      GROUP BY date ORDER BY date`,
+      )
+      .all(campaign, since, now);
+    const byDate = new Map(totals.map((row) => [row.date, row]));
+    for (const bucket of buckets)
+      Object.assign(bucket, byDate.get(bucket.date));
+    return buckets;
+  }
+  analytics(campaign = "", since = 0, days = 30) {
     const rows = this.db
       .prepare(
         "SELECT m.*,l.email FROM messages m LEFT JOIN leads l ON l.id=m.lead_id WHERE kind NOT IN ('warmup','marketing','marketing_test') AND (?='' OR m.campaign_id=?) AND m.created>=? ORDER BY m.created DESC",
@@ -1513,6 +1795,9 @@ export class Store {
       (m) => m.direction === "in" && m.kind === "reply",
     );
     return {
+      daily: this.analyticsDaily(campaign, days),
+      days,
+      timezone: "UTC",
       sent: sent.length,
       contacted: new Set(sent.map((m) => m.lead_id)).size,
       replies: new Set(replies.map((m) => m.lead_id)).size,
@@ -1523,20 +1808,27 @@ export class Store {
           "SELECT count(*) n FROM events e JOIN messages m ON m.id=e.message_id WHERE e.kind='open' AND (?='' OR m.campaign_id=?) AND e.created>=?",
         )
         .get(campaign, campaign, since).n,
-      steps: [
-        ...new Set(
-          sent.filter((m) => m.kind === "campaign").map((m) => m.step),
-        ),
-      ]
-        .sort((a, b) => a - b)
-        .map((step) => ({
-          step: step + 1,
-          sent: sent.filter((m) => m.kind === "campaign" && m.step === step)
-            .length,
-          replies: replies.filter((r) =>
-            sent.some((m) => m.step === step && m.message_id === r.parent),
-          ).length,
-        })),
+      steps: this.db
+        .prepare(
+          `WITH sent AS (
+          SELECT id, message_id, mailbox_id, step FROM messages
+          WHERE kind='campaign' AND direction='out' AND status='sent' AND created>=?
+            AND (?='' OR campaign_id=?)
+        ), feedback AS (
+          SELECT r.parent, r.mailbox_id, count(*) FILTER (WHERE r.kind='reply') AS replies,
+                 max(r.kind='bounce') AS bounced
+          FROM messages r JOIN sent m ON r.parent=m.message_id AND r.mailbox_id=m.mailbox_id
+          WHERE r.direction='in' AND r.kind IN ('reply','bounce') AND r.created>=?
+          GROUP BY r.parent,r.mailbox_id
+        )
+        SELECT m.step+1 AS step,count(*) AS sent,count(o.id) AS opens,count(c.id) AS clicks,
+               sum(coalesce(f.replies,0)) AS replies,sum(coalesce(f.bounced,0)) AS bounces
+        FROM sent m LEFT JOIN events o ON o.message_id=m.id AND o.kind='open'
+        LEFT JOIN events c ON c.message_id=m.id AND c.kind='click'
+        LEFT JOIN feedback f ON f.parent=m.message_id AND f.mailbox_id=m.mailbox_id
+        GROUP BY m.step ORDER BY m.step`,
+        )
+        .all(since, campaign, campaign, since),
       events: rows.slice(0, 200).map(({ body, token, ...m }) => ({
         ...m,
         delivery:

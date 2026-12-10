@@ -45,17 +45,26 @@ test("campaign statuses have distinct labels and colors in list and detail", asy
   });
   for (const [status, label, background, foreground] of cases) {
     await page.goto("/");
-    const row = page
-      .locator("tr")
-      .filter({ has: page.locator(`[data-campaign="${status}"]`) });
-    const badge = row.locator(".badge");
-    await expect(badge).toHaveText(label);
-    await expect(badge).toHaveCSS("background-color", background);
-    await expect(badge).toHaveCSS("color", foreground);
-    await row.locator("button").click();
+    const campaign = page.locator(`[data-campaign="${status}"]`);
+    if (status === "draft") {
+      const drafts = page.getByRole("region", { name: /^Черновики/ });
+      await expect(
+        drafts.getByRole("button", { name: /Campaign draft/ }),
+      ).toBeVisible();
+    } else {
+      const badge = page
+        .getByRole("row")
+        .filter({ has: campaign })
+        .locator(".badge");
+      await expect(badge).toHaveText(label);
+      await expect(badge).toHaveCSS("background-color", background);
+      await expect(badge).toHaveCSS("color", foreground);
+    }
+    await campaign.click();
     const detailBadge = page.locator(".top .badge");
     await expect(detailBadge).toHaveText(label);
     await expect(detailBadge).toHaveCSS("background-color", background);
+    await expect(detailBadge).toHaveCSS("color", foreground);
     if (status === "completed")
       await expect(page.locator("#toggle")).toBeDisabled();
   }

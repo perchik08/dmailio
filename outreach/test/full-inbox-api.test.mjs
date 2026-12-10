@@ -46,6 +46,35 @@ test("full inbox routes require login and origin and expose ordinary received ma
     });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).total, 0);
+    const connected = store.saveMailbox(mailbox);
+    const first = store.fullInbox.capture(connected.id, {
+      identity: "api-thread",
+      uid: 1,
+      folder: "INBOX",
+      validity: "1",
+      messageId: "<api-root@test>",
+      from: "person@example.com",
+      to: [connected.email],
+      subject: "Thread",
+      text: "Hello",
+    });
+    const threadResponse = await fetch(
+      base + "/api/mailbox/messages/" + first.id + "/conversation",
+      { headers: { cookie } },
+    );
+    assert.equal(threadResponse.status, 200);
+    const thread = await threadResponse.json();
+    assert.equal(thread.selectedId, first.id);
+    assert.equal(thread.items[0].text, "Hello");
+    assert.equal(
+      (
+        await fetch(base + "/api/mailbox/messages/missing/conversation", {
+          headers: { cookie },
+        })
+      ).status,
+      404,
+    );
+
     assert.equal(
       (
         await fetch(base + "/api/mailbox/send", {

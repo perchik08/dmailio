@@ -9,6 +9,51 @@ async function importer() {
   return loaded;
 }
 
+test("editing a mapped CSV or Excel address revalidates the row, aliases and duplicate rules", async () => {
+  const { applyEmailCorrections, suggestColumnMappings, previewImport } =
+    await importer();
+  const header = ["Рабочая почта", "Имя"];
+  const data = [
+    ["a@example.test", "Аня"],
+    ["wrong@@example.test", "Ира"],
+  ];
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Лиды").addRows([header, ...data]);
+  const csv = parseCsvTable(
+    [header, ...data].map((row) => row.join(",")).join("\n"),
+  );
+  const xlsx = await parseXlsxSheet(
+    Buffer.from(await workbook.xlsx.writeBuffer()),
+    "1",
+  );
+  for (const table of [csv, xlsx]) {
+    const mappings = suggestColumnMappings(table.columns);
+    const edit = {
+      sourceRow: 3,
+      columnId: mappings.find((m) => m.target === "email").columnId,
+      original: data[1][0],
+      value: "ira@example.test",
+    };
+    assert.throws(
+      () =>
+        applyEmailCorrections(structuredClone(table), mappings, [
+          { ...edit, original: "other" },
+        ]),
+      /Исходная ячейка/,
+    );
+    const duplicate = structuredClone(table);
+    applyEmailCorrections(duplicate, mappings, [
+      { ...edit, value: data[0][0] },
+    ]);
+    assert.equal(previewImport(duplicate, mappings).skippedCount, 1);
+    applyEmailCorrections(table, mappings, [edit]);
+    const { contacts, errors } = previewImport(table, mappings);
+    assert.equal(errors.length, 0);
+    assert.equal(contacts[1].fields["Рабочая почта"], edit.value);
+    assert.equal(contacts[1].fields["Имя"], "Ира");
+  }
+});
+
 test("column suggestions recognize English/Russian headers and repeated email drafts", async () => {
   const { suggestColumnMappings } = await importer();
   const mappings = suggestColumnMappings([
@@ -42,6 +87,18 @@ test("standard person and organization fields include full name without splittin
       { columnId: "c", target: "department" },
       { columnId: "d", target: "country" },
     ],
+  );
+});
+
+test("work email is suggested without displacing an existing email column", async () => {
+  const { suggestColumnMappings } = await importer();
+  const work = { id: "work", header: "Рабочая почта" };
+  assert.equal(suggestColumnMappings([work])[0].target, "email");
+  assert.deepEqual(
+    suggestColumnMappings([work, { id: "main", header: "Email" }]).map(
+      (mapping) => mapping.target,
+    ),
+    ["custom", "email"],
   );
 });
 

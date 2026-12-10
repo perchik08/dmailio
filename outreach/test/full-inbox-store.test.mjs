@@ -343,3 +343,244 @@ test("legacy inbox survives additive backfill, campaign annotations and private 
   assert.equal(result.warnings.length, 2);
   assert.equal(JSON.stringify(result).includes("secret"), false);
 });
+
+test("conversation joins RFC-linked messages across folders and local replies, not equal subjects or other mailboxes", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const a = inbox.capture(
+    mailbox.id,
+    incoming("thread-a", {
+      messageId: "<root@thread>",
+      uid: 301,
+      internalDate: 1000,
+    }),
+  );
+  const b = inbox.capture(
+    mailbox.id,
+    incoming("thread-b", {
+      messageId: "<child@thread>",
+      references: ["<root@thread>"],
+      uid: 302,
+      folder: "Archive",
+      internalDate: 2000,
+    }),
+  );
+  inbox.capture(
+    mailbox.id,
+    incoming("unrelated", {
+      messageId: "<unrelated@thread>",
+      uid: 303,
+      internalDate: 3000,
+    }),
+  );
+  const reply = inbox.reserveOutgoing(
+    {
+      mailboxId: mailbox.id,
+      to: ["friend@example.com"],
+      subject: "Re: Invoice",
+      body: "Reply",
+      replyToId: b.id,
+      requestId: "conversation-reply",
+    },
+    4000,
+  );
+  const result = inbox.conversation(b.id);
+  assert.deepEqual(
+    result.items.map((m) => m.id),
+    [a.id, b.id, reply.id],
+  );
+  assert.equal(result.selectedId, b.id);
+  assert.equal(result.mailboxId, mailbox.id);
+  assert.equal(inbox.conversation("missing"), null);
+  const other = owner.saveMailbox({
+    ...owner.mailbox(mailbox.id, true),
+    id: undefined,
+    email: "other@example.com",
+  });
+  const separate = inbox.capture(
+    other.id,
+    incoming("foreign", {
+      messageId: "<root@thread>",
+      references: ["<child@thread>"],
+      uid: 1,
+    }),
+  );
+  assert.deepEqual(
+    inbox.conversation(separate.id).items.map((m) => m.id),
+    [separate.id],
+  );
+});
+
+test("reply draft can switch sender and remains in the original conversation", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const second = owner.saveMailbox({
+    ...owner.mailbox(mailbox.id, true),
+    id: undefined,
+    email: "second@example.com",
+  });
+  owner.db.prepare("UPDATE mailboxes SET verified=1 WHERE id=?").run(second.id);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("parent", { from: "contact@example.com" }),
+  );
+  const draft = inbox.saveDraft({
+    mailboxId: mailbox.id,
+    replyToId: parent.id,
+    to: ["contact@example.com"],
+    body: "Hello",
+  });
+  const reply = inbox.reserveOutgoing(
+    {
+      mailboxId: second.id,
+      replyToId: parent.id,
+      draftId: draft.id,
+      requestId: "switch-sender",
+      body: "Hello",
+      to: ["contact@example.com", "extra@example.com"],
+    },
+    4000,
+  );
+  assert.equal(inbox.get(reply.id).mailboxId, second.id);
+  for (const id of [parent.id, reply.id])
+    assert.deepEqual(
+      inbox.conversation(id).items.map((item) => item.id),
+      [parent.id, reply.id],
+    );
+});
+
+test("conversation does not merge unlinked duplicate message IDs and handles missing root references", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const a = inbox.capture(mailbox.id, incoming("dup-a", { uid: 401 }));
+  inbox.capture(mailbox.id, incoming("dup-b", { uid: 402 }));
+  assert.deepEqual(
+    inbox.conversation(a.id).items.map((m) => m.id),
+    [a.id],
+  );
+  const b = inbox.capture(
+    mailbox.id,
+    incoming("sibling-a", {
+      uid: 403,
+      messageId: "<sibling-a@test>",
+      references: ["<missing-root@test>"],
+    }),
+  );
+  const c = inbox.capture(
+    mailbox.id,
+    incoming("sibling-b", {
+      uid: 404,
+      messageId: "<sibling-b@test>",
+      inReplyTo: "<missing-root@test>",
+    }),
+  );
+  assert.deepEqual(
+    new Set(inbox.conversation(b.id).items.map((m) => m.id)),
+    new Set([b.id, c.id]),
+  );
+});
+
+test("chat search, classification, unread counts and labels work across a whole thread before pagination", (t) => {
+  const { inbox, mailbox, owner } = setup(t);
+  const first = inbox.capture(
+    mailbox.id,
+    incoming("first", {
+      from: "Анна <anna@example.com>",
+      subject: "План",
+      text: "Отчёт",
+      messageId: "<root@thread>",
+      uid: 51,
+    }),
+  ).id;
+  const last = inbox.capture(
+    mailbox.id,
+    incoming("last", {
+      from: "Анна <anna@example.com>",
+      references: ["<root@thread>"],
+      uid: 52,
+      internalDate: 2000,
+      flags: ["\\Seen"],
+    }),
+  ).id;
+  const ordinary = inbox.capture(
+    mailbox.id,
+    incoming("other", {
+      from: "different@example.com",
+      uid: 53,
+      messageId: "<ordinary@test>",
+    }),
+  ).id;
+  owner.db
+    .prepare(
+      "UPDATE full_inbox_messages SET campaign_id=?,kind='auto' WHERE id=?",
+    )
+    .run("campaign", first);
+  const list = inbox.chats({
+    view: "answers",
+    search: "ОТЧЁТ",
+    chatCampaign: "campaign,second",
+    chatMailbox: mailbox.id,
+    pageSize: 1,
+  });
+  assert.equal(list.total, 1);
+  assert.equal(list.items[0].id, last);
+  assert.equal(list.counts.answers, 1);
+  assert.equal(list.items[0].status, "auto");
+  assert.deepEqual(
+    inbox.chats({ view: "other" }).items.map((i) => i.id),
+    [ordinary],
+  );
+  inbox.changeChat(last, "status", "interested");
+  assert.equal(inbox.conversation(first).chat.status, "interested");
+  assert.equal(
+    inbox.chats({ view: "answers", status: "interested", unread: "1" }).total,
+    1,
+  );
+  inbox.setLocalFlags(first, { read: true });
+  assert.equal(inbox.chats({ view: "answers", unread: "1" }).total, 0);
+  assert.equal(
+    inbox.chats({ view: "answers", chatMailbox: "absent" }).total,
+    0,
+  );
+  inbox.changeChat(first, "block");
+  assert.equal(inbox.conversation(last).chat.blocked, true);
+  assert.equal(
+    owner.db
+      .prepare("SELECT reason FROM suppressions WHERE email='anna@example.com'")
+      .get().reason,
+    "inbox",
+  );
+});
+
+test("a forward draft remembers exactly which original attachments to send", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("with-files", {
+      attachments: ["a.txt", "b.txt"].map((name) => ({
+        name,
+        type: "text/plain",
+        data: Buffer.from(name),
+      })),
+    }),
+  );
+  const [keep, omit] = inbox.get(parent.id).attachments;
+  const draft = inbox.saveDraft({
+    mailboxId: mailbox.id,
+    to: ["peer@example.com"],
+    forwardId: parent.id,
+    forwardAttachmentIds: [keep.id],
+    body: "FYI",
+  });
+  assert.deepEqual(draft.forwardAttachmentIds, [keep.id]);
+  assert.deepEqual(draft.attachments, []);
+  assert.throws(() =>
+    inbox.validateInput({ ...draft, forwardAttachmentIds: ["unknown"] }, true),
+  );
+  const sent = inbox.reserveOutgoing(
+    { ...draft, draftId: draft.id, requestId: "forward-file" },
+    100000,
+  );
+  assert.deepEqual(
+    inbox.outgoing(sent.id).attachments.map((f) => f.name),
+    [keep.name],
+  );
+  assert.notEqual(keep.name, omit.name);
+});
