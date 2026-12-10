@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { queryLeads } from "./leads.mjs";
+import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
@@ -929,6 +929,52 @@ export class Store {
         "SELECT l.id,l.name,(SELECT count(*) FROM outreach_list_contacts c WHERE c.list_id=l.id) AS count FROM outreach_lists l ORDER BY created DESC, name",
       )
       .all();
+  }
+  saveAudienceList(campaignId, name, selection) {
+    return this.transaction(() => {
+      this.campaignConfig(campaignId);
+      const parameters = [campaignId];
+      let clause = "";
+      if (selection !== undefined) {
+        requireValue(
+          selection?.filters &&
+            typeof selection.filters === "object" &&
+            !Array.isArray(selection.filters) &&
+            typeof selection.version === "string",
+          "Обновите отбор получателей перед сохранением",
+        );
+        const { ids, version } = leadSelection(
+          this.db,
+          campaignId,
+          selection.filters,
+        );
+        requireValue(
+          version === selection.version,
+          "Состав отбора изменился. Обновите результаты поиска перед сохранением.",
+        );
+        requireValue(ids.length, "По выбранным условиям нет получателей");
+        clause = " AND id IN (SELECT value FROM json_each(?))";
+        parameters.push(json(ids));
+      }
+      const list = this.createLeadList(name);
+      const added = this.db
+        .prepare(
+          `INSERT INTO outreach_list_contacts(list_id,email,fields)
+        SELECT ?,email,fields FROM leads WHERE campaign_id=?${clause} ORDER BY rowid`,
+        )
+        .run(list.id, ...parameters).changes;
+      requireValue(added > 0, "В кампании нет получателей для списка");
+      const keys = this.db
+        .prepare(
+          `SELECT DISTINCT f.key FROM outreach_list_contacts l, json_each(l.fields) f
+        WHERE l.list_id=? AND f.key!='email' ORDER BY f.key`,
+        )
+        .all(list.id);
+      this.db
+        .prepare("UPDATE outreach_lists SET variables=? WHERE id=?")
+        .run(json(keys.map((row) => row.key)), list.id);
+      return this.leadList(list.id);
+    });
   }
   createLeadList(name) {
     requireValue(

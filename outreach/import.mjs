@@ -239,6 +239,19 @@ function addressSet(values) {
   );
 }
 
+export function selectedImportContacts(contacts, selectedEmails) {
+  if (selectedEmails === undefined) return contacts;
+  if (!Array.isArray(selectedEmails) || !selectedEmails.length)
+    throw new Error("Выберите получателей для импорта");
+  const selected = new Set(selectedEmails);
+  const result = contacts.filter((contact) => selected.has(contact.email));
+  if (result.length !== selectedEmails.length)
+    throw new Error(
+      "Состав изменился. Обновите проверку и выберите получателей снова.",
+    );
+  return result;
+}
+
 export function applyEmailCorrections(table, mappings, edits) {
   if (edits === undefined) return;
   if (!Array.isArray(edits) || edits.length > table.rows.length)

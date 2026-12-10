@@ -3558,3 +3558,41 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
   white-space: pre-wrap;
   margin: 0.25rem 0 0;
 }
+#save-audience [hidden] {
+  display: none;
+}
+.mapping-preset {
+  margin-block: 0.75rem;
+  align-items: baseline;
+}
+.mapping-preset [role="status"] {
+  color: var(--text-muted);
+}
+.candidate-list {
+  margin-block: 0.75rem;
+  max-height: 36vh;
+  overflow: auto;
+}
+.candidate-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.candidate-list input {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.candidate-list small {
+  display: block;
+  color: var(--text-muted);
+}
+.candidate-list span {
+  overflow-wrap: anywhere;
+}
+#choose-recipients [hidden] {
+  display: none;
+}

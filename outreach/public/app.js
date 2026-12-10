@@ -17,8 +17,10 @@ import {
 } from "/sequence.js";
 import {
   fileToImportPayload,
+  mountMappingPreset,
   bindEmailCorrections,
   bindImportOverlaps,
+  chooseImportRecipients,
   importTargets,
   mappingFromTargetValue,
   mappingTargetValue,
@@ -962,7 +964,86 @@ function bindImportControls() {
     };
   if (importSession) wireImportWizard();
 }
-function importReviewRows(review) {
+function mountAudienceList(container, campaign) {
+  const details = document.createElement("details");
+  details.className = "draft-tool";
+  details.id = "save-audience";
+  details.innerHTML = `<summary>Сохранить получателей в список</summary><form><label>Название списка<input name="name" required maxlength="150"></label><label data-scope hidden>Кого сохранить<select name="scope"><option value="filtered">Текущий отбор</option><option value="all">Вся кампания</option></select></label><p class="hint" aria-live="polite"></p><button disabled>Сохранить список</button></form><p role="status" hidden></p>`;
+  container.append(details);
+  const form = details.querySelector("form");
+  const status = details.querySelector("[role=status]");
+  form.elements.name.value = campaign.name;
+  const scope = form.elements.scope;
+  const button = form.querySelector("button");
+  const hint = form.querySelector(".hint");
+  let selection = { loading: true },
+    lastVersion,
+    saving = false;
+  function showScope() {
+    const filtered = Boolean(selection.version) && scope.value === "filtered";
+    scope.closest("label").hidden = !selection.version;
+    button.disabled =
+      saving ||
+      Boolean(selection.loading || selection.error) ||
+      (filtered && !selection.total);
+    hint.textContent = selection.loading
+      ? "Обновляем состав получателей…"
+      : selection.error ||
+        (filtered
+          ? "Совпадений на всех страницах: " +
+            selection.total +
+            " из " +
+            selection.campaignTotal +
+            "."
+          : "В список попадут все получатели кампании и их текущие данные. Всего: " +
+            selection.campaignTotal +
+            ".");
+  }
+  container.addEventListener("audience-filter", (event) => {
+    selection = event.detail;
+    if (selection.version !== undefined) {
+      if (selection.version !== lastVersion)
+        scope.value = selection.version ? "filtered" : "all";
+      lastVersion = selection.version;
+      scope.options[0].text = "Текущий отбор · " + selection.total;
+      scope.options[1].text = "Вся кампания · " + selection.campaignTotal;
+    }
+    showScope();
+  });
+  scope.onchange = showScope;
+  showScope();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    saving = true;
+    showScope();
+    status.hidden = false;
+    status.textContent = "Сохраняем список…";
+    try {
+      const selected =
+        selection.version && scope.value === "filtered"
+          ? { filters: selection.filters, version: selection.version }
+          : undefined;
+      const list = await api(`/campaigns/${campaign.id}/audience-list`, {
+        name: form.elements.name.value,
+        selection: selected,
+      });
+      state.leadLists = [
+        list,
+        ...(state.leadLists || []).filter((item) => item.id !== list.id),
+      ];
+      form.hidden = true;
+      details.querySelector("summary").focus();
+      status.textContent = `Список «${list.name}» сохранён в разделе «Списки». Контактов: ${list.count}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      saving = false;
+      showScope();
+    }
+  };
+}
+function importReviewRows(review, selected) {
   const rows = [
     ...review.contacts.slice(0, 5).map((item) => {
       const detail = Object.entries(item.fields || {})
@@ -973,7 +1054,11 @@ function importReviewRows(review) {
         .slice(0, 6)
         .map(([field, value]) => `${field}: ${String(value).slice(0, 100)}`)
         .join(" · ");
-      return { ...item, outcome: "Добавим", detail };
+      return {
+        ...item,
+        outcome: selected && !selected.has(item.email) ? "Отложим" : "Добавим",
+        detail,
+      };
     }),
     ...review.skipped.slice(0, 20).map((item) => ({
       ...item,
@@ -998,7 +1083,17 @@ function importReviewRows(review) {
     .join("")}</ol>`;
 }
 function renderImportWizard(session) {
-  const { table, mappings, review } = session;
+  const { table, mappings, selectedEmails } = session;
+  const review =
+    selectedEmails && session.review
+      ? {
+          ...session.review,
+          importable: session.review.contacts.filter((contact) =>
+            selectedEmails.has(contact.email),
+          ).length,
+        }
+      : session.review;
+  const deferred = review ? review.contacts.length - review.importable : 0;
   const selectedSheet = table.sheetId || session.source.sheetId || "";
   const sheetPicker =
     session.source.format === "xlsx" && table.sheets?.length > 1
@@ -1046,7 +1141,7 @@ function renderImportWizard(session) {
           .join("")}</ol></div>`
       : "";
   const reviewBox = review
-    ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span></div>${importReviewRows(review)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" role="status" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
+    ? `<section class="import-review"><h3 id="import-result-title" tabindex="-1">Результат проверки</h3><div class="import-counts"><strong>К импорту: ${review.importable}</strong><span>Пропусков: ${review.skippedCount}</span><span>Ошибок: ${review.errorCount}</span>${deferred ? `<span>Отложено вручную: ${deferred}</span>` : ""}${current && review.contacts.length ? `<button type="button" id="import-choose" ${session.reviewStale ? "disabled" : ""}>Выбрать получателей</button>` : ""}</div>${importReviewRows(review, selectedEmails)}${current && review.steps.length ? `<p class="hint">Найдены колонки для ${review.steps.length} писем:</p><ol>${review.steps.map((step, index) => `<li>Письмо ${index + 1}: ${escape(step.body)}</li>`).join("")}</ol>` : ""}${current ? `<label class="check"><input id="skip-existing" type="checkbox" ${session.skipExisting ? "checked" : ""}>Пропускать контакты, уже загруженные в любую кампанию. В текущей кампании повторы пропускаются всегда.</label>` : ""}${existingSequence}${current && review.steps.length ? `<label class="check"><input id="replace-steps" type="checkbox" ${session.replaceSteps ? "checked" : ""}>Заменить текущую цепочку письмами из таблицы</label>` : ""}<p id="review-stale" class="alert" role="status" ${session.reviewStale ? "" : "hidden"}>Настройки импорта изменились. Обновите проверку перед подтверждением.</p><div class="actions"><button id="import-check">Обновить проверку</button><button id="import-confirm" class="primary" ${review.importable && !session.reviewStale ? "" : "disabled"}>Импортировать ${review.importable} ${{ one: "контакт", few: "контакта", many: "контактов", other: "контактов" }[new Intl.PluralRules("ru").select(review.importable)]}</button></div></section>`
     : "";
   return `${session.sourceListId && session.source.format ? '<p class="hint">При совпадении email контакт добавится один раз. Поля из файла имеют приоритет, недостающие значения берутся из списка.</p>' : ""}${sheetPicker}${session.source.format ? `<h3>Сопоставление колонок</h3><p class="hint">Строк в листе: ${table.total}. Проверьте назначение полей по примерам из файла.</p>${emailHint}<div class="table-scroll"><table class="import-map-table"><thead><tr><th>Колонка в файле</th><th>Импортировать как</th><th>Примеры</th></tr></thead><tbody>${mappingRows}</tbody></table></div>` : ""}<div class="actions"><button id="import-preview" class="primary" ${emailError ? "disabled" : ""}>Проверить и показать результат</button><button id="import-cancel">Отменить</button></div>${reviewBox}`;
 }
@@ -1068,6 +1163,15 @@ function wireImportWizard() {
         ),
     );
   }
+  mountMappingPreset(wizard, importSession, (mappings) => {
+    importSession.mappings = mappings;
+    importSession.review = null;
+    importSession.selectedEmails = undefined;
+    importSession.reviewStale = false;
+    delete importSession.source.emailEdits;
+    renderImportPage();
+    document.getElementById("import-preview")?.focus();
+  });
   document.querySelector("#import-cancel")?.addEventListener("click", () => {
     importSession = null;
     parsed = null;
@@ -1088,6 +1192,7 @@ function wireImportWizard() {
       importSession.table = table;
       importSession.mappings = table.suggestedMappings;
       importSession.review = null;
+      importSession.selectedEmails = undefined;
       importSession.reviewStale = false;
       parsed = null;
       renderImportPage();
@@ -1111,6 +1216,7 @@ function wireImportWizard() {
         .filter((mapping) => mapping.columnId !== columnId)
         .concat(previous);
       importSession.review = null;
+      importSession.selectedEmails = undefined;
       importSession.reviewStale = false;
       parsed = null;
       renderImportPage();
@@ -1132,6 +1238,18 @@ function wireImportWizard() {
     });
   });
   let reviewRequest = 0;
+  click("import-choose", () => {
+    const session = importSession;
+    chooseImportRecipients(
+      session.review.contacts,
+      session.selectedEmails,
+      (selected) => {
+        session.selectedEmails = selected;
+        renderImportPage();
+        document.getElementById("import-choose")?.focus();
+      },
+    );
+  });
   const fetchReview = (session, emailEdits = session.source.emailEdits) =>
     api("/import/preview", {
       ...session.source,
@@ -1180,6 +1298,8 @@ function wireImportWizard() {
     if (status) {
       session.reviewStale = true;
       wizard.querySelector("#import-confirm").disabled = true;
+      const choose = wizard.querySelector("#import-choose");
+      if (choose) choose.disabled = true;
       status.textContent = "Проверяем строки с выбранными настройками…";
       status.hidden = false;
     }
@@ -1267,6 +1387,11 @@ function wireImportWizard() {
       const target = current;
       const payload = {
         ...importSession.source,
+        selectedEmails:
+          importSession.selectedEmails &&
+          review.contacts
+            .filter((contact) => importSession.selectedEmails.has(contact.email))
+            .map((contact) => contact.email),
         mappings: importSession.mappings,
         sourceListId: importSession.sourceListId,
         skipExisting: importSession.skipExisting,
@@ -1288,8 +1413,14 @@ function wireImportWizard() {
         importSession = null;
         parsed = null;
         beginDraft();
-        const total = result.added + result.duplicates + result.errors;
-        const summary = `Строк обработано: ${total}. Добавлено: ${result.added}. Повторов: ${result.duplicates}. Строк с ошибками: ${result.errors}.`;
+        const total =
+          result.added +
+          result.duplicates +
+          result.errors +
+          (result.deferred || 0);
+        const summary =
+          `Строк обработано: ${total}. Добавлено: ${result.added}. Повторов: ${result.duplicates}. Строк с ошибками: ${result.errors}.` +
+          (result.deferred ? ` Отложено вручную: ${result.deferred}.` : "");
         renderImportPage();
         const listHeading = document.querySelector(
           "#lead-browser .lead-list-heading",
@@ -1443,6 +1574,8 @@ function renderCampaign() {
         : null,
     );
     if (editable) bindImportControls();
+    if (hasRecipients)
+      mountAudienceList(box.querySelector("#lead-browser"), current);
   }
   if (activeTab === "sequence") {
     const s = current.steps[stepIndex] || current.steps[0];

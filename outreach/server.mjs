@@ -17,6 +17,7 @@ import {
 import {
   applyEmailCorrections,
   previewImport,
+  selectedImportContacts,
   suggestColumnMappings,
 } from "./import.mjs";
 import { handleFullInbox } from "./full-inbox-api.mjs";
@@ -504,6 +505,14 @@ export function createApp({
       );
       if (overview && method === "POST")
         return send(store.subjectOverview(overview[1], data));
+      const audienceList = path.match(
+        /^\/api\/campaigns\/([^/]+)\/audience-list$/,
+      );
+      if (audienceList && method === "POST")
+        return send(
+          store.saveAudienceList(audienceList[1], data.name, data.selection),
+          201,
+        );
       const check = path.match(
         /^\/api\/campaigns\/([^/]+)\/personalization-check$/,
       );
@@ -538,6 +547,11 @@ export function createApp({
             const preview = mappedImport(store, source, data, {
               campaignId: id,
             });
+            const contacts = selectedImportContacts(
+              preview.contacts,
+              data.selectedEmails,
+            );
+            const deferred = preview.contacts.length - contacts.length;
             if (
               !preview.importable &&
               preview.skippedCount &&
@@ -557,11 +571,12 @@ export function createApp({
               preview.importable > 0,
               "Нет контактов для импорта после проверки ошибок и дублей",
             );
-            const result = store.importContacts(id, preview.contacts);
+            const result = store.importContacts(id, contacts);
             return send({
               ...result,
               duplicates: result.duplicates + preview.skippedCount,
               errors: preview.errorCount,
+              ...(deferred && { deferred }),
             });
           }
           if (action === "status")
