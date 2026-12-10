@@ -54,6 +54,27 @@ test("editing a mapped CSV or Excel address revalidates the row, aliases and dup
   }
 });
 
+test("manual recipient selection uses only addresses that still passed validation", async () => {
+  const { selectedImportContacts } = await importer();
+  const contacts = ["a@example.test", "b@example.test"].map((email) => ({
+    email,
+  }));
+  assert.deepEqual(selectedImportContacts(contacts, [contacts[1].email]), [
+    contacts[1],
+  ]);
+  assert.equal(selectedImportContacts(contacts, undefined), contacts);
+  assert.throws(() => selectedImportContacts(contacts, []), /Выберите/);
+  assert.throws(
+    () => selectedImportContacts(contacts, ["old@example.test"]),
+    /Состав изменился/,
+  );
+  assert.throws(
+    () =>
+      selectedImportContacts(contacts, [contacts[0].email, contacts[0].email]),
+    /Состав изменился/,
+  );
+});
+
 test("column suggestions recognize English/Russian headers and repeated email drafts", async () => {
   const { suggestColumnMappings } = await importer();
   const mappings = suggestColumnMappings([

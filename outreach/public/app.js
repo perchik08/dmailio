@@ -1444,7 +1444,9 @@ function wireImportWizard() {
         selectedEmails:
           importSession.selectedEmails &&
           review.contacts
-            .filter((contact) => importSession.selectedEmails.has(contact.email))
+            .filter((contact) =>
+              importSession.selectedEmails.has(contact.email),
+            )
             .map((contact) => contact.email),
         mappings: importSession.mappings,
         sourceListId: importSession.sourceListId,
@@ -2039,7 +2041,8 @@ async function preview(
         if (editContact && mail.personalVariables?.length) {
           const details = document.createElement("details");
           details.className = "draft-tool";
-          details.innerHTML = "<summary>Значения переменных получателя</summary>";
+          details.innerHTML =
+            "<summary>Значения переменных получателя</summary>";
           const tools = document.createElement("div");
           tools.className = "row";
           tools.append(

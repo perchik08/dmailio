@@ -1131,8 +1131,7 @@ export class Store {
         return {
           ...identity,
           subject: mail.subject,
-          snippet:
-            snippet.length > 180 ? snippet.slice(0, 179) + "…" : snippet,
+          snippet: snippet.length > 180 ? snippet.slice(0, 179) + "…" : snippet,
         };
       } catch (error) {
         return { ...identity, error: error.message };

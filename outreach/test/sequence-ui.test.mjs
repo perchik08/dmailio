@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
+  moveSequenceStep,
   renderSequenceSidebar,
+  scheduleCalendar,
   updateSequenceDelay,
 } from "../public/sequence.js";
 
@@ -92,4 +94,43 @@ test("delay label uses the correct Russian form for days", () => {
   assert.match(html, />день<\/span>/);
   assert.match(html, />дня<\/span>/);
   assert.match(html, />дней<\/span>/);
+});
+
+test("reordering steps preserves position delays and inherited subjects", () => {
+  const steps = [
+    { subject: "Тема А", body: "1", delay: 0 },
+    { subject: "", body: "2", delay: 2 },
+    { subject: "Тема Б", body: "3", delay: 5 },
+  ];
+  const moved = moveSequenceStep(steps, 1, 2);
+  assert.deepEqual(
+    moved.map((s) => [s.subject, s.body, s.delay]),
+    [
+      ["Тема А", "1", 0],
+      ["Тема Б", "3", 2],
+      ["Тема А", "2", 5],
+    ],
+  );
+});
+
+test("scheduleCalendar shifts weekend follow-ups to the next working window", () => {
+  const result = scheduleCalendar(
+    [
+      { subject: "1", body: "a", delay: 0 },
+      { subject: "2", body: "b", delay: 1 },
+    ],
+    {
+      days: [1, 2, 3, 4, 5],
+      start: "09:00",
+      end: "18:00",
+      timezone: "Europe/Moscow",
+      interval: 10,
+    },
+    "2026-12-04",
+  );
+  assert.equal(result.entries.length, 2);
+  assert.equal(result.entries[0].moved, false);
+  assert.equal(result.entries[1].moved, true);
+  assert.equal(result.entries[0].at, "2026-12-04T06:00:00.000Z");
+  assert.equal(result.entries[1].at, "2026-12-07T06:00:00.000Z");
 });
