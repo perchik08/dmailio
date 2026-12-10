@@ -78,6 +78,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),campaign_id TEXT REFERENCES campaigns(id),lead_id TEXT REFERENCES leads(id),step INTEGER,kind TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,recipient TEXT NOT NULL,subject TEXT NOT NULL,body TEXT NOT NULL,parent TEXT,created INTEGER NOT NULL,sent INTEGER,error TEXT DEFAULT '',remote_id TEXT,token TEXT UNIQUE NOT NULL, UNIQUE(mailbox_id,remote_id),UNIQUE(mailbox_id,direction,message_id));
       CREATE UNIQUE INDEX IF NOT EXISTS automatic_step ON messages(lead_id,step) WHERE kind='campaign' AND direction='out';
       CREATE INDEX IF NOT EXISTS due_leads ON leads(status,due);
+      CREATE INDEX IF NOT EXISTS leads_by_address ON leads(email COLLATE NOCASE,campaign_id);
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),kind TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(message_id,kind));
@@ -924,9 +925,9 @@ export class Store {
       .map(({ email: address }) => address);
   }
   overlapEmails(id, addresses) {
-    return this.db.prepare(`SELECT DISTINCT l.email FROM leads l
-      WHERE l.campaign_id <> ? AND l.email IN (SELECT value FROM json_each(?))
-      ORDER BY l.email`).all(id, json(addresses)).map(row => row.email);
+    return this.db.prepare(`SELECT DISTINCT lower(l.email) AS email FROM leads l
+      WHERE l.campaign_id <> ? AND l.email COLLATE NOCASE IN (SELECT value FROM json_each(?))
+      ORDER BY email`).all(id, json(addresses)).map(row => row.email);
   }
   recipientCampaigns(id, address, offset) {
     this.campaignConfig(id);
@@ -935,7 +936,7 @@ export class Store {
       (SELECT count(*) FROM messages m WHERE m.lead_id=l.id AND m.kind='campaign'
         AND m.direction='out' AND m.status='sent') AS sent
       FROM leads l JOIN campaigns c ON c.id=l.campaign_id
-      WHERE l.email=? AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`)
+      WHERE l.email=? COLLATE NOCASE AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`)
       .all(email(address), id, offset);
     return { campaigns: rows.slice(0, 20), more: rows.length > 20 };
   }

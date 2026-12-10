@@ -305,7 +305,7 @@ export function previewImport(table, mappings, options = {}) {
         ? "Контакт уже есть в этом списке"
         : "Контакт уже есть в этой кампании";
     else if (skipExisting && existingEmails.has(address))
-      reason = "Контакт уже есть в кампании или другой кампании";
+      reason = "Адрес уже есть в другой кампании";
     seen.add(address);
     if (reason) skipped.push({ sourceRow, email: address, reason });
     else {

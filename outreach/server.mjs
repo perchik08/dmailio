@@ -638,6 +638,7 @@ export function createApp({
           "/app.js",
           "/editor.js",
           "/leads.js",
+          "/draft-review.js",
           "/importer.js",
           "/sequence.js",
           "/campaign-draft.js",
