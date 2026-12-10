@@ -61,13 +61,22 @@ export function mountLeads(
   );
   container.innerHTML = `${addContacts ? `<div class="lead-list-heading">${heading}${addContacts}</div>` : ""}<div class="lead-toolbar">${addContacts ? "" : heading}<div class="row">${addContacts ? search : ""}<button type="button" id="lead-filter">☷ Фильтры</button>${addContacts ? "" : search}<button type="button" id="lead-reset">Сбросить</button></div></div><div id="lead-active" class="lead-active"></div><div id="lead-results" aria-live="polite"></div>`;
   const result = container.querySelector("#lead-results");
+  const selectionChanged = (detail) =>
+    container.dispatchEvent(new CustomEvent("audience-filter", { detail }));
   async function load() {
     const request = ++serial;
+    selectionChanged({ loading: true });
     result.setAttribute("aria-busy", "true");
     try {
       const data = await api(`/campaigns/${campaign.id}/leads`, filters);
       if (!container.isConnected || request !== serial) return;
       filters.page = data.page;
+      selectionChanged({
+        filters: structuredClone(filters),
+        version: data.selectionVersion,
+        total: data.total,
+        campaignTotal: data.campaignTotal,
+      });
       saved.set(campaign.id, structuredClone(filters));
       container.querySelector("#lead-total").textContent =
         `${data.total} из ${data.campaignTotal}`;
@@ -129,6 +138,7 @@ export function mountLeads(
       container.querySelector("#lead-filter").onclick = () => openFilters(data);
     } catch (error) {
       if (request === serial && container.isConnected) {
+        selectionChanged({ error: error.message });
         result.textContent = error.message;
         notify(error.message);
       }
@@ -217,6 +227,7 @@ export function mountLeads(
     filters.search = e.target.value;
     filters.page = 1;
     ++serial;
+    selectionChanged({ loading: true });
     clearTimeout(timer);
     timer = setTimeout(load, 250);
   });
@@ -226,5 +237,20 @@ export function mountLeads(
     container.querySelector("#lead-search").value = "";
     load();
   };
+  container.addEventListener("lead-identity-updated", async () => {
+    const active = document.activeElement;
+    const id = active?.dataset.leadPreview;
+    await load();
+    if (
+      id &&
+      !active.isConnected &&
+      document.activeElement === document.body &&
+      container.isConnected
+    )
+      (
+        container.querySelector(`[data-lead-preview="${CSS.escape(id)}"]`) ||
+        container.querySelector("#lead-search")
+      ).focus();
+  });
   load();
 }

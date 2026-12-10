@@ -21,6 +21,97 @@ export const importTargets = [
   { value: "skip", label: "Не импортировать" },
 ];
 
+function mappingKeys(columns) {
+  const occurrences = new Map();
+  return columns.map(({ header }) => {
+    const name = String(header || "").trim();
+    const index = occurrences.get(name) || 0;
+    occurrences.set(name, index + 1);
+    return JSON.stringify([name, index]);
+  });
+}
+
+export function mountMappingPreset(wizard, session, apply) {
+  const table = wizard.querySelector(".import-map-table");
+  if (!table) return;
+  const keys = mappingKeys(session.table.columns);
+  const storageKey =
+    "dmailio.import-mapping.v1." + JSON.stringify([...keys].sort());
+  const records = new Map(
+    session.mappings.map((mapping) => [mapping.columnId, mapping]),
+  );
+  const current = keys.map((key, index) => {
+    const mapping = records.get(session.table.columns[index].id);
+    return [
+      key,
+      mappingTargetValue(mapping?.target),
+      mapping?.target === "custom" ? mapping.variableName : "",
+    ];
+  });
+  let saved;
+  try {
+    const raw = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(raw) && raw.length === keys.length) {
+      const byKey = new Map(raw.map((row) => [row[0], row]));
+      if (
+        keys.every((key) =>
+          importTargets.some((item) => item.value === byKey.get(key)?.[1]),
+        )
+      )
+        saved = keys.map((key) => byKey.get(key));
+    }
+  } catch {
+    /* Storage can be unavailable or cleared between visits. */
+  }
+  if (!saved && !session.review) return;
+  const panel = document.createElement("div");
+  panel.className = "mapping-preset row";
+  panel.innerHTML = '<span role="status"></span>';
+  const note = panel.firstElementChild;
+  function button(id, label, action) {
+    const control = document.createElement("button");
+    control.id = id;
+    control.type = "button";
+    control.textContent = label;
+    control.onclick = action;
+    panel.append(control);
+  }
+  const matches = saved && JSON.stringify(saved) === JSON.stringify(current);
+  note.textContent = matches
+    ? "Это сопоставление сохранено в браузере."
+    : saved
+      ? "Для этих заголовков есть сохранённое сопоставление."
+      : "";
+  if (saved && !matches)
+    button("apply-mapping", "Применить сохранённое", () => {
+      const mappings = saved.map(([, value, variableName], index) => ({
+        columnId: session.table.columns[index].id,
+        target: mappingFromTargetValue(value),
+        ...(value === "custom" && { variableName }),
+      }));
+      apply(mappings);
+    });
+  if (!matches && session.review && !session.reviewStale) {
+    button(
+      "save-mapping",
+      saved ? "Заменить сохранённое" : "Запомнить в этом браузере",
+      () => {
+        if (!session.review || session.reviewStale) return;
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(current));
+          note.textContent =
+            "Сопоставление сохранено для следующих файлов с этими заголовками.";
+          panel.querySelector("#save-mapping").disabled = true;
+          panel.querySelector("#apply-mapping")?.remove();
+        } catch {
+          note.textContent = "Браузер не разрешил сохранить сопоставление.";
+        }
+      },
+    );
+  }
+  table.closest(".table-scroll").before(panel);
+}
+
 export function validateImportFile(file) {
   if (!file || typeof file.name !== "string")
     throw new Error("Выберите файл CSV или .xlsx");
@@ -49,6 +140,105 @@ export async function fileToImportPayload(file) {
 export function mappingTargetValue(target) {
   if (target?.kind === "sequence_step") return `step:${target.step}`;
   return String(target || "skip");
+}
+
+export function chooseImportRecipients(contacts, previous, apply) {
+  const selected = new Set(
+    contacts
+      .filter((contact) => !previous || previous.has(contact.email))
+      .map((contact) => contact.email),
+  );
+  const modal = document.createElement("dialog");
+  modal.id = "choose-recipients";
+  modal.setAttribute("aria-labelledby", "choose-title");
+  modal.innerHTML = `<h2 id="choose-title">Получатели для импорта</h2><label>Найти по email, имени или компании<input type="search" autofocus></label>
+    <div class="row"><button data-all>Выбрать найденных</button><button data-none>Снять выбор у найденных</button></div>
+    <div class="candidate-list" role="group" aria-label="Подходящие контакты"></div>
+    <div class="row" data-pages><button data-prev>Назад</button><span></span><button data-next>Далее</button></div>
+    <p role="status"></p><div class="row"><button class="primary" data-apply>Применить выбор</button><button data-close>Отмена</button></div>`;
+  document.body.append(modal);
+  const list = modal.querySelector(".candidate-list");
+  const search = modal.querySelector("input");
+  const pages = modal.querySelector("[data-pages]");
+  const confirm = modal.querySelector("[data-apply]");
+  const identity = (item) =>
+    [item.fields?.["Имя"], item.fields?.["Компания"]]
+      .filter(Boolean)
+      .join(" · ");
+  let matches = contacts,
+    offset = 0;
+  const pageSize = 25;
+  function report() {
+    modal.querySelector("[role=status]").textContent =
+      `Выбрано: ${selected.size} из ${contacts.length}`;
+    confirm.disabled = !selected.size;
+  }
+  function render() {
+    list.replaceChildren(
+      ...matches.slice(offset, offset + pageSize).map((item) => {
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = item.email;
+        checkbox.checked = selected.has(item.email);
+        const text = document.createElement("span");
+        text.textContent = item.email;
+        const detail = document.createElement("small");
+        detail.textContent = identity(item);
+        text.append(detail);
+        label.append(checkbox, text);
+        return label;
+      }),
+    );
+    if (!matches.length) list.textContent = "Совпадений нет";
+    pages.hidden = matches.length <= pageSize;
+    pages.querySelector("span").textContent =
+      `${offset + 1}–${Math.min(matches.length, offset + pageSize)} из ${matches.length}`;
+    pages.querySelector("[data-prev]").disabled = !offset;
+    pages.querySelector("[data-next]").disabled =
+      offset + pageSize >= matches.length;
+    modal.querySelector("[data-all]").disabled = modal.querySelector(
+      "[data-none]",
+    ).disabled = !matches.length;
+    report();
+  }
+  search.oninput = () => {
+    const query = search.value.trim().toLocaleLowerCase();
+    matches = contacts.filter((item) =>
+      (item.email + " " + identity(item)).toLocaleLowerCase().includes(query),
+    );
+    offset = 0;
+    render();
+  };
+  list.onchange = ({ target }) => {
+    if (target.checked) selected.add(target.value);
+    else selected.delete(target.value);
+    report();
+  };
+  modal.querySelector("[data-all]").onclick = () => {
+    matches.forEach((item) => selected.add(item.email));
+    render();
+  };
+  modal.querySelector("[data-none]").onclick = () => {
+    matches.forEach((item) => selected.delete(item.email));
+    render();
+  };
+  pages.querySelector("[data-prev]").onclick = () => {
+    offset -= pageSize;
+    render();
+  };
+  pages.querySelector("[data-next]").onclick = () => {
+    offset += pageSize;
+    render();
+  };
+  confirm.onclick = () => {
+    modal.close();
+    apply(selected);
+  };
+  modal.querySelector("[data-close]").onclick = () => modal.close();
+  modal.addEventListener("close", () => modal.remove(), { once: true });
+  render();
+  modal.showModal();
 }
 
 export function bindEmailCorrections(wizard, session, apply) {

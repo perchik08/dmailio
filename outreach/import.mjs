@@ -44,6 +44,17 @@ const FORBIDDEN_VARIABLES = new Set(
   ].map((name) => name.toLocaleLowerCase("ru-RU")),
 );
 
+export function isCustomVariableName(name) {
+  return (
+    typeof name === "string" &&
+    name.length <= 64 &&
+    /^[\p{L}\p{N}_][\p{L}\p{N} _.-]*$/u.test(name) &&
+    name === name.trim() &&
+    !FORBIDDEN_VARIABLES.has(name.toLocaleLowerCase("ru-RU")) &&
+    !/^Письмо\s+\d+$/.test(name)
+  );
+}
+
 function normalizedHeader(value) {
   return String(value || "")
     .trim()
@@ -185,13 +196,7 @@ function validateMappings(table, mappings) {
       if (target === "email") emailCount += 1;
     } else if (target === "custom") {
       const name = String(mapping.variableName || "").trim();
-      if (
-        !name ||
-        name.length > 64 ||
-        !/^[\p{L}\p{N}_][\p{L}\p{N} _.-]*$/u.test(name) ||
-        FORBIDDEN_VARIABLES.has(name.toLocaleLowerCase("ru-RU")) ||
-        /^Письмо\s+\d+$/.test(name)
-      )
+      if (!isCustomVariableName(name))
         throw new Error(
           "Проверьте название пользовательской переменной (до 64 символов)",
         );
@@ -232,6 +237,19 @@ function addressSet(values) {
   return new Set(
     [...(values || [])].map((value) => String(value).trim().toLowerCase()),
   );
+}
+
+export function selectedImportContacts(contacts, selectedEmails) {
+  if (selectedEmails === undefined) return contacts;
+  if (!Array.isArray(selectedEmails) || !selectedEmails.length)
+    throw new Error("Выберите получателей для импорта");
+  const selected = new Set(selectedEmails);
+  const result = contacts.filter((contact) => selected.has(contact.email));
+  if (result.length !== selectedEmails.length)
+    throw new Error(
+      "Состав изменился. Обновите проверку и выберите получателей снова.",
+    );
+  return result;
 }
 
 export function applyEmailCorrections(table, mappings, edits) {

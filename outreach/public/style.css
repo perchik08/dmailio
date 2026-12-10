@@ -3482,3 +3482,167 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
 #optional-variable button {
   justify-self: start;
 }
+#preview-contact-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 10px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+#preview-contact-fields div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#preview-contact-fields dt {
+  color: var(--text-muted);
+  font-size: var(--type-sm);
+}
+#preview-contact-fields dd {
+  margin: 0;
+  font-weight: 600;
+}
+#subject-overview ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+#subject-overview li + li {
+  border-top: 1px solid var(--line);
+}
+#subject-overview li button {
+  display: grid;
+  width: 100%;
+  gap: 0.125rem;
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#subject-overview li button:hover {
+  background: var(--surface-muted, #f3f5fa);
+}
+#subject-overview li small,
+#subject-overview li span {
+  color: var(--text-muted);
+}
+#subject-overview li span {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#subject-overview [hidden] {
+  display: none;
+}
+#sequence-preview ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#sequence-preview li {
+  border-top: 1px solid var(--line);
+  padding-block: 0.75rem;
+  overflow-wrap: anywhere;
+}
+#sequence-preview li small,
+#sequence-preview li strong {
+  display: block;
+}
+#sequence-preview li small {
+  color: var(--text-muted);
+  margin-bottom: 0.25rem;
+}
+#sequence-preview li p {
+  white-space: pre-wrap;
+  margin: 0.25rem 0 0;
+}
+#save-audience [hidden] {
+  display: none;
+}
+.mapping-preset {
+  margin-block: 0.75rem;
+  align-items: baseline;
+}
+.mapping-preset [role="status"] {
+  color: var(--text-muted);
+}
+.candidate-list {
+  margin-block: 0.75rem;
+  max-height: 36vh;
+  overflow: auto;
+}
+.candidate-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.candidate-list input {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.candidate-list small {
+  display: block;
+  color: var(--text-muted);
+}
+.candidate-list span {
+  overflow-wrap: anywhere;
+}
+#choose-recipients [hidden] {
+  display: none;
+}
+#prepared-letter {
+  margin-top: 0;
+}
+#prepared-letter[hidden] {
+  display: none;
+}
+#prepared-letter textarea {
+  width: 100%;
+  min-height: 7rem;
+}
+#prepared-letter[open] > label {
+  margin-top: 0.75rem;
+}
+#prepared-letter [role="status"]:empty {
+  display: none;
+}
+.step-move {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding: 0 0.75rem 0.625rem;
+}
+.step-move button {
+  min-height: 2rem;
+  padding: 0.2rem 0.625rem;
+  font-size: var(--type-meta);
+}
+.step-move-status:not(:empty) {
+  display: block;
+  padding: 0 0.75rem 0.625rem;
+  font-size: var(--type-meta);
+  color: var(--text-muted);
+}
+#sequence-calendar ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#sequence-calendar li {
+  display: grid;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+#sequence-calendar li span {
+  font-size: var(--type-meta);
+  color: var(--text-muted);
+}
+#sequence-calendar time {
+  font-variant-numeric: tabular-nums;
+}

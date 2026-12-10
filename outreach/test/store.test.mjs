@@ -111,6 +111,113 @@ function setup() {
   return { s, m, c };
 }
 
+test("draft identity and personal variable edits enforce conflicts and draft scope", () => {
+  const { s, m, c } = setup();
+  try {
+    const draft = s.createCampaignDraft("Draft review");
+    draft.steps[0] = {
+      subject: "Для {{Компания}}",
+      body: "{{Имя}} · {{Повод}}",
+      delay: 0,
+    };
+    s.saveCampaign(draft);
+    s.importContacts(draft.id, [
+      {
+        email: "anna@example.test",
+        fields: { Имя: "Анна", Компания: "Маяк", Повод: "форум" },
+      },
+      { email: "boris@example.test", fields: { Имя: "Борис" } },
+    ]);
+    const [anna, boris] = s.campaign(draft.id).leads;
+    const previous = { Имя: "Борис", Компания: "" };
+    s.updateLeadIdentity(draft.id, boris.id, {
+      previous,
+      changes: { Компания: "Контур" },
+    });
+    s.updateLeadIdentity(draft.id, boris.id, {
+      previous,
+      changes: { Имя: "Боря" },
+    });
+    assert.throws(
+      () =>
+        s.updateLeadIdentity(draft.id, boris.id, {
+          previous,
+          changes: { Компания: "Другое" },
+        }),
+      /изменились/,
+    );
+    assert.throws(
+      () => s.preview(draft.id, boris.id, m.id, 0),
+      (err) => err.editableVariable === "Повод",
+    );
+    s.updateLeadVariable(draft.id, boris.id, {
+      name: "Повод",
+      value: "вебинар",
+      previous: "",
+    });
+    const sample = s.preview(draft.id, boris.id, m.id, 0);
+    assert.equal(sample.text, "Боря · вебинар");
+    assert.deepEqual(sample.personalVariables, ["Повод"]);
+    const overview = s.subjectOverview(draft.id, { mailboxId: m.id, step: 0 });
+    assert.equal(overview.total, 2);
+    assert.equal(overview.rows[0].email, anna.email);
+    assert.equal(overview.rows[1].subject, "Для Контур");
+    const foreign = s.campaign(c.id).leads[0].id;
+    assert.throws(
+      () =>
+        s.updateLeadIdentity(c.id, foreign, {
+          previous,
+          changes: { Имя: "Имя" },
+        }),
+      /черновике/,
+    );
+  } finally {
+    s.close();
+  }
+});
+
+test("saveAudienceList snapshots full campaign or filtered selection and rejects stale filters", () => {
+  const { s } = setup();
+  try {
+    const draft = s.createCampaignDraft("Аудитория");
+    s.importContacts(draft.id, [
+      { email: "anna@example.test", fields: { Имя: "Анна", Компания: "Маяк" } },
+      {
+        email: "boris@example.test",
+        fields: { Имя: "Борис", Компания: "Контур" },
+      },
+    ]);
+    const all = s.saveAudienceList(draft.id, "Вся база");
+    assert.equal(all.count, 2);
+    const filters = {
+      search: "Контур",
+      actions: [],
+      excluded: [],
+      fields: [],
+      page: 1,
+    };
+    const page = s.leadPage(draft.id, filters);
+    assert.equal(page.total, 1);
+    assert.ok(page.selectionVersion);
+    const filtered = s.saveAudienceList(draft.id, "Только Контур", {
+      filters,
+      version: page.selectionVersion,
+    });
+    assert.equal(filtered.count, 1);
+    assert.deepEqual(s.listEmails(filtered.id), ["boris@example.test"]);
+    assert.throws(
+      () =>
+        s.saveAudienceList(draft.id, "Устаревший", {
+          filters,
+          version: "wrong-hash",
+        }),
+      /изменился/,
+    );
+  } finally {
+    s.close();
+  }
+});
+
 test("sequence checks locate the failing recipient and step and reject a changed chain between batches", () => {
   const { s, m, c } = setup();
   try {

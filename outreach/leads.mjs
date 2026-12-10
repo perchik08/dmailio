@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { requireValue } from "./core.mjs";
 
 export const leadActions = {
@@ -16,7 +17,7 @@ export const leadActions = {
   auto: "Автоответ",
 };
 
-export function queryLeads(db, campaignId, input = {}) {
+function filterLeads(db, campaignId, input) {
   const campaign = db
     .prepare("SELECT * FROM campaigns WHERE id=?")
     .get(campaignId);
@@ -54,10 +55,6 @@ export function queryLeads(db, campaignId, input = {}) {
             (typeof f.value === "string" && f.value.length <= 1000)),
       ),
     "Некорректные фильтры полей",
-  );
-  const size = Math.min(
-    100,
-    Math.max(1, Math.floor(Number(input.pageSize) || 50)),
   );
   // Aggregate once per lead, never count repeated events as additional contacts.
   const facts = new Map(
@@ -187,6 +184,36 @@ export function queryLeads(db, campaignId, input = {}) {
       (!actions.length || actions.some((a) => l.flags[a])) &&
       !excluded.some((a) => l.flags[a]),
   );
+  return {
+    filtered,
+    active: Boolean(
+      search || fields.length || actions.length || excluded.length,
+    ),
+    counts,
+    campaignTotal: rows.length,
+    fields: [...keys],
+    tracking: { opens: !!config.trackOpens, clicks: !!config.trackClicks },
+  };
+}
+
+function selectionSnapshot(filtered) {
+  const ids = filtered.map((row) => row.id);
+  return {
+    ids,
+    version: createHash("sha256").update(JSON.stringify(ids)).digest("hex"),
+  };
+}
+
+export function leadSelection(db, campaignId, filters) {
+  return selectionSnapshot(filterLeads(db, campaignId, filters).filtered);
+}
+
+export function queryLeads(db, campaignId, input = {}) {
+  const { filtered, active, ...summary } = filterLeads(db, campaignId, input);
+  const size = Math.min(
+    100,
+    Math.max(1, Math.floor(Number(input.pageSize) || 50)),
+  );
   const pages = Math.max(1, Math.ceil(filtered.length / size));
   const page = Math.min(
     pages,
@@ -195,12 +222,10 @@ export function queryLeads(db, campaignId, input = {}) {
   return {
     rows: filtered.slice((page - 1) * size, page * size),
     total: filtered.length,
-    campaignTotal: rows.length,
+    ...summary,
+    selectionVersion: active ? selectionSnapshot(filtered).version : null,
     page,
     pages,
-    counts,
     actions: leadActions,
-    fields: [...keys],
-    tracking: { opens: !!config.trackOpens, clicks: !!config.trackClicks },
   };
 }
