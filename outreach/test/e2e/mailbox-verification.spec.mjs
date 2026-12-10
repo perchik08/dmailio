@@ -26,7 +26,9 @@ for (const fail of [false, true])
     if (fail) {
       await expect(row).toContainText("IMAP: провайдер отклонил вход");
       await expect(row.locator("[data-warmup-toggle]")).toBeDisabled();
-      await row.getByRole("button", { name: `Настройки: ${email}`, exact: true }).click();
+      await row
+        .getByRole("button", { name: `Настройки: ${email}`, exact: true })
+        .click();
       await page
         .getByRole("button", { name: "Подключение SMTP / IMAP", exact: true })
         .click();

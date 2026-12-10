@@ -15,7 +15,12 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
   await page.route("**/api/state", async (route) => {
     const state = await (await route.fetch()).json();
     const draft = state.campaigns.find((campaign) => campaign.id === c.id);
-    state.campaigns.push({ ...draft, id: activeId, name: "Live delivery", status: "active" });
+    state.campaigns.push({
+      ...draft,
+      id: activeId,
+      name: "Live delivery",
+      status: "active",
+    });
     await route.fulfill({ json: state });
   });
   let requests = 0,
@@ -56,7 +61,9 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
   await row.locator("button").evaluate((el) => (el.dataset.preserved = "yes"));
   await page.clock.runFor(30000);
   await expect(row.getByRole("cell").nth(3)).toHaveText("1");
-  await expect(draftCard.locator('[data-live-metric="totalContacts"]')).toHaveText("5");
+  await expect(
+    draftCard.locator('[data-live-metric="totalContacts"]'),
+  ).toHaveText("5");
   expect(requests).toBe(1);
   await expect(row.locator("button")).toHaveAttribute("data-preserved", "yes");
   sent = 2;

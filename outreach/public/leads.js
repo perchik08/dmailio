@@ -28,7 +28,14 @@ const operators = {
   not_empty: "Не пусто",
 };
 
-export function mountLeads(container, campaign, api, notify, addContacts = "", previewLead) {
+export function mountLeads(
+  container,
+  campaign,
+  api,
+  notify,
+  addContacts = "",
+  previewLead,
+) {
   if (!campaign.id) {
     container.innerHTML =
       '<div class="lead-empty"><h2>Добавьте лиды</h2><p>Загрузите CSV и сохраните кампанию, чтобы увидеть контакты.</p></div>';
@@ -96,8 +103,12 @@ export function mountLeads(container, campaign, api, notify, addContacts = "", p
               .filter(Boolean)
               .join(" · ")
           : "";
-        const info = detail ? `<small class="lead-identity">${esc(detail)}</small>` : "";
-        const preview = previewLead ? `<button type="button" class="lead-letter-link" data-lead-preview="${esc(lead.id)}" aria-label="Открыть письмо 1 для ${esc(lead.email)}">Письмо 1</button>` : "";
+        const info = detail
+          ? `<small class="lead-identity">${esc(detail)}</small>`
+          : "";
+        const preview = previewLead
+          ? `<button type="button" class="lead-letter-link" data-lead-preview="${esc(lead.id)}" aria-label="Открыть письмо 1 для ${esc(lead.email)}">Письмо 1</button>`
+          : "";
         return `${esc(lead.email)}<div class="lead-preview-line">${info}${preview}</div>`;
       };
       result.innerHTML =

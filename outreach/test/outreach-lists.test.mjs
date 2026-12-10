@@ -67,7 +67,11 @@ test("saved Excel contacts combine with CSV, preserve fields and never duplicate
     assert.deepEqual([preview.importable, preview.skippedCount], [3, 1]);
     assert.equal(preview.skipped[0].email, "two@example.com");
     const path = "/campaigns/" + c.id + "/import";
-    assert.deepEqual(await request(path, mixed), { added: 3, duplicates: 1, errors: 0 });
+    assert.deepEqual(await request(path, mixed), {
+      added: 3,
+      duplicates: 1,
+      errors: 0,
+    });
     assert.equal(
       (await request(path, { ...mixed, skipExisting: false })).added,
       0,

@@ -7,14 +7,19 @@ export function bindOptionalVariable(box, variables, insert) {
     <label>Текст для пустой ячейки<input name="fallback" maxlength="240" required></label>
     <button>Вставить в текст письма</button><p role="status"></p></form>`;
   box.querySelector("[data-variable]").parentElement.after(panel);
-  const form = panel.querySelector("form"), fields = panel.querySelector("datalist");
-  const allowed = value => /^[\p{L}\p{N}_][\p{L}\p{N} _.\-]{0,63}$/u.test(value) && !/ Отправителя$/i.test(value);
+  const form = panel.querySelector("form"),
+    fields = panel.querySelector("datalist");
+  const allowed = (value) =>
+    /^[\p{L}\p{N}_][\p{L}\p{N} _.\-]{0,63}$/u.test(value) &&
+    !/ Отправителя$/i.test(value);
   for (const name of variables.filter(allowed)) fields.append(new Option(name));
-  form.onsubmit = event => {
+  form.onsubmit = (event) => {
     event.preventDefault();
-    const field = form.elements.field.value.trim(), value = form.elements.fallback.value.trim();
+    const field = form.elements.field.value.trim(),
+      value = form.elements.fallback.value.trim();
     if (!allowed(field) || !value || /[{}<>\r\n]/.test(value)) {
-      form.querySelector("[role=status]").textContent = "Введите название поля получателя и запасной текст без фигурных и угловых скобок.";
+      form.querySelector("[role=status]").textContent =
+        "Введите название поля получателя и запасной текст без фигурных и угловых скобок.";
       return;
     }
     panel.open = false;

@@ -8,10 +8,14 @@ for (const format of ["xlsx", "csv"])
     await page.getByLabel("Пароль").fill("fixture-password-only");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     const [created] = await Promise.all([
-      page.waitForResponse((response) =>
-        response.url().endsWith("/api/campaigns/draft") && response.request().method() === "POST",
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/api/campaigns/draft") &&
+          response.request().method() === "POST",
       ),
-      page.getByRole("button", { name: "Создать кампанию", exact: true }).click(),
+      page
+        .getByRole("button", { name: "Создать кампанию", exact: true })
+        .click(),
     ]);
     expect(created.ok()).toBe(true);
     const campaign = await created.json();

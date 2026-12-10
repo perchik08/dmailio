@@ -759,7 +759,10 @@ code {
     grid-template-columns: 200px 1fr;
   }
 }
-.scan-scope { margin: 0; min-width: min(100%, 12rem); }
+.scan-scope {
+  margin: 0;
+  min-width: min(100%, 12rem);
+}
 @media (max-width: 720px) {
   .shell {
     display: block;
@@ -1689,21 +1692,63 @@ td.num .warmup-score-head b {
   font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
 }
-.preview-review-tools { margin: 0 0 10px; }
-.scan-result { margin-block: 10px; padding: 10px 14px; background: #f4f5fa; border-radius: 8px; overflow-wrap: anywhere; }
-.scan-result p { margin: 0; }
-.scan-result ul { padding: 0; list-style: none; }
-.scan-result ul:empty { display: none; }
-.scan-result li { margin-top: 6px; }
-.scan-result li button { text-align: left; overflow-wrap: anywhere; }
-#paste-contacts summary { cursor: pointer; width: fit-content; padding-block: 8px; }
-#paste-contacts textarea { width: 100%; }
-#paste-error:empty { display: none; }
-.draft-tool { margin-block: 1rem; }
-.draft-tool summary { cursor: pointer; font-weight: 600; width: fit-content; }
-.draft-tool form { max-width: 32rem; margin-block: .75rem; }
-.draft-tool [role="status"] { overflow-wrap: anywhere; }
-.draft-tool :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.preview-review-tools {
+  margin: 0 0 10px;
+}
+.scan-result {
+  margin-block: 10px;
+  padding: 10px 14px;
+  background: #f4f5fa;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.scan-result p {
+  margin: 0;
+}
+.scan-result ul {
+  padding: 0;
+  list-style: none;
+}
+.scan-result ul:empty {
+  display: none;
+}
+.scan-result li {
+  margin-top: 6px;
+}
+.scan-result li button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#paste-contacts summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 8px;
+}
+#paste-contacts textarea {
+  width: 100%;
+}
+#paste-error:empty {
+  display: none;
+}
+.draft-tool {
+  margin-block: 1rem;
+}
+.draft-tool summary {
+  cursor: pointer;
+  font-weight: 600;
+  width: fit-content;
+}
+.draft-tool form {
+  max-width: 32rem;
+  margin-block: 0.75rem;
+}
+.draft-tool [role="status"] {
+  overflow-wrap: anywhere;
+}
+.draft-tool :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
 .preview-recipient-nav button {
   min-height: 32px;
   padding: 4px 10px;
@@ -2035,7 +2080,8 @@ td.num .warmup-score-head b {
 .import-outcomes small {
   display: block;
 }
-.import-origin, .import-outcomes small {
+.import-origin,
+.import-outcomes small {
   color: var(--text-muted);
 }
 @media (max-width: 640px) {
@@ -3387,14 +3433,52 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
     padding: 16px;
   }
 }
-.draft-disclosure { margin-block: 12px; border-block: 1px solid var(--line); padding-block: 8px; }
-.draft-disclosure > summary { cursor: pointer; font-weight: 600; padding-block: 5px; }
-.disclosure-body { display: grid; gap: 10px; padding-block: 10px; max-width: 62ch; }
-.disclosure-body button { justify-self: start; }
-.overlap-list { list-style: none; padding: 0; margin: 0; }
-.overlap-list li { display: grid; gap: 3px; margin-block: 6px; overflow-wrap: anywhere; }
-.overlap-list span { color: var(--text-muted); font-size: .9rem; }
-.disclosure-body [role=status]:empty { display: none; }
-.preview-fallback-note { border-block-start: 1px solid var(--line); padding-block-start: 8px; color: var(--text-muted); }
-#optional-variable form { display: grid; gap: 8px; }
-#optional-variable button { justify-self: start; }
+.draft-disclosure {
+  margin-block: 12px;
+  border-block: 1px solid var(--line);
+  padding-block: 8px;
+}
+.draft-disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 5px;
+}
+.disclosure-body {
+  display: grid;
+  gap: 10px;
+  padding-block: 10px;
+  max-width: 62ch;
+}
+.disclosure-body button {
+  justify-self: start;
+}
+.overlap-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.overlap-list li {
+  display: grid;
+  gap: 3px;
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+}
+.overlap-list span {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+.disclosure-body [role="status"]:empty {
+  display: none;
+}
+.preview-fallback-note {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 8px;
+  color: var(--text-muted);
+}
+#optional-variable form {
+  display: grid;
+  gap: 8px;
+}
+#optional-variable button {
+  justify-self: start;
+}

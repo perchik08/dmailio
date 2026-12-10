@@ -14,7 +14,11 @@ import {
   parseCsvTable,
   parseXlsxSheet,
 } from "./import-table.mjs";
-import { applyEmailCorrections, previewImport, suggestColumnMappings } from "./import.mjs";
+import {
+  applyEmailCorrections,
+  previewImport,
+  suggestColumnMappings,
+} from "./import.mjs";
 import { handleFullInbox } from "./full-inbox-api.mjs";
 import { analyticsWorkbook } from "./analytics-workbook.mjs";
 import { Senders } from "./marketing/senders.mjs";
@@ -449,8 +453,12 @@ export function createApp({
           targetListId: data.targetListId,
         });
         if (data.campaignId && !data.targetListId) {
-          const addresses = new Set([...preview.contacts, ...preview.skipped].map(row => row.email));
-          preview.overlapEmails = store.overlapEmails(data.campaignId, [...addresses]);
+          const addresses = new Set(
+            [...preview.contacts, ...preview.skipped].map((row) => row.email),
+          );
+          preview.overlapEmails = store.overlapEmails(data.campaignId, [
+            ...addresses,
+          ]);
         }
         return send({ ...tableInfo, preview });
       }
@@ -468,13 +476,24 @@ export function createApp({
       if (path === "/api/campaigns" && method === "POST")
         return send(store.saveCampaign(data), 201);
       const leads = path.match(/^\/api\/campaigns\/([^/]+)\/leads$/);
-      const overlap = path.match(/^\/api\/campaigns\/([^/]+)\/recipient-campaigns$/);
+      const overlap = path.match(
+        /^\/api\/campaigns\/([^/]+)\/recipient-campaigns$/,
+      );
       if (overlap && method === "GET")
-        return send(store.recipientCampaigns(overlap[1], url.searchParams.get("email"), Number(url.searchParams.get("offset") || 0)));
+        return send(
+          store.recipientCampaigns(
+            overlap[1],
+            url.searchParams.get("email"),
+            Number(url.searchParams.get("offset") || 0),
+          ),
+        );
       if (leads && method === "POST")
         return send(store.leadPage(leads[1], data));
-      const check = path.match(/^\/api\/campaigns\/([^/]+)\/personalization-check$/);
-      if (check && method === "POST") return send(store.checkPersonalization(check[1], data));
+      const check = path.match(
+        /^\/api\/campaigns\/([^/]+)\/personalization-check$/,
+      );
+      if (check && method === "POST")
+        return send(store.checkPersonalization(check[1], data));
       const campaign = path.match(
         /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );
@@ -513,7 +532,11 @@ export function createApp({
                 store.campaignConfig(id).status === "draft",
                 "Импорт доступен только в черновик",
               );
-              return send({ added: 0, duplicates: preview.skippedCount, errors: 0 });
+              return send({
+                added: 0,
+                duplicates: preview.skippedCount,
+                errors: 0,
+              });
             }
             requireValue(
               preview.importable > 0,
@@ -692,7 +715,9 @@ export function createApp({
         send(
           {
             ...(e.code === "MAILBOX_BUSY" ? { code: e.code } : {}),
-            ...(e.missingVariable ? { missingVariable: e.missingVariable } : {}),
+            ...(e.missingVariable
+              ? { missingVariable: e.missingVariable }
+              : {}),
             error: e.code?.includes("SQLITE")
               ? "Не удалось сохранить: проверьте уникальность и связанные данные"
               : e instanceof SyntaxError

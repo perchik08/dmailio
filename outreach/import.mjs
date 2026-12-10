@@ -236,15 +236,22 @@ function addressSet(values) {
 
 export function applyEmailCorrections(table, mappings, edits) {
   if (edits === undefined) return;
-  if (!Array.isArray(edits) || edits.length > table.rows.length) throw new Error("Некорректный список правок email");
+  if (!Array.isArray(edits) || edits.length > table.rows.length)
+    throw new Error("Некорректный список правок email");
   if (!edits.length) return;
-  const mapped = mappings?.filter(item => item.target === "email");
-  const column = mapped?.length === 1 && table.columns.find(item => item.id === mapped[0].columnId);
+  const mapped = mappings?.filter((item) => item.target === "email");
+  const column =
+    mapped?.length === 1 &&
+    table.columns.find((item) => item.id === mapped[0].columnId);
   if (!column) throw new Error("Для правки адреса выберите одну колонку Email");
-  const rows = new Map(table.rows.map(row => [row.sourceRow, row]));
+  const rows = new Map(table.rows.map((row) => [row.sourceRow, row]));
   for (const edit of edits) {
     const row = rows.get(edit?.sourceRow);
-    if (!row || edit.columnId !== column.id || String(row.values[column.position] ?? "").trim() !== edit.original)
+    if (
+      !row ||
+      edit.columnId !== column.id ||
+      String(row.values[column.position] ?? "").trim() !== edit.original
+    )
       throw new Error("Исходная ячейка изменилась. Заново проверьте таблицу.");
     if (typeof edit.value !== "string") throw new Error("Введите новый email");
     row.values[column.position] = email(edit.value);

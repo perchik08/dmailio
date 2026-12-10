@@ -28,10 +28,23 @@ import {
 
 const json = JSON.stringify;
 function sequenceDigest(steps) {
-  requireValue(Array.isArray(steps) && steps.length >= 1 && steps.length <= 20, "Некорректная цепочка");
-  return createHash("sha256").update(json(steps.map(step => [
-    step.subject, step.body, step.delay, contentFormat(step.format), step.includeSignature !== false,
-  ]))).digest("hex");
+  requireValue(
+    Array.isArray(steps) && steps.length >= 1 && steps.length <= 20,
+    "Некорректная цепочка",
+  );
+  return createHash("sha256")
+    .update(
+      json(
+        steps.map((step) => [
+          step.subject,
+          step.body,
+          step.delay,
+          contentFormat(step.format),
+          step.includeSignature !== false,
+        ]),
+      ),
+    )
+    .digest("hex");
 }
 const warmupProviders = ["google", "yandex", "mailru", "other"];
 const automaticWarmupPlan = [2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 10];
@@ -925,18 +938,29 @@ export class Store {
       .map(({ email: address }) => address);
   }
   overlapEmails(id, addresses) {
-    return this.db.prepare(`SELECT DISTINCT lower(l.email) AS email FROM leads l
+    return this.db
+      .prepare(
+        `SELECT DISTINCT lower(l.email) AS email FROM leads l
       WHERE l.campaign_id <> ? AND l.email COLLATE NOCASE IN (SELECT value FROM json_each(?))
-      ORDER BY email`).all(id, json(addresses)).map(row => row.email);
+      ORDER BY email`,
+      )
+      .all(id, json(addresses))
+      .map((row) => row.email);
   }
   recipientCampaigns(id, address, offset) {
     this.campaignConfig(id);
-    requireValue(Number.isSafeInteger(offset) && offset >= 0, "Некорректная страница");
-    const rows = this.db.prepare(`SELECT c.name, c.status,
+    requireValue(
+      Number.isSafeInteger(offset) && offset >= 0,
+      "Некорректная страница",
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT c.name, c.status,
       (SELECT count(*) FROM messages m WHERE m.lead_id=l.id AND m.kind='campaign'
         AND m.direction='out' AND m.status='sent') AS sent
       FROM leads l JOIN campaigns c ON c.id=l.campaign_id
-      WHERE l.email=? COLLATE NOCASE AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`)
+      WHERE l.email=? COLLATE NOCASE AND c.id<>? ORDER BY c.created DESC, c.id LIMIT 21 OFFSET ?`,
+      )
       .all(email(address), id, offset);
     return { campaigns: rows.slice(0, 20), more: rows.length > 20 };
   }
@@ -950,7 +974,10 @@ export class Store {
   preview(id, leadId, mailboxId, step = 0) {
     const c = this.campaign(id);
     const l = leadId ? c.leads.find((lead) => lead.id === leadId) : c.leads[0];
-    requireValue(l, leadId ? "Получатель больше не входит в кампанию" : "Загрузите контакты");
+    requireValue(
+      l,
+      leadId ? "Получатель больше не входит в кампанию" : "Загрузите контакты",
+    );
     const senderId = mailboxId || c.mailboxIds[0];
     requireValue(senderId, "Выберите ящик для предпросмотра");
     return this.compose(c, l, this.mailbox(senderId), step);
@@ -958,40 +985,87 @@ export class Store {
   reviewBatch(id, { leadIds, mailboxId, step }) {
     const campaign = this.campaignConfig(id);
     requireValue(campaign.status === "draft", "Проверка доступна в черновике");
-    requireValue(Number.isInteger(step) && campaign.steps[step], "Шаг не найден");
-    requireValue(Array.isArray(leadIds) && leadIds.length > 0 && leadIds.length <= 25 &&
-      leadIds.every((key) => typeof key === "string") && new Set(leadIds).size === leadIds.length,
-      "Выберите до 25 разных получателей");
+    requireValue(
+      Number.isInteger(step) && campaign.steps[step],
+      "Шаг не найден",
+    );
+    requireValue(
+      Array.isArray(leadIds) &&
+        leadIds.length > 0 &&
+        leadIds.length <= 25 &&
+        leadIds.every((key) => typeof key === "string") &&
+        new Set(leadIds).size === leadIds.length,
+      "Выберите до 25 разных получателей",
+    );
     const sender = this.mailbox(mailboxId);
-    const rows = this.db.prepare(`SELECT id, email, fields FROM leads WHERE campaign_id=? AND id IN (${leadIds.map(() => "?").join(",")})`).all(id, ...leadIds);
-    requireValue(rows.length === leadIds.length, "Состав кампании изменился. Откройте предпросмотр заново.");
-    const byId = new Map(rows.map(row => [row.id, { ...row, fields: JSON.parse(row.fields) }]));
-    return { campaign, sender, step, leads: leadIds.map(key => byId.get(key)) };
+    const rows = this.db
+      .prepare(
+        `SELECT id, email, fields FROM leads WHERE campaign_id=? AND id IN (${leadIds.map(() => "?").join(",")})`,
+      )
+      .all(id, ...leadIds);
+    requireValue(
+      rows.length === leadIds.length,
+      "Состав кампании изменился. Откройте предпросмотр заново.",
+    );
+    const byId = new Map(
+      rows.map((row) => [row.id, { ...row, fields: JSON.parse(row.fields) }]),
+    );
+    return {
+      campaign,
+      sender,
+      step,
+      leads: leadIds.map((key) => byId.get(key)),
+    };
   }
   checkPersonalization(id, input) {
     const { campaign, sender, step, leads } = this.reviewBatch(id, input);
     const entire = input.scope === "sequence";
     let revision;
     if (entire) {
-      const { total } = this.db.prepare("SELECT COUNT(*) AS total FROM leads WHERE campaign_id=?").get(id);
-      requireValue(input.audienceSize === total && input.stepCount === campaign.steps.length, "Состав цепочки изменился. Откройте предпросмотр заново.");
-      requireValue(leads.length * campaign.steps.length <= 100, "Уменьшите число писем за одну проверку");
+      const { total } = this.db
+        .prepare("SELECT COUNT(*) AS total FROM leads WHERE campaign_id=?")
+        .get(id);
+      requireValue(
+        input.audienceSize === total &&
+          input.stepCount === campaign.steps.length,
+        "Состав цепочки изменился. Откройте предпросмотр заново.",
+      );
+      requireValue(
+        leads.length * campaign.steps.length <= 100,
+        "Уменьшите число писем за одну проверку",
+      );
       revision = sequenceDigest(campaign.steps);
-      requireValue(!input.revision || input.revision === revision, "Письма изменились. Повторите проверку.");
+      requireValue(
+        !input.revision || input.revision === revision,
+        "Письма изменились. Повторите проверку.",
+      );
     }
     const steps = entire ? campaign.steps.map((_, index) => index) : [step];
     const issues = [];
     for (const row of leads) {
       for (const index of steps) {
         try {
-          requireValue(campaign.steps[0].subject?.trim() && campaign.steps[index].body?.trim(), "Заполните тему первого письма и текст выбранного шага");
+          requireValue(
+            campaign.steps[0].subject?.trim() &&
+              campaign.steps[index].body?.trim(),
+            "Заполните тему первого письма и текст выбранного шага",
+          );
           this.compose(campaign, row, sender, index, true);
         } catch (error) {
-          issues.push({ id: row.id, email: row.email, reason: error.message, ...(entire && { step: index }) });
+          issues.push({
+            id: row.id,
+            email: row.email,
+            reason: error.message,
+            ...(entire && { step: index }),
+          });
         }
       }
     }
-    return { checked: leads.length * steps.length, issues, ...(entire && { revision }) };
+    return {
+      checked: leads.length * steps.length,
+      issues,
+      ...(entire && { revision }),
+    };
   }
   compose(c, l, m, step, validateOnly = false, variables) {
     requireValue(c.steps[step], "Шаг не найден");
@@ -1000,14 +1074,21 @@ export class Store {
     for (let n = 0; n <= step; n++)
       if (c.steps[n].subject) {
         fallbacks.clear();
-        subject = render(c.steps[n].subject, l.fields, m, variables ?? new Set(), {
-          validateOnly, fallbacks,
-          check: (value) =>
-            requireValue(
-              !/[\r\n]/.test(value) && value.length <= 998,
-              "Тема после подстановки некорректна",
-            ),
-        });
+        subject = render(
+          c.steps[n].subject,
+          l.fields,
+          m,
+          variables ?? new Set(),
+          {
+            validateOnly,
+            fallbacks,
+            check: (value) =>
+              requireValue(
+                !/[\r\n]/.test(value) && value.length <= 998,
+                "Тема после подстановки некорректна",
+              ),
+          },
+        );
       }
     requireValue(
       !/[\r\n]/.test(subject) && subject.length <= 998,
@@ -1032,7 +1113,8 @@ export class Store {
       marker ? { ...m, signature: marker } : m,
       used,
       {
-        validateOnly, fallbacks,
+        validateOnly,
+        fallbacks,
         html: format === "markdown",
         check: (value) => {
           if (format === "markdown") this.rendered({ body: value, format });
@@ -1046,7 +1128,8 @@ export class Store {
         m.signatureEnabled !== false &&
         !used.has("Подпись Отправителя"))
         ? render(m.signature || "", l.fields, m, variables ?? new Set(), {
-            validateOnly, fallbacks,
+            validateOnly,
+            fallbacks,
             html: m.signatureFormat === "markdown",
             check: (value) => {
               if (m.signatureFormat === "markdown")
@@ -1583,7 +1666,9 @@ export class Store {
   }
   label(id, status) {
     requireValue(
-      ["new", "interested", "closed", "not_interested", "auto"].includes(status),
+      ["new", "interested", "closed", "not_interested", "auto"].includes(
+        status,
+      ),
       "Статус диалога",
     );
     this.db

@@ -48,9 +48,14 @@ test("campaign statuses have distinct labels and colors in list and detail", asy
     const campaign = page.locator(`[data-campaign="${status}"]`);
     if (status === "draft") {
       const drafts = page.getByRole("region", { name: /^Черновики/ });
-      await expect(drafts.getByRole("button", { name: /Campaign draft/ })).toBeVisible();
+      await expect(
+        drafts.getByRole("button", { name: /Campaign draft/ }),
+      ).toBeVisible();
     } else {
-      const badge = page.getByRole("row").filter({ has: campaign }).locator(".badge");
+      const badge = page
+        .getByRole("row")
+        .filter({ has: campaign })
+        .locator(".badge");
       await expect(badge).toHaveText(label);
       await expect(badge).toHaveCSS("background-color", background);
       await expect(badge).toHaveCSS("color", foreground);

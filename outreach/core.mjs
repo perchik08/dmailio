@@ -134,14 +134,25 @@ export function render(
             );
             return evaluate(node.alternatives[index]).trim();
           }
-          let key = node.variable, fallback;
-          if (options.fallbacks && !Object.hasOwn(variables, key) && key.includes(" ?? ")) {
+          let key = node.variable,
+            fallback;
+          if (
+            options.fallbacks &&
+            !Object.hasOwn(variables, key) &&
+            key.includes(" ?? ")
+          ) {
             const split = key.indexOf(" ?? ");
             const field = key.slice(0, split).trim();
             const value = key.slice(split + 4).trim();
-            requireValue(/^[\p{L}\p{N}_][\p{L}\p{N} _.\-]{0,63}$/u.test(field) && !/ Отправителя$/i.test(field),
-              "Выберите переменную получателя для запасного текста");
-            requireValue(value && value.length <= 240 && !/[{}<>\r\n]/.test(value), "Запасной текст: одна строка до 240 символов");
+            requireValue(
+              /^[\p{L}\p{N}_][\p{L}\p{N} _.\-]{0,63}$/u.test(field) &&
+                !/ Отправителя$/i.test(field),
+              "Выберите переменную получателя для запасного текста",
+            );
+            requireValue(
+              value && value.length <= 240 && !/[{}<>\r\n]/.test(value),
+              "Запасной текст: одна строка до 240 символов",
+            );
             key = field;
             fallback = value;
           }
@@ -149,7 +160,11 @@ export function render(
             stack.length < 8 && !stack.includes(key),
             `Переменные: цикл ${key}`,
           );
-          if (!Object.hasOwn(variables, key) || variables[key] === undefined || !String(variables[key]).trim()) {
+          if (
+            !Object.hasOwn(variables, key) ||
+            variables[key] === undefined ||
+            !String(variables[key]).trim()
+          ) {
             if (fallback !== undefined) {
               if (!validating || options.validateOnly) {
                 options.fallbacks.add(key);

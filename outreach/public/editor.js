@@ -1,6 +1,7 @@
 export function variableRange(text, key) {
   for (const match of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
-    if (match[1] === key) return { index: match.index, length: match[0].length };
+    if (match[1] === key)
+      return { index: match.index, length: match[0].length };
   }
   return null;
 }
@@ -118,7 +119,10 @@ export function mountEditor(
       .then((p) => {
         if (!host.isConnected || edited) return;
         loading = true;
-        const contents = quill.clipboard.convert({ html: p.html || "", text: "" });
+        const contents = quill.clipboard.convert({
+          html: p.html || "",
+          text: "",
+        });
         quill.setContents(contents, "silent");
         quill.history.clear();
         loading = false;
@@ -145,7 +149,10 @@ export function mountEditor(
       const attributes = quill.getContents(range.index, 1).ops[0]?.attributes;
       quill.history.cutoff();
       quill.updateContents(
-        new Delta().retain(range.index).delete(range.length).insert(value, attributes),
+        new Delta()
+          .retain(range.index)
+          .delete(range.length)
+          .insert(value, attributes),
         "user",
       );
       quill.history.cutoff();
@@ -294,11 +301,16 @@ export function mountEditor(
     insertText: (value) => insert(value, true),
     findVariable(key) {
       // Quill counts each embedded image as one position in its document.
-      const text = quill.getContents().ops.map(({ insert }) =>
-        typeof insert === "string" ? insert : "\uFFFC",
-      ).join("");
+      const text = quill
+        .getContents()
+        .ops.map(({ insert }) =>
+          typeof insert === "string" ? insert : "\uFFFC",
+        )
+        .join("");
       const range = variableRange(text, key);
-      return range && (() => quill.setSelection(range.index, range.length, "user"));
+      return (
+        range && (() => quill.setSelection(range.index, range.length, "user"))
+      );
     },
     setContent: async (body, bodyFormat = "markdown") => {
       const result = await render(body, bodyFormat);

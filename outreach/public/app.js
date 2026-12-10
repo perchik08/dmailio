@@ -565,7 +565,9 @@ function filterCampaignRows() {
     ".outreach-campaigns tbody tr, .campaign-draft-card",
   )) {
     const isDraft = row.classList.contains("campaign-draft-card");
-    const title = row.querySelector(".campaign-link, .draft-card-title").textContent;
+    const title = row.querySelector(
+      ".campaign-link, .draft-card-title",
+    ).textContent;
     const matchesText = [title, row.dataset.subject || ""].some((text) =>
       text.toLocaleLowerCase("ru").includes(query),
     );
@@ -884,11 +886,20 @@ function bindImportControls() {
     const table = await api("/import/preview", source);
     if (!input?.isConnected || revision !== request) return;
     importSession = {
-      source, filename, table, mappings: table.suggestedMappings,
-      sourceListId: importSession?.sourceListId, skipExisting: true, replaceSteps: false,
+      source,
+      filename,
+      table,
+      mappings: table.suggestedMappings,
+      sourceListId: importSession?.sourceListId,
+      skipExisting: true,
+      replaceSteps: false,
     };
     renderImportPage();
-    document.querySelector("#import-wizard :is(#import-sheet, [data-import-map], #import-preview)")?.focus();
+    document
+      .querySelector(
+        "#import-wizard :is(#import-sheet, [data-import-map], #import-preview)",
+      )
+      ?.focus();
   }
   const paste = document.querySelector("#paste-table");
   if (paste) {
@@ -903,13 +914,20 @@ function bindImportControls() {
       const request = ++revision;
       parse.disabled = true;
       try {
-        await openTable({ format: "csv", content: paste.value }, "Вставка из таблицы", request);
+        await openTable(
+          { format: "csv", content: paste.value },
+          "Вставка из таблицы",
+          request,
+        );
       } catch (e) {
         if (paste.isConnected && revision === request) {
           error.textContent = e.message;
           paste.focus();
         }
-      } finally { if (parse.isConnected && revision === request) parse.disabled = !paste.value.trim(); }
+      } finally {
+        if (parse.isConnected && revision === request)
+          parse.disabled = !paste.value.trim();
+      }
     };
   }
   input?.addEventListener(
@@ -952,18 +970,26 @@ function importReviewRows(review) {
       return { ...item, outcome: "Добавим", detail };
     }),
     ...review.skipped.slice(0, 20).map((item) => ({
-      ...item, outcome: "Пропустим", detail: item.reason,
+      ...item,
+      outcome: "Пропустим",
+      detail: item.reason,
     })),
     ...review.errors.slice(0, 20).map((item) => ({
-      ...item, outcome: "Исключим", detail: item.reason,
+      ...item,
+      outcome: "Исключим",
+      detail: item.reason,
     })),
   ].sort((a, b) => (a.sourceRow ?? Infinity) - (b.sourceRow ?? Infinity));
-  const summary = rows.length < review.total
-    ? `<p class="hint">Показаны примеры: до 5 добавлений, 20 пропусков и 20 ошибок. Счётчики учитывают все строки.</p>`
-    : "";
-  return `${summary}<ol class="import-outcomes">${rows.map((row) =>
-    `<li><span class="import-origin">${row.sourceRow ? `Строка ${Number(row.sourceRow)}` : "Из списка"}</span><b>${row.outcome}</b><div><strong>${escape(row.email || "Email не указан")}</strong>${row.detail ? `<small>${escape(row.detail)}</small>` : ""}${row.field === "email" ? `<button type="button" class="link-button" data-repair-row="${Number(row.sourceRow)}">Исправить email</button>` : ""}</div></li>`
-  ).join("")}</ol>`;
+  const summary =
+    rows.length < review.total
+      ? `<p class="hint">Показаны примеры: до 5 добавлений, 20 пропусков и 20 ошибок. Счётчики учитывают все строки.</p>`
+      : "";
+  return `${summary}<ol class="import-outcomes">${rows
+    .map(
+      (row) =>
+        `<li><span class="import-origin">${row.sourceRow ? `Строка ${Number(row.sourceRow)}` : "Из списка"}</span><b>${row.outcome}</b><div><strong>${escape(row.email || "Email не указан")}</strong>${row.detail ? `<small>${escape(row.detail)}</small>` : ""}${row.field === "email" ? `<button type="button" class="link-button" data-repair-row="${Number(row.sourceRow)}">Исправить email</button>` : ""}</div></li>`,
+    )
+    .join("")}</ol>`;
 }
 function renderImportWizard(session) {
   const { table, mappings, review } = session;
@@ -972,12 +998,15 @@ function renderImportWizard(session) {
     session.source.format === "xlsx" && table.sheets?.length > 1
       ? `<label>Лист Excel<select id="import-sheet">${table.sheets.map((sheet) => `<option value="${escape(sheet.id)}" ${sheet.id === selectedSheet ? "selected" : ""}>${escape(sheet.name)}</option>`).join("")}</select></label>`
       : "";
-  const emailCount = mappings.filter((mapping) => mapping.target === "email").length;
-  const emailError = session.source.format && emailCount !== 1
-    ? emailCount === 0
-      ? "Выберите Email для колонки с адресами получателей."
-      : `Оставьте Email у одной колонки. Сейчас выбрано: ${emailCount}.`
-    : "";
+  const emailCount = mappings.filter(
+    (mapping) => mapping.target === "email",
+  ).length;
+  const emailError =
+    session.source.format && emailCount !== 1
+      ? emailCount === 0
+        ? "Выберите Email для колонки с адресами получателей."
+        : `Оставьте Email у одной колонки. Сейчас выбрано: ${emailCount}.`
+      : "";
   const emailHint = emailError
     ? `<p class="alert" role="status" id="mapping-email-error">${emailError}</p>`
     : "";
@@ -994,9 +1023,10 @@ function renderImportWizard(session) {
         ? targetValue
         : "skip";
       const name = escape(column.header || `Колонка ${column.position + 1}`);
-      const emailAttributes = emailError && (!emailCount || selected === "email")
-        ? `aria-describedby="mapping-email-error" ${emailCount ? 'aria-invalid="true"' : ""}`
-        : "";
+      const emailAttributes =
+        emailError && (!emailCount || selected === "email")
+          ? `aria-describedby="mapping-email-error" ${emailCount ? 'aria-invalid="true"' : ""}`
+          : "";
       return `<tr><td>${name}<small class="hint">№ ${column.position + 1}</small></td><td><span class="map-mobile-label" aria-hidden="true">Импортировать как</span><select ${emailAttributes} aria-label="Импортировать «${name}» (№ ${column.position + 1}) как" data-import-map="${escape(column.id)}">${importTargets.map((target) => `<option value="${escape(target.value)}" ${target.value === selected ? "selected" : ""}>${escape(target.label)}</option>`).join("")}</select>${selected === "custom" ? `<input aria-label="Название переменной для «${name}»" data-variable-name="${escape(column.id)}" maxlength="64" value="${escape(mapping.variableName || column.header)}" placeholder="Например: Направление">` : ""}</td><td><span class="map-mobile-label" aria-hidden="true">Примеры</span>${column.samples.map((sample) => `<span class="sample-value">${escape(sample.slice(0, 160))}</span>`).join("<br>") || "—"}</td></tr>`;
     })
     .join("");
@@ -1019,8 +1049,18 @@ function wireImportWizard() {
   const wizard = document.querySelector("#import-wizard");
   if (current && !importSession.reviewStale) {
     const campaignId = current.id;
-    bindImportOverlaps(wizard, importSession.review?.overlapEmails, labels, (address, offset) =>
-      api("/campaigns/" + campaignId + "/recipient-campaigns?" + new URLSearchParams({ email: address, offset })));
+    bindImportOverlaps(
+      wizard,
+      importSession.review?.overlapEmails,
+      labels,
+      (address, offset) =>
+        api(
+          "/campaigns/" +
+            campaignId +
+            "/recipient-campaigns?" +
+            new URLSearchParams({ email: address, offset }),
+        ),
+    );
   }
   document.querySelector("#import-cancel")?.addEventListener("click", () => {
     importSession = null;
@@ -1054,7 +1094,8 @@ function wireImportWizard() {
       const previous = importSession.mappings.find(
         (mapping) => mapping.columnId === columnId,
       ) || { columnId };
-      if (previous.target === "email" || select.value === "email") delete importSession.source.emailEdits;
+      if (previous.target === "email" || select.value === "email")
+        delete importSession.source.emailEdits;
       previous.target = mappingFromTargetValue(select.value);
       if (select.value === "custom" && !previous.variableName)
         previous.variableName =
@@ -1067,7 +1108,9 @@ function wireImportWizard() {
       importSession.reviewStale = false;
       parsed = null;
       renderImportPage();
-      document.querySelector(`[data-import-map="${CSS.escape(columnId)}"]`)?.focus();
+      document
+        .querySelector(`[data-import-map="${CSS.escape(columnId)}"]`)
+        ?.focus();
     });
   });
   document.querySelectorAll("[data-variable-name]").forEach((input) => {
@@ -1083,16 +1126,27 @@ function wireImportWizard() {
     });
   });
   let reviewRequest = 0;
-  const fetchReview = (session, emailEdits = session.source.emailEdits) => api("/import/preview", {
-    ...session.source, emailEdits, mappings: session.mappings, campaignId: current?.id,
-    targetListId: openedLeadList?.id, sourceListId: session.sourceListId, skipExisting: session.skipExisting,
-  });
+  const fetchReview = (session, emailEdits = session.source.emailEdits) =>
+    api("/import/preview", {
+      ...session.source,
+      emailEdits,
+      mappings: session.mappings,
+      campaignId: current?.id,
+      targetListId: openedLeadList?.id,
+      sourceListId: session.sourceListId,
+      skipExisting: session.skipExisting,
+    });
   if (importSession.review && importSession.source.format) {
     const session = importSession;
-    bindEmailCorrections(wizard, session, async edits => {
+    bindEmailCorrections(wizard, session, async (edits) => {
       const request = ++reviewRequest;
       const result = await fetchReview(session, edits);
-      if (session !== importSession || !wizard.isConnected || request !== reviewRequest) return;
+      if (
+        session !== importSession ||
+        !wizard.isConnected ||
+        request !== reviewRequest
+      )
+        return;
       session.source.emailEdits = edits;
       session.table = result;
       session.review = result.preview;
@@ -1113,7 +1167,9 @@ function wireImportWizard() {
       importSession.replaceSteps;
     const session = importSession;
     const isCurrent = () =>
-      request === reviewRequest && session === importSession && wizard.isConnected;
+      request === reviewRequest &&
+      session === importSession &&
+      wizard.isConnected;
     const status = wizard.querySelector("#review-stale");
     if (status) {
       session.reviewStale = true;
@@ -1127,7 +1183,8 @@ function wireImportWizard() {
     } catch (error) {
       if (!isCurrent()) return;
       if (!status) throw error;
-      status.textContent = "Не удалось пересчитать строки. Нажмите «Обновить проверку», чтобы повторить.";
+      status.textContent =
+        "Не удалось пересчитать строки. Нажмите «Обновить проверку», чтобы повторить.";
       return;
     }
     if (!isCurrent()) return;
@@ -1136,7 +1193,8 @@ function wireImportWizard() {
     importSession.reviewStale = false;
     parsed = { headers: result.preview.variables };
     renderImportPage();
-    const focusId = event.type === "change" ? "skip-existing" : "import-result-title";
+    const focusId =
+      event.type === "change" ? "skip-existing" : "import-result-title";
     document.getElementById(focusId)?.focus();
   };
   document
@@ -1145,10 +1203,14 @@ function wireImportWizard() {
   document
     .querySelector("#import-check")
     ?.addEventListener("click", action(preview));
-  wizard.querySelector("#skip-existing")?.addEventListener("change", action(preview));
-  wizard.querySelector("#replace-steps")?.addEventListener("change", (event) => {
-    importSession.replaceSteps = event.target.checked;
-  });
+  wizard
+    .querySelector("#skip-existing")
+    ?.addEventListener("change", action(preview));
+  wizard
+    .querySelector("#replace-steps")
+    ?.addEventListener("change", (event) => {
+      importSession.replaceSteps = event.target.checked;
+    });
   document.querySelector("#import-confirm")?.addEventListener(
     "click",
     action(async () => {
@@ -1223,7 +1285,9 @@ function wireImportWizard() {
         const total = result.added + result.duplicates + result.errors;
         const summary = `Строк обработано: ${total}. Добавлено: ${result.added}. Повторов: ${result.duplicates}. Строк с ошибками: ${result.errors}.`;
         renderImportPage();
-        const listHeading = document.querySelector("#lead-browser .lead-list-heading");
+        const listHeading = document.querySelector(
+          "#lead-browser .lead-list-heading",
+        );
         if (listHeading) {
           notice("");
           const receipt = document.createElement("p");
@@ -1261,7 +1325,9 @@ function renderCampaign() {
   const editable = current.status === "draft" && !busy;
   const settingsEditable = !busy;
   const reviewingLeads =
-    current.status === "draft" && activeTab === "leads" && current.leads?.length > 0;
+    current.status === "draft" &&
+    activeTab === "leads" &&
+    current.leads?.length > 0;
   shell(
     `<div class="top"><div class="row"><button id="back">← Кампании</button><h1>${settingsEditable ? `<button id="campaign-title" type="button" class="campaign-title" aria-label="Изменить название кампании">${escape(current.name)}</button>` : escape(current.name)}</h1>${campaignBadge(current.status)}</div><div class="row">${settingsEditable ? '<button id="save" class="primary">Сохранить</button>' : ""}${current.id ? `<button id="toggle" ${current.status === "completed" || busy ? "disabled" : ""} aria-busy="${busy}">${busy ? (current.status === "active" ? "Приостанавливаем…" : current.status === "paused" ? "Возобновляем…" : "Запускаем…") : campaignActionLabel(current.status)}</button>` : ""}</div></div>${reviewingLeads ? "" : progressSummary()}<div class="tabs">${[
       ["leads", "1. Лиды"],
@@ -1273,7 +1339,9 @@ function renderCampaign() {
         ([id, name]) =>
           `<button data-tab="${id}" class="${activeTab === id ? "selected" : ""}">${name}</button>`,
       )
-      .join("")}</div><div id="campaign-content"></div>${reviewingLeads ? progressSummary() : ""}`,
+      .join(
+        "",
+      )}</div><div id="campaign-content"></div>${reviewingLeads ? progressSummary() : ""}`,
   );
   bindCampaignTitle();
   if (editable && draftEditor) {
@@ -1360,7 +1428,12 @@ function renderCampaign() {
         ? `<details class="lead-add-contacts" ${importSession ? "open" : ""}><summary>Добавить контакты</summary>${importForm}</details>`
         : "",
       editable && current.steps[0]?.body?.trim()
-        ? action(({ currentTarget }) => preview(currentTarget, { leadId: currentTarget.dataset.leadPreview, step: 0 }))
+        ? action(({ currentTarget }) =>
+            preview(currentTarget, {
+              leadId: currentTarget.dataset.leadPreview,
+              step: 0,
+            }),
+          )
         : null,
     );
     if (editable) bindImportControls();
@@ -1385,7 +1458,10 @@ function renderCampaign() {
     const subjectVariables = editable
       ? `<details class="subject-variables"><summary>Вставить переменную в тему</summary><div class="variables">${variables
           .filter((name) => name !== "Подпись Отправителя")
-          .map((name) => `<button type="button" data-subject-variable="${escape(name)}">${escape(name)}</button>`)
+          .map(
+            (name) =>
+              `<button type="button" data-subject-variable="${escape(name)}">${escape(name)}</button>`,
+          )
           .join("")}</div></details>`
       : "";
     box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
@@ -1425,19 +1501,21 @@ function renderCampaign() {
       bindOptionalVariable(box, variables, bodyEditor.insertText);
     }
     const subject = box.querySelector("#subject");
-    box.querySelector(".subject-variables")?.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-subject-variable]");
-      if (!button) return;
-      subject.setRangeText(
-        `{{${button.dataset.subjectVariable}}}`,
-        subject.selectionStart,
-        subject.selectionEnd,
-        "end",
-      );
-      subject.dispatchEvent(new Event("input", { bubbles: true }));
-      button.closest("details").open = false;
-      subject.focus();
-    });
+    box
+      .querySelector(".subject-variables")
+      ?.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-subject-variable]");
+        if (!button) return;
+        subject.setRangeText(
+          `{{${button.dataset.subjectVariable}}}`,
+          subject.selectionStart,
+          subject.selectionEnd,
+          "end",
+        );
+        subject.dispatchEvent(new Event("input", { bubbles: true }));
+        button.closest("details").open = false;
+        subject.focus();
+      });
     subject.addEventListener("input", (event) => {
       const text =
         event.target.value ||
@@ -1495,10 +1573,12 @@ function renderCampaign() {
       const select = bodyEditor.findVariable(key);
       return select && { label: "Найти в тексте", select };
     };
-    click("preview", ({ currentTarget }) => preview(currentTarget, {
-      locateVariable: editable ? locateVariable : null,
-      leadId: editable ? editorPreviewRecipient : "",
-    }));
+    click("preview", ({ currentTarget }) =>
+      preview(currentTarget, {
+        locateVariable: editable ? locateVariable : null,
+        leadId: editable ? editorPreviewRecipient : "",
+      }),
+    );
   }
   if (activeTab === "settings") {
     const s = current.schedule;
@@ -1517,7 +1597,10 @@ function renderCampaign() {
         .catch((e) => notice(e.message));
   }
 }
-async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, locateVariable } = {}) {
+async function preview(
+  button,
+  { leadId = "", mailboxId = "", step = stepIndex, locateVariable } = {},
+) {
   const label = button.textContent;
   const target = current;
   button.disabled = true;
@@ -1528,7 +1611,9 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
     if (draftEditor && target.status === "draft") {
       captureDraft();
       if (!(await draftEditor.flush()))
-        throw new Error("Не удалось сохранить черновик на сервере. Повторите проверку письма.");
+        throw new Error(
+          "Не удалось сохранить черновик на сервере. Повторите проверку письма.",
+        );
     }
     if (!button.isConnected) return;
     c = await api("/campaigns/" + target.id);
@@ -1542,7 +1627,9 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
   button.focus({ preventScroll: true });
   if (leadId && !c.leads.some((lead) => lead.id === leadId)) {
     if (editorPreviewRecipient === leadId) editorPreviewRecipient = "";
-    throw new Error("Этого получателя больше нет в кампании. Обновите список лидов.");
+    throw new Error(
+      "Этого получателя больше нет в кампании. Обновите список лидов.",
+    );
   }
   const assigned = connected.filter((m) => c.mailboxIds.includes(m.id));
   const senders = assigned.length
@@ -1557,13 +1644,14 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
     dialog(`<h2>Предпросмотр письма ${step + 1}</h2><p>${empty}</p>`);
     return;
   }
-  const recipientNavigation = c.leads.length > 1
-    ? `<div class="preview-recipient-nav" role="group" aria-label="Переключить получателя">
+  const recipientNavigation =
+    c.leads.length > 1
+      ? `<div class="preview-recipient-nav" role="group" aria-label="Переключить получателя">
         <button type="button" id="preview-prev" aria-label="Предыдущий получатель">Назад</button>
         <span id="preview-position" aria-live="polite"></span>
         <button type="button" id="preview-next" aria-label="Следующий получатель">Далее</button>
       </div>`
-    : "";
+      : "";
   dialog(
     `<h2>Предпросмотр письма ${step + 1}</h2><div class="grid"><div><label>Получатель<select id="preview-lead">${options(c.leads, leadId, "id", "email")}</select></label>${recipientNavigation}</div><label>${assigned.length ? "Отправитель" : "Ящик для предпросмотра"}<select id="preview-sender">${options(
       senders,
@@ -1590,9 +1678,25 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
   const next = document.querySelector("#preview-next");
   if (c.status === "draft") {
     bindPersonalizationCheck({
-      output, lead, sender, step, stepCount: c.steps.length,
-      openStep: action(issue => preview(button, { leadId: issue.id, mailboxId: sender.value, step: issue.step })),
-      check: (leadIds, scope) => api(`/campaigns/${c.id}/personalization-check`, { leadIds, mailboxId: sender.value, step, ...scope }),
+      output,
+      lead,
+      sender,
+      step,
+      stepCount: c.steps.length,
+      openStep: action((issue) =>
+        preview(button, {
+          leadId: issue.id,
+          mailboxId: sender.value,
+          step: issue.step,
+        }),
+      ),
+      check: (leadIds, scope) =>
+        api(`/campaigns/${c.id}/personalization-check`, {
+          leadIds,
+          mailboxId: sender.value,
+          step,
+          ...scope,
+        }),
     });
   }
   let revision = 0;
@@ -1617,14 +1721,18 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
         if (mail.fallbackVariables?.length) {
           const note = document.createElement("p");
           note.className = "preview-fallback-note";
-          note.textContent = "Использован запасной текст для " + mail.fallbackVariables.map(key => "«" + key + "»").join(", ") + ".";
+          note.textContent =
+            "Использован запасной текст для " +
+            mail.fallbackVariables.map((key) => "«" + key + "»").join(", ") +
+            ".";
           output.append(note);
         }
       }
     } catch (error) {
       if (request !== revision) return;
       output.textContent = `Не удалось показать письмо. ${error.message}`;
-      const target = error.missingVariable && locateVariable?.(error.missingVariable);
+      const target =
+        error.missingVariable && locateVariable?.(error.missingVariable);
       if (target) {
         const find = document.createElement("button");
         find.type = "button";
@@ -1644,7 +1752,8 @@ async function preview(button, { leadId = "", mailboxId = "", step = stepIndex, 
     }
   }
   lead.addEventListener("change", () => {
-    if (activeTab === "sequence" && c.status === "draft") editorPreviewRecipient = lead.value;
+    if (activeTab === "sequence" && c.status === "draft")
+      editorPreviewRecipient = lead.value;
     update();
   });
   function moveRecipient(offset, button, other) {
