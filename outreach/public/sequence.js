@@ -1,3 +1,66 @@
+export function mountSequencePreview(
+  output,
+  steps,
+  selectedStep,
+  lead,
+  fetchMail,
+) {
+  const details = document.createElement("details");
+  details.id = "sequence-preview";
+  details.className = "draft-tool";
+  details.innerHTML =
+    '<summary>Вся цепочка для получателя</summary><p role="status"></p><ol></ol>';
+  output.before(details);
+  const status = details.querySelector("[role=status]");
+  const list = details.querySelector("ol");
+  let revision = 0;
+  let selectedMail;
+  async function show() {
+    const request = ++revision;
+    list.replaceChildren();
+    if (!details.open || !selectedMail) return;
+    const address = lead.selectedOptions[0].text;
+    status.textContent = "Собираем цепочку для " + address + "…";
+    for (const [index, letter] of steps.entries()) {
+      const item = document.createElement("li");
+      const timing = document.createElement("small");
+      timing.textContent =
+        "Письмо " +
+        (index + 1) +
+        (index
+          ? " · Через " +
+            letter.delay +
+            " " +
+            dayUnit(letter.delay) +
+            " после предыдущего"
+          : " · Начало цепочки");
+      item.append(timing);
+      try {
+        const mail = await (index === selectedStep
+          ? selectedMail
+          : fetchMail(lead.value, index));
+        const subject = document.createElement("strong");
+        const body = document.createElement("p");
+        subject.textContent = mail.subject || "Без темы";
+        body.textContent = mail.plainText;
+        item.append(subject, body);
+      } catch (error) {
+        const message = document.createElement("p");
+        message.textContent = "Не удалось показать письмо. " + error.message;
+        item.append(message);
+      }
+      if (request !== revision || !details.isConnected || !details.open) return;
+      list.append(item);
+    }
+    status.textContent = address + " · Писем в цепочке: " + steps.length;
+  }
+  details.ontoggle = show;
+  return (mail) => {
+    selectedMail = mail;
+    show();
+  };
+}
+
 export function bindOptionalVariable(box, variables, insert) {
   const panel = document.createElement("details");
   panel.className = "draft-tool";

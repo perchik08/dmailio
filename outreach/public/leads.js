@@ -226,5 +226,20 @@ export function mountLeads(
     container.querySelector("#lead-search").value = "";
     load();
   };
+  container.addEventListener("lead-identity-updated", async () => {
+    const active = document.activeElement;
+    const id = active?.dataset.leadPreview;
+    await load();
+    if (
+      id &&
+      !active.isConnected &&
+      document.activeElement === document.body &&
+      container.isConnected
+    )
+      (
+        container.querySelector(`[data-lead-preview="${CSS.escape(id)}"]`) ||
+        container.querySelector("#lead-search")
+      ).focus();
+  });
   load();
 }

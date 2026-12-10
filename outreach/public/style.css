@@ -3482,3 +3482,79 @@ body:has(.outreach-workspace) #signature-form .ql-editor {
 #optional-variable button {
   justify-self: start;
 }
+#preview-contact-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 10px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+#preview-contact-fields div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#preview-contact-fields dt {
+  color: var(--text-muted);
+  font-size: var(--type-sm);
+}
+#preview-contact-fields dd {
+  margin: 0;
+  font-weight: 600;
+}
+#subject-overview ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+#subject-overview li + li {
+  border-top: 1px solid var(--line);
+}
+#subject-overview li button {
+  display: grid;
+  width: 100%;
+  gap: 0.125rem;
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#subject-overview li button:hover {
+  background: var(--surface-muted, #f3f5fa);
+}
+#subject-overview li small,
+#subject-overview li span {
+  color: var(--text-muted);
+}
+#subject-overview li span {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#subject-overview [hidden] {
+  display: none;
+}
+#sequence-preview ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#sequence-preview li {
+  border-top: 1px solid var(--line);
+  padding-block: 0.75rem;
+  overflow-wrap: anywhere;
+}
+#sequence-preview li small,
+#sequence-preview li strong {
+  display: block;
+}
+#sequence-preview li small {
+  color: var(--text-muted);
+  margin-bottom: 0.25rem;
+}
+#sequence-preview li p {
+  white-space: pre-wrap;
+  margin: 0.25rem 0 0;
+}

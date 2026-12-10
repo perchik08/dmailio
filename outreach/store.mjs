@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { queryLeads } from "./leads.mjs";
+import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
 import { FullInboxStore } from "./full-inbox-store.mjs";
@@ -762,6 +763,58 @@ export class Store {
   leadPage(id, filters) {
     return queryLeads(this.db, id, filters);
   }
+  updateLeadIdentity(campaignId, leadId, { changes, previous }) {
+    const keys = Object.keys(changes || {});
+    requireValue(
+      keys.length && keys.every((key) => ["Имя", "Компания"].includes(key)),
+      "Выберите имя или компанию",
+    );
+    return this.updateDraftFields(campaignId, leadId, changes, previous);
+  }
+  updateLeadVariable(campaignId, leadId, { name, value, previous }) {
+    requireValue(
+      isCustomVariableName(name),
+      "Выберите пользовательскую переменную",
+    );
+    return this.updateDraftFields(
+      campaignId,
+      leadId,
+      { [name]: value },
+      { [name]: previous },
+    );
+  }
+  updateDraftFields(campaignId, leadId, changes, previous) {
+    return this.transaction(() => {
+      requireValue(
+        this.campaignConfig(campaignId).status === "draft",
+        "Данные можно изменить только в черновике",
+      );
+      const row = this.db
+        .prepare("SELECT fields FROM leads WHERE campaign_id=? AND id=?")
+        .get(campaignId, leadId);
+      requireValue(row, "Получатель больше не входит в кампанию");
+      const fields = JSON.parse(row.fields);
+      for (const key of Object.keys(changes)) {
+        requireValue(
+          typeof changes[key] === "string" &&
+            changes[key].length <= 1000 &&
+            !/[\r\n]/.test(changes[key]),
+          "Введите не более 1000 символов в одну строку",
+        );
+        const value = changes[key].trim();
+        const old = Object.hasOwn(fields, key) ? fields[key] : "";
+        requireValue(
+          old === previous?.[key] || old === value,
+          "Данные изменились. Заново откройте предпросмотр этого контакта.",
+        );
+        fields[key] = value;
+      }
+      this.db
+        .prepare("UPDATE leads SET fields=? WHERE campaign_id=? AND id=?")
+        .run(json(fields), campaignId, leadId);
+      return fields;
+    });
+  }
   trackedLink(message, address, publicURL) {
     const url = new URL(address);
     requireValue(
@@ -980,7 +1033,66 @@ export class Store {
     );
     const senderId = mailboxId || c.mailboxIds[0];
     requireValue(senderId, "Выберите ящик для предпросмотра");
-    return this.compose(c, l, this.mailbox(senderId), step);
+    const variables = new Set();
+    let mail;
+    try {
+      mail = this.compose(c, l, this.mailbox(senderId), step, false, variables);
+    } catch (error) {
+      if (c.status === "draft" && isCustomVariableName(error.missingVariable))
+        error.editableVariable = error.missingVariable;
+      throw error;
+    }
+    if (c.status === "draft")
+      mail.personalVariables = [...variables].filter(isCustomVariableName);
+    return mail;
+  }
+  subjectOverview(id, { mailboxId, step, offset = 0 }) {
+    const campaign = this.campaignConfig(id);
+    requireValue(campaign.status === "draft", "Сводка доступна в черновике");
+    requireValue(
+      Number.isInteger(step) && campaign.steps[step],
+      "Шаг не найден",
+    );
+    requireValue(
+      Number.isSafeInteger(offset) && offset >= 0,
+      "Некорректная страница",
+    );
+    const sender = this.mailbox(mailboxId);
+    const size = 10;
+    const { total } = this.db
+      .prepare("SELECT COUNT(*) AS total FROM leads WHERE campaign_id=?")
+      .get(id);
+    const start =
+      Math.max(
+        0,
+        Math.min(Math.floor(offset / size), Math.ceil(total / size) - 1),
+      ) * size;
+    const leads = this.db
+      .prepare(
+        "SELECT id,email,fields FROM leads WHERE campaign_id=? ORDER BY rowid LIMIT ? OFFSET ?",
+      )
+      .all(id, size, start);
+    const rows = leads.map((row) => {
+      const identity = { id: row.id, email: row.email };
+      try {
+        const mail = this.compose(
+          campaign,
+          { ...row, fields: JSON.parse(row.fields) },
+          sender,
+          step,
+        );
+        const snippet = mail.plainText.replace(/\s+/gu, " ").trim();
+        return {
+          ...identity,
+          subject: mail.subject,
+          snippet:
+            snippet.length > 180 ? snippet.slice(0, 179) + "…" : snippet,
+        };
+      } catch (error) {
+        return { ...identity, error: error.message };
+      }
+    });
+    return { rows, offset: start, size, total };
   }
   reviewBatch(id, { leadIds, mailboxId, step }) {
     const campaign = this.campaignConfig(id);
@@ -1138,6 +1250,7 @@ export class Store {
           })
         : "";
     const text = inlineSignature ? body.replaceAll(marker, signature) : body;
+    if (variables) for (const key of used) variables.add(key);
     const content = {
       body,
       format,

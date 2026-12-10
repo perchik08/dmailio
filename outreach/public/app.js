@@ -3,10 +3,15 @@ import { editDraft, recoveredFields } from "/campaign-draft.js";
 import { mountFullInbox } from "/full-inbox.js";
 import { mountMarketing } from "/marketing/index.js";
 import { mountLeads } from "/leads.js";
-import { bindPersonalizationCheck } from "/draft-review.js";
+import {
+  bindPersonalizationCheck,
+  editLeadFields,
+  mountSubjectOverview,
+} from "/draft-review.js";
 import {
   dayUnit,
   bindOptionalVariable,
+  mountSequencePreview,
   renderSequenceSidebar,
   updateSequenceDelay,
 } from "/sequence.js";
@@ -160,6 +165,7 @@ async function api(path, data) {
     throw Object.assign(new Error(out.error || "Ошибка запроса"), {
       code: out.code,
       missingVariable: out.missingVariable,
+      editableVariable: out.editableVariable,
       status: r.status,
     });
   return out;
@@ -1658,7 +1664,7 @@ async function preview(
       mailboxId,
       "id",
       "email",
-    )}</select></label></div>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><div class="row"><button id="preview-refresh" type="button">Обновить пример</button>${(activeTab === "leads" || step !== stepIndex) && c.status === "draft" ? `<button id="preview-edit" type="button">Редактировать письмо ${step + 1}</button>` : ""}</div>`,
+    )}</select></label></div><dl id="preview-contact-fields" aria-label="Данные выбранного лида"><div><dt>Имя лида</dt><dd data-contact-name></dd></div><div><dt>Компания лида</dt><dd data-contact-company></dd></div></dl>${assigned.length ? "" : '<p class="hint">Для запуска выберите отправителей во вкладке «Настройки».</p>'}<div id="preview-text" class="preview" aria-live="polite" aria-atomic="true"></div><div class="row"><button id="preview-refresh" type="button">Обновить пример</button>${(activeTab === "leads" || step !== stepIndex) && c.status === "draft" ? `<button id="preview-edit" type="button">Редактировать письмо ${step + 1}</button>` : ""}</div>`,
   );
   const lead = document.querySelector("#preview-lead");
   click("preview-edit", () => {
@@ -1672,33 +1678,119 @@ async function preview(
   });
   const sender = document.querySelector("#preview-sender");
   const output = document.querySelector("#preview-text");
+  const source = document.querySelector("#preview-contact-fields");
+  let editContact;
+  if (c.status === "draft") {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.id = "edit-identity";
+    edit.textContent = "Изменить имя или компанию";
+    source.after(edit);
+    let changed = false;
+    edit.closest("dialog").addEventListener(
+      "close",
+      () => {
+        if (changed)
+          document
+            .getElementById("lead-browser")
+            ?.dispatchEvent(new Event("lead-identity-updated"));
+      },
+      { once: true },
+    );
+    edit.onclick = () => editContact();
+    editContact = (variable) => {
+      const contact = c.leads.find((item) => item.id === lead.value);
+      editLeadFields(
+        contact,
+        async (payload) => {
+          const path = `/campaigns/${c.id}/leads/${contact.id}/`;
+          const fields = variable
+            ? await api(path + "variable", {
+                name: variable,
+                value: payload.changes[variable],
+                previous: payload.previous[variable],
+              })
+            : await api(path + "identity", payload);
+          contact.fields = fields;
+          const local =
+            current?.id === c.id &&
+            current.leads.find((item) => item.id === contact.id);
+          if (local) local.fields = fields;
+          changed = true;
+          resetCheck?.();
+          resetOverview?.();
+          update();
+        },
+        variable,
+      );
+    };
+  }
   const refresh = document.querySelector("#preview-refresh");
+  function variableButton(name, label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.leadVariable = name;
+    button.textContent = label;
+    button.onclick = () => editContact(name);
+    return button;
+  }
   const position = document.querySelector("#preview-position");
   const previous = document.querySelector("#preview-prev");
   const next = document.querySelector("#preview-next");
-  if (c.status === "draft") {
-    bindPersonalizationCheck({
-      output,
-      lead,
-      sender,
-      step,
-      stepCount: c.steps.length,
-      openStep: action((issue) =>
-        preview(button, {
-          leadId: issue.id,
-          mailboxId: sender.value,
-          step: issue.step,
-        }),
-      ),
-      check: (leadIds, scope) =>
-        api(`/campaigns/${c.id}/personalization-check`, {
-          leadIds,
-          mailboxId: sender.value,
-          step,
-          ...scope,
-        }),
+  const fetchMail = (leadId, selectedStep = step) =>
+    api(`/campaigns/${c.id}/preview`, {
+      leadId,
+      mailboxId: sender.value,
+      step: selectedStep,
     });
-  }
+  const resetOverview =
+    c.status === "draft"
+      ? mountSubjectOverview(
+          output,
+          (offset) =>
+            api(`/campaigns/${c.id}/subject-overview`, {
+              offset,
+              step,
+              mailboxId: sender.value,
+            }),
+          (id) => {
+            if (![...lead.options].some((option) => option.value === id))
+              return false;
+            lead.value = id;
+            lead.dispatchEvent(new Event("change"));
+            lead.focus();
+            return true;
+          },
+        )
+      : null;
+  const updateSequence =
+    c.steps.length > 1
+      ? mountSequencePreview(output, c.steps, step, lead, fetchMail)
+      : null;
+  const resetCheck =
+    c.status === "draft"
+      ? bindPersonalizationCheck({
+          output,
+          lead,
+          sender,
+          step,
+          stepCount: c.steps.length,
+          openStep: action((issue) =>
+            preview(button, {
+              leadId: issue.id,
+              mailboxId: sender.value,
+              step: issue.step,
+            }),
+          ),
+          check: (leadIds, scope) =>
+            api(`/campaigns/${c.id}/personalization-check`, {
+              leadIds,
+              mailboxId: sender.value,
+              step,
+              ...scope,
+            }),
+        })
+      : null;
   let revision = 0;
   async function update() {
     const request = ++revision;
@@ -1707,15 +1799,18 @@ async function preview(
       previous.disabled = lead.selectedIndex === 0;
       next.disabled = lead.selectedIndex === lead.length - 1;
     }
+    const fields = c.leads.find((item) => item.id === lead.value)?.fields || {};
+    source.querySelector("[data-contact-name]").textContent =
+      fields["Имя"] || "Не указано";
+    source.querySelector("[data-contact-company]").textContent =
+      fields["Компания"] || "Не указана";
     output.setAttribute("aria-busy", "true");
     output.textContent = "Загружаем письмо…";
     refresh.disabled = true;
     try {
-      const mail = await api(`/campaigns/${c.id}/preview`, {
-        leadId: lead.value,
-        mailboxId: sender.value,
-        step,
-      });
+      const primaryMail = fetchMail(lead.value);
+      updateSequence?.(primaryMail);
+      const mail = await primaryMail;
       if (request === revision) {
         output.innerHTML = `<h3>${escape(mail.subject)}</h3><div class="mail-preview">${mail.html}</div>`;
         if (mail.fallbackVariables?.length) {
@@ -1727,10 +1822,31 @@ async function preview(
             ".";
           output.append(note);
         }
+        if (editContact && mail.personalVariables?.length) {
+          const details = document.createElement("details");
+          details.className = "draft-tool";
+          details.innerHTML = "<summary>Значения переменных получателя</summary>";
+          const tools = document.createElement("div");
+          tools.className = "row";
+          tools.append(
+            ...mail.personalVariables.map((name) =>
+              variableButton(name, `Изменить «${name}»`),
+            ),
+          );
+          details.append(tools);
+          output.append(details);
+        }
       }
     } catch (error) {
       if (request !== revision) return;
       output.textContent = `Не удалось показать письмо. ${error.message}`;
+      if (editContact && error.editableVariable)
+        output.append(
+          variableButton(
+            error.editableVariable,
+            `Заполнить «${error.editableVariable}»`,
+          ),
+        );
       const target =
         error.missingVariable && locateVariable?.(error.missingVariable);
       if (target) {
@@ -1763,7 +1879,10 @@ async function preview(
   }
   previous?.addEventListener("click", () => moveRecipient(-1, previous, next));
   next?.addEventListener("click", () => moveRecipient(1, next, previous));
-  sender.addEventListener("change", update);
+  sender.addEventListener("change", () => {
+    resetOverview?.();
+    update();
+  });
   refresh.addEventListener("click", update);
   await update();
 }

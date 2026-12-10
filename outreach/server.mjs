@@ -489,6 +489,21 @@ export function createApp({
         );
       if (leads && method === "POST")
         return send(store.leadPage(leads[1], data));
+      const variable = path.match(
+        /^\/api\/campaigns\/([^/]+)\/leads\/([^/]+)\/variable$/,
+      );
+      if (variable && method === "POST")
+        return send(store.updateLeadVariable(variable[1], variable[2], data));
+      const identity = path.match(
+        /^\/api\/campaigns\/([^/]+)\/leads\/([^/]+)\/identity$/,
+      );
+      if (identity && method === "POST")
+        return send(store.updateLeadIdentity(identity[1], identity[2], data));
+      const overview = path.match(
+        /^\/api\/campaigns\/([^/]+)\/subject-overview$/,
+      );
+      if (overview && method === "POST")
+        return send(store.subjectOverview(overview[1], data));
       const check = path.match(
         /^\/api\/campaigns\/([^/]+)\/personalization-check$/,
       );
@@ -717,6 +732,9 @@ export function createApp({
             ...(e.code === "MAILBOX_BUSY" ? { code: e.code } : {}),
             ...(e.missingVariable
               ? { missingVariable: e.missingVariable }
+              : {}),
+            ...(e.editableVariable
+              ? { editableVariable: e.editableVariable }
               : {}),
             error: e.code?.includes("SQLITE")
               ? "Не удалось сохранить: проверьте уникальность и связанные данные"
