@@ -11,7 +11,10 @@ import {
 import {
   dayUnit,
   bindOptionalVariable,
+  bindPreparedLetter,
+  mountScheduleCalendar,
   mountSequencePreview,
+  moveSequenceStep,
   renderSequenceSidebar,
   updateSequenceDelay,
 } from "/sequence.js";
@@ -964,6 +967,57 @@ function bindImportControls() {
     };
   if (importSession) wireImportWizard();
 }
+function offerSequenceCopy(box) {
+  const sources = state.campaigns.filter(
+    (item) =>
+      item.id !== current.id &&
+      item.steps?.some((step) => step.subject.trim() || step.body.trim()),
+  );
+  if (!sources.length || current.steps.length !== 1) return;
+  const trigger = document.createElement("button");
+  trigger.id = "copy-sequence";
+  trigger.type = "button";
+  trigger.textContent = "Взять письма из кампании";
+  box.querySelector("#add-step").after(trigger);
+  const update = () => {
+    trigger.hidden = Boolean(
+      box.querySelector("#subject").value || box.querySelector("#body").value,
+    );
+  };
+  update();
+  box.addEventListener("input", update);
+  trigger.onclick = () => {
+    readEditor();
+    if (current.steps[0].body || current.steps[0].subject) return;
+    dialog(
+      `<h2>Взять письма из кампании</h2><label>Исходная кампания<select id="copy-source">${options(sources, "", "id", "name")}</select></label><ol id="copy-subjects"></ol><p class="hint">Скопируются темы, текст и интервалы между письмами. Получатели и настройки останутся у каждой кампании свои.</p><button type="button" class="primary" id="apply-copy">Скопировать письма</button>`,
+    );
+    const select = document.getElementById("copy-source");
+    const selected = () => sources.find((item) => item.id === select.value);
+    const list = document.getElementById("copy-subjects");
+    const show = () =>
+      list.replaceChildren(
+        ...selected().steps.map((step, index) => {
+          const row = document.createElement("li");
+          row.textContent =
+            step.subject || (index ? "Тема предыдущего письма" : "Без темы");
+          return row;
+        }),
+      );
+    select.onchange = show;
+    show();
+    select.focus();
+    click("apply-copy", async () => {
+      current.steps = structuredClone(selected().steps);
+      draftEditor.capture(current);
+      select.closest("dialog").close();
+      renderCampaign();
+      document.getElementById("subject").focus();
+      if (await draftEditor.flush())
+        notice("Письма скопированы в черновик", "success");
+    });
+  };
+}
 function mountAudienceList(container, campaign) {
   const details = document.createElement("details");
   details.className = "draft-tool";
@@ -1637,7 +1691,34 @@ function renderCampaign() {
         }),
     );
     if (editable) {
+      offerSequenceCopy(box);
+      box.querySelectorAll("[data-move-step]").forEach((button) => {
+        button.onclick = () => {
+          readEditor();
+          const to = stepIndex + Number(button.dataset.moveStep);
+          current.steps = moveSequenceStep(current.steps, stepIndex, to);
+          stepIndex = to;
+          draftEditor.capture(current);
+          renderCampaign();
+          const selected = document.querySelector(".sequence-card.selected");
+          selected.querySelector("[data-step]").focus();
+          selected.querySelector("[role=status]").textContent =
+            "Письмо перемещено. Интервалы сохранены.";
+        };
+      });
+      bindPreparedLetter(box, bodyEditor);
       bindOptionalVariable(box, variables, bodyEditor.insertText);
+    }
+    if (current.steps.length > 1) {
+      const campaign = current;
+      mountScheduleCalendar(
+        box,
+        () => {
+          readEditor();
+          return campaign.steps;
+        },
+        campaign.schedule,
+      );
     }
     const subject = box.querySelector("#subject");
     box

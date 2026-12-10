@@ -61,6 +61,58 @@ export function mountSequencePreview(
   };
 }
 
+export function bindPreparedLetter(box, bodyEditor) {
+  const subject = box.querySelector("#subject");
+  const body = box.querySelector("#body");
+  const details = document.createElement("details");
+  details.id = "prepared-letter";
+  details.className = "draft-tool";
+  details.innerHTML = `<summary>Вставить письмо целиком</summary><label>Готовое письмо<textarea rows="5" placeholder="Тема: …"></textarea></label>
+    <p class="hint">Первая строка станет темой. Остальные строки попадут в текст письма.</p><p role="status"></p><button type="button" disabled>Заполнить тему и текст</button>`;
+  subject.closest("label").before(details);
+  const note = details.querySelector("textarea");
+  const button = details.querySelector("button");
+  const status = details.querySelector("[role=status]");
+  const syncVisibility = () => {
+    details.hidden = Boolean(subject.value || body.value);
+  };
+  syncVisibility();
+  box.addEventListener("input", syncVisibility);
+  function parse() {
+    const lines = note.value.trim().split(/\r?\n/);
+    const title = lines
+      .shift()
+      .replace(/^(?:тема|subject)\s*:\s*/iu, "")
+      .trim();
+    return { title, text: lines.join("\n").trim() };
+  }
+  note.oninput = () => {
+    const { title, text } = parse();
+    const valid = title && title.length <= 998 && text && text.length <= 100000;
+    button.disabled = !valid;
+    status.textContent = !note.value.trim()
+      ? ""
+      : valid
+        ? `Тема: ${title}`
+        : title.length > 998
+          ? "Сократите тему до 998 символов."
+          : text.length > 100000
+            ? "Сократите текст до 100 000 символов."
+            : "Нужны тема и текст с новой строки.";
+  };
+  button.onclick = () => {
+    if (subject.value || body.value || button.disabled) return;
+    const { title, text } = parse();
+    subject.value = title;
+    subject.dispatchEvent(new Event("input", { bubbles: true }));
+    bodyEditor.insertText(text);
+    bodyEditor.focus();
+    details.open = false;
+    note.value = "";
+    note.oninput();
+  };
+}
+
 export function bindOptionalVariable(box, variables, insert) {
   const panel = document.createElement("details");
   panel.className = "draft-tool";
@@ -115,6 +167,197 @@ export function updateSequenceDelay(steps, index, rawValue) {
   return true;
 }
 
+export function moveSequenceStep(steps, from, to) {
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    !steps[from] ||
+    !steps[to] ||
+    from === to
+  )
+    return steps;
+  let inherited = "";
+  const letters = steps.map((step) => {
+    inherited = step.subject || inherited;
+    return { step, subject: inherited };
+  });
+  const [moved] = letters.splice(from, 1);
+  letters.splice(to, 0, moved);
+  let previous = "";
+  return letters.map(({ step, subject }, index) => {
+    // Keep an inherited subject explicit only when the new predecessor would change it.
+    const stored = step.subject || (previous === subject ? "" : subject);
+    previous = stored || previous;
+    return { ...step, subject: stored, delay: index ? steps[index].delay : 0 };
+  });
+}
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 1440 * MINUTE_MS;
+
+function parseTimeOfDay(value) {
+  if (typeof value !== "string" || !/^\d{2}:\d{2}$/.test(value))
+    throw new Error("Проверьте время рабочего окна");
+  const [hours, minutes] = value.split(":").map(Number);
+  if (hours > 23 || minutes > 59)
+    throw new Error("Проверьте время рабочего окна");
+  return (60 * hours + minutes) * MINUTE_MS;
+}
+
+// Express a real instant on a UTC-shaped axis of the campaign's local clock.
+function localClock(zone) {
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  return (instant) => {
+    const parts = Object.fromEntries(
+      format.formatToParts(instant).map((part) => [part.type, part.value]),
+    );
+    const wall = new Date(0);
+    wall.setUTCFullYear(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+    );
+    wall.setUTCHours(Number(parts.hour), Number(parts.minute));
+    return wall.getTime();
+  };
+}
+
+export function scheduleCalendar(steps, schedule, date) {
+  if (!Array.isArray(schedule?.days) || !schedule.days.length)
+    throw new Error("Выберите хотя бы один рабочий день в настройках");
+  const start = parseTimeOfDay(schedule.start);
+  const end = parseTimeOfDay(schedule.end);
+  if (end <= start)
+    throw new Error("Конец окна отправки должен быть позже начала");
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))
+    throw new Error("Выберите дату начала");
+  const firstDay = Date.parse(date + "T00:00:00Z");
+  if (
+    !Number.isFinite(firstDay) ||
+    new Date(firstDay).toISOString().slice(0, 10) !== date
+  )
+    throw new Error("Проверьте дату начала");
+  const clock = localClock(schedule.timezone);
+  const interval = Math.max(1, Number(schedule.interval) || 1);
+  function nextWindow(from) {
+    let time = from;
+    while (time <= from + 16 * DAY_MS) {
+      const wall = clock(time);
+      let midnight = Math.max(firstDay, Math.floor(wall / DAY_MS) * DAY_MS);
+      if (wall >= midnight + end) midnight += DAY_MS;
+      while (!schedule.days.includes(new Date(midnight).getUTCDay()))
+        midnight += DAY_MS;
+      const wait = Math.max(0, midnight + start - wall);
+      if (!wait) return time;
+      // Do not jump over a repeated or missing local hour when advancing to opening time.
+      let high = time + Math.min(wait, 6 * 60 * MINUTE_MS);
+      if (clock(high) - wall !== high - time) {
+        let low = time;
+        while (high - low > MINUTE_MS) {
+          const mid =
+            low + Math.floor((high - low) / (2 * MINUTE_MS)) * MINUTE_MS;
+          if (clock(mid) - wall === mid - time) low = mid;
+          else high = mid;
+        }
+      }
+      time = high;
+    }
+    throw new Error("Не удалось найти рабочее окно для выбранной даты");
+  }
+  let previous;
+  const entries = steps.map((step, index) => {
+    const delayDays = Math.max(0, Number(step.delay) || 0);
+    const due = index
+      ? previous + Math.max(delayDays * DAY_MS, interval * MINUTE_MS)
+      : firstDay - DAY_MS;
+    const instant = nextWindow(due);
+    const moved = index
+      ? instant > due
+      : Math.floor(clock(instant) / DAY_MS) * DAY_MS > firstDay;
+    previous = instant;
+    return { step: index + 1, at: new Date(instant).toISOString(), moved };
+  });
+  return {
+    entries,
+    timezone: schedule.timezone,
+    start: schedule.start,
+    end: schedule.end,
+  };
+}
+
+export function mountScheduleCalendar(box, getSteps, schedule) {
+  const panel = document.createElement("details");
+  panel.id = "sequence-calendar";
+  panel.className = "draft-disclosure";
+  panel.innerHTML = `<summary>Календарь касаний</summary><div class="disclosure-body">
+    <label>Предполагаемая дата старта<input type="date" required></label>
+    <p role="status" class="hint"></p><ol></ol>
+    <p class="hint">Расчёт для одного контакта. Очередь и лимиты ящика могут сдвинуть фактическую отправку.</p></div>`;
+  box.querySelector(".steps aside").append(panel);
+  const date = panel.querySelector("input");
+  const list = panel.querySelector("ol");
+  const note = panel.querySelector("[role=status]");
+  try {
+    date.value = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: schedule.timezone,
+    }).format(new Date());
+  } catch {
+    date.value = new Date().toISOString().slice(0, 10);
+  }
+  function render() {
+    if (!panel.open) return;
+    list.replaceChildren();
+    if (!date.value) {
+      note.textContent = "Выберите дату начала.";
+      return;
+    }
+    try {
+      const result = scheduleCalendar(getSteps(), schedule, date.value);
+      const format = new Intl.DateTimeFormat("ru-RU", {
+        timeZone: result.timezone,
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      for (const entry of result.entries) {
+        const row = document.createElement("li");
+        const name = document.createElement("strong");
+        const time = document.createElement("time");
+        name.textContent = "Письмо " + entry.step;
+        time.dateTime = entry.at;
+        time.textContent = format.format(new Date(entry.at));
+        row.append(name, time);
+        if (entry.moved) {
+          const shifted = document.createElement("span");
+          shifted.textContent = "Перенос к рабочему окну";
+          row.append(shifted);
+        }
+        list.append(row);
+      }
+      note.textContent =
+        result.timezone + " · " + result.start + "–" + result.end;
+    } catch (error) {
+      note.textContent = error.message;
+    }
+  }
+  panel.ontoggle = render;
+  date.oninput = date.onchange = render;
+  box.querySelectorAll("[data-step-delay]").forEach((input) => {
+    input.addEventListener("input", render);
+    input.addEventListener("change", render);
+  });
+}
+
 export function renderSequenceSidebar(steps, selectedIndex, editable, escape) {
   return steps
     .map((step, index) => {
@@ -129,11 +372,17 @@ export function renderSequenceSidebar(steps, selectedIndex, editable, escape) {
       const connector = index
         ? '<svg class="sequence-connector" aria-hidden="true" viewBox="0 0 22 26"><path d="M11 0 C11 9 17 15 11 26" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/></svg>'
         : "";
+      const move =
+        selected && editable && steps.length > 1
+          ? `<div class="step-move" role="group" aria-label="Порядок письма">
+            <button type="button" data-move-step="-1" ${index ? "" : "disabled"}>Раньше</button>
+            <button type="button" data-move-step="1" ${index < steps.length - 1 ? "" : "disabled"}>Позже</button></div><span class="step-move-status" role="status"></span>`
+          : "";
       return `${connector}<div class="sequence-card${selected ? " selected" : ""}">${delayRow}
         <button type="button" class="sequence-open" data-step="${index}" aria-label="Письмо ${number}" aria-controls="sequence-editor" aria-pressed="${selected}">
           <span class="sequence-card-title"><span class="ui-icon ui-icon-envelope" aria-hidden="true"></span>Письмо ${number}<span class="sequence-arrow" aria-hidden="true">›</span></span>
           <span class="sequence-subject" title="${escape(title)}">${escape(title)}</span>
-        </button></div>`;
+        </button>${move}</div>`;
     })
     .join("");
 }
