@@ -94,7 +94,7 @@ test("launch, pause and resume display confirmed notifications and retain the ne
     "Кампания приостановлена",
   );
   page.once("dialog", (d) => d.accept());
-  await page.getByRole("button", { name: "Запустить", exact: true }).click();
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
   await expect(page.locator("#notice")).toContainText("Кампания возобновлена");
   expect(
     (await (await page.request.get("/api/campaigns/" + c.id)).json()).status,

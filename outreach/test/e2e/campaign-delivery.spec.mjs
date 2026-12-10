@@ -47,6 +47,7 @@ test("campaign journal distinguishes SMTP evidence, Sent copies and legacy evide
     }),
   );
   await page.getByRole("button", { name: "Аналитика", exact: true }).click();
+  await page.locator("summary").filter({ hasText: "Журнал отправок" }).click();
   await expect(
     page.getByText("SMTP принял письмо: 250 queued <script>bad()</script>", {
       exact: false,

@@ -17,6 +17,7 @@ test("campaign list separates total contacts, sent messages and contacts with a 
       r.id === c.id
         ? {
             ...r,
+            status: "active",
             counts: [
               { status: "pending", count: 3 },
               { status: "replied", count: 1 },

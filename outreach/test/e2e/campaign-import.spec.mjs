@@ -7,9 +7,14 @@ for (const format of ["xlsx", "csv"])
     await page.goto("/");
     await page.getByLabel("Пароль").fill("fixture-password-only");
     await page.getByRole("button", { name: "Войти", exact: true }).click();
-    await page
-      .getByRole("button", { name: "Создать кампанию", exact: true })
-      .click();
+    const [created] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/api/campaigns/draft") && response.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Создать кампанию", exact: true }).click(),
+    ]);
+    expect(created.ok()).toBe(true);
+    const campaign = await created.json();
     const stamp = Date.now();
     const rows = Array.from({ length: 167 }, (_, i) => [
       `lead${i}-${stamp}@example.com`,
@@ -46,15 +51,11 @@ for (const format of ["xlsx", "csv"])
     await expect(page.locator(".import-receipt")).toContainText(
       "Добавлено: 167",
     );
-    const state = await (await page.request.get("/api/state")).json();
-    const campaign = state.campaigns.find((c) =>
-      c.counts.some((r) => r.count === 167),
-    );
-    expect(campaign).toBeTruthy();
     const saved = await (
       await page.request.get("/api/campaigns/" + campaign.id)
     ).json();
     expect(saved.leads).toHaveLength(167);
+    expect(saved.leads.map((lead) => lead.email)).toContain(rows[0][0]);
     expect(saved.steps[0]).toMatchObject({ body: "", subject: "" });
     const r = await page.request.post(
       "/api/campaigns/" + campaign.id + "/status",

@@ -11,6 +11,13 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
     data: { name: "Live stats" },
   });
   const c = await result.json();
+  const activeId = "active-" + c.id;
+  await page.route("**/api/state", async (route) => {
+    const state = await (await route.fetch()).json();
+    const draft = state.campaigns.find((campaign) => campaign.id === c.id);
+    state.campaigns.push({ ...draft, id: activeId, name: "Live delivery", status: "active" });
+    await route.fulfill({ json: state });
+  });
   let requests = 0,
     sent = 1;
   await page.route("**/api/campaigns/progress", (route) => {
@@ -19,11 +26,20 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
       json: {
         campaigns: [
           {
-            id: c.id,
-            status: "draft",
+            id: activeId,
+            status: "active",
             totalContacts: 5,
             sentMessages: sent,
             contactedContacts: 1,
+            repliedContacts: 0,
+            attentionContacts: 0,
+          },
+          {
+            id: c.id,
+            status: "draft",
+            totalContacts: 5,
+            sentMessages: 0,
+            contactedContacts: 0,
             repliedContacts: 0,
             attentionContacts: 0,
           },
@@ -35,10 +51,12 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
   await page.reload();
   const row = page
     .locator("tr")
-    .filter({ has: page.locator(`[data-campaign="${c.id}"]`) });
+    .filter({ has: page.locator(`[data-campaign="${activeId}"]`) });
+  const draftCard = page.locator(`[data-campaign="${c.id}"]`);
   await row.locator("button").evaluate((el) => (el.dataset.preserved = "yes"));
   await page.clock.runFor(30000);
   await expect(row.getByRole("cell").nth(3)).toHaveText("1");
+  await expect(draftCard.locator('[data-live-metric="totalContacts"]')).toHaveText("5");
   expect(requests).toBe(1);
   await expect(row.locator("button")).toHaveAttribute("data-preserved", "yes");
   sent = 2;
@@ -65,14 +83,16 @@ test("live counts update in place, pause off-page and preserve draft inputs", as
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect(row.getByRole("cell").nth(3)).toHaveText("3");
-  await row.locator("button").click();
+  await draftCard.click();
   await page.getByRole("button", { name: "2. Цепочка", exact: true }).click();
   await page.locator("#subject").fill("Несохранённый текст");
+  const beforeDraftRefresh = requests;
   sent = 4;
   await page.clock.runFor(30000);
+  await expect.poll(() => requests).toBeGreaterThan(beforeDraftRefresh);
   await expect(page.locator("#subject")).toHaveValue("Несохранённый текст");
   await expect(page.locator("[data-live-metric='sentMessages']")).toHaveText(
-    "4",
+    "0",
   );
   await page.getByRole("button", { name: "Почты", exact: true }).click();
   const offPageCount = requests;
