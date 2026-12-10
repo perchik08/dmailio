@@ -111,6 +111,78 @@ function setup() {
   return { s, m, c };
 }
 
+test("sequence checks locate the failing recipient and step and reject a changed chain between batches", () => {
+  const { s, m, c } = setup();
+  try {
+    const draft = s.createCampaignDraft("Вся цепочка");
+    const id = draft.id;
+    draft.steps = [{ subject: "Тема", body: "Добрый день", delay: 0 }, { subject: "", body: "{{Повод}}", delay: 2 }];
+    s.saveCampaign(draft);
+    s.importContacts(id, [{ email: "a@example.test", fields: { Повод: "офис" } }, { email: "b@example.test", fields: {} }]);
+    const [a, b] = s.campaign(id).leads;
+    assert.deepEqual(s.checkPersonalization(id, { leadIds: [a.id, b.id], mailboxId: m.id, step: 0 }), {
+      checked: 2, issues: [],
+    });
+    const request = { step: 0, scope: "sequence", stepCount: 2, audienceSize: 2, mailboxId: m.id, leadIds: [a.id, b.id] };
+    const batch = s.checkPersonalization(id, request);
+    assert.equal(batch.checked, 4);
+    assert.deepEqual(batch.issues, [{ id: b.id, email: b.email, step: 1, reason: "Не заполнена переменная: Повод" }]);
+    const foreign = s.campaign(c.id).leads[0].id;
+    assert.throws(() => s.checkPersonalization(id, { ...request, leadIds: [foreign] }), /Состав/);
+    draft.steps[1].body = "Другая версия";
+    s.saveCampaign(draft);
+    assert.throws(() => s.checkPersonalization(id, { ...request, revision: batch.revision }), /изменились/);
+    assert.throws(() => s.checkPersonalization(id, { ...request, audienceSize: 3 }), /Состав/);
+  } finally { s.close(); }
+});
+
+test("overlap inspection excludes the current roster, pages other campaigns and counts confirmed deliveries", () => {
+  const { s, m } = setup();
+  try {
+    const now = Date.parse("2026-09-21T12:00Z");
+    const message = s.reserve(now, new Set([m.id]));
+    s.finish(message.id, "sent", now);
+    const draft = s.createCampaignDraft("Проверка");
+    const address = "lead@example.com";
+    s.importContacts(draft.id, [{ email: "local@example.test", fields: {} }]);
+    for (let i = 1; i <= 20; i++) {
+      const other = s.createCampaignDraft("Черновик " + i);
+      s.importContacts(other.id, [{ email: address, fields: {} }]);
+    }
+    assert.deepEqual(s.overlapEmails(draft.id, [address.toUpperCase(), "local@example.test"]), [address]);
+    const first = s.recipientCampaigns(draft.id, address.toUpperCase(), 0);
+    const last = s.recipientCampaigns(draft.id, address, 20);
+    assert.equal(first.more, true);
+    assert.equal(last.more, false);
+    const entries = [...first.campaigns, ...last.campaigns];
+    assert.equal(new Set(entries.map(row => row.name)).size, 21);
+    assert.equal(entries.find(row => row.status === "active").sent, 1);
+    assert.equal(entries.filter(row => row.status === "draft").every(row => row.sent === 0), true);
+  } finally { s.close(); }
+});
+
+test("the preview and reserved outgoing letter use the same fallback without writing into the contact", () => {
+  const { s, m, c } = setup();
+  try {
+    s.setCampaignStatus(c.id, "paused");
+    const draft = s.saveCampaign({
+      name: "Запасной текст", mailboxIds: [m.id], schedule: c.schedule,
+      steps: [{ subject: "{{Событие ?? Встреча}}", body: "{{Имя}}, обсудим {{Событие ?? партнёрство}}.", delay: 0 }],
+    });
+    s.importContacts(draft.id, [{ email: "boris@example.test", fields: { Имя: "Борис" } }]);
+    const lead = s.campaign(draft.id).leads[0];
+    const sample = s.preview(draft.id, lead.id, m.id, 0);
+    assert.deepEqual(sample.fallbackVariables, ["Событие"]);
+    assert.equal(sample.subject, "Встреча");
+    assert.equal(sample.body, "Борис, обсудим партнёрство.");
+    s.setCampaignStatus(draft.id, "active");
+    const reserved = s.reserve(Date.parse("2026-09-21T12:00Z"), new Set([m.id]));
+    assert.equal(reserved.body, sample.body);
+    assert.equal(reserved.subject, sample.subject);
+    assert.equal(Object.hasOwn(s.campaign(draft.id).leads[0].fields, "Событие"), false);
+  } finally { s.close(); }
+});
+
 test("new campaigns track opens by default and preserve an explicit opt-out", () => {
   const { s, c } = setup();
   try {

@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as core from "../core.mjs";
+test("recipient defaults are literal, track only chosen phrases, and retain legacy exact-key lookup", () => {
+  const token = "{{Событие ?? новости команды}}", fallbacks = new Set(), used = new Set();
+  const apply = (source, fields, choose = () => 0) => core.render(source, fields, {}, used, { fallbacks, choose });
+  assert.equal(apply("{Готово|" + token + "}", {}), "Готово");
+  assert.deepEqual([...fallbacks], []);
+  assert.equal(apply(token, { Событие: "  " }), "новости команды");
+  assert.deepEqual([...fallbacks], ["Событие"]);
+  assert.deepEqual([...used], ["Событие"]);
+  assert.equal(apply(token, { Событие: "Форум" }), "Форум");
+  assert.equal(apply(token, { "Событие ?? новости команды": "Старый заголовок" }), "Старый заголовок");
+  assert.throws(() => apply("{{Событие}}", {}), /Не заполнена переменная/);
+  assert.throws(() => apply(token, { Событие: "{{Событие}}" }), /цикл/);
+  assert.throws(() => apply("{{Имя Отправителя ?? текст}}", {}), /получателя/);
+});
 test("phrase rotation chooses groups independently and expands nested contact templates", () => {
   const picks = [1, 0];
   assert.equal(
