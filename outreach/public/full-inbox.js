@@ -495,10 +495,16 @@ function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
       ? m.attachments.map((file) => file.name)
       : []);
   const date = new Date(m.created || m.updated);
+  const today = new Date();
   const stamp =
-    date.toDateString() === new Date().toDateString()
+    date.toDateString() === today.toDateString()
       ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
-      : date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+      : date.toLocaleDateString(
+          "ru-RU",
+          date.getFullYear() === today.getFullYear()
+            ? { day: "numeric", month: "short" }
+            : { day: "2-digit", month: "2-digit", year: "numeric" },
+        );
   const unread = !m.read && m.status !== "draft";
   const snippet =
     m.snippet || (m.status === "draft" && m.format === "plain" ? m.body : "");

@@ -942,6 +942,7 @@ screen-skeleton[layout="inbox"] [data-count] {
   container-type: inline-size;
 }
 .chat-directory .chat-card {
+  --unread-badge-width: 28px;
   border-radius: 0;
   margin: 0;
   border: 0;
@@ -960,7 +961,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 .chat-unread-count {
   flex: none;
-  min-width: 20px;
+  min-width: var(--unread-badge-width);
   padding: 0 6px;
   border-radius: 999px;
   background: var(--primary, #4945c8);
@@ -997,6 +998,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 .mail-list-row .chat-unread-count,
 .mail-list-date {
   justify-self: end;
+  white-space: nowrap;
 }
 .mail-list-snippet,
 .mail-list-meta {
@@ -1032,7 +1034,12 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 @container (min-width: 470px) {
   .chat-directory .mail-list-row {
-    grid-template-columns: minmax(95px, 25%) minmax(0, 1fr) auto auto;
+    grid-template-columns:
+      minmax(95px, 25%) minmax(0, 1fr) minmax(
+        var(--unread-badge-width),
+        max-content
+      )
+      5rem;
     column-gap: 9px;
   }
   .mail-list-row .mail-list-copy,
