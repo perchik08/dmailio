@@ -1,5 +1,97 @@
 import { expect, test } from "@playwright/test";
 
+test.describe("unread message counts", () => {
+  test.use({ timezoneId: "UTC" });
+
+  test("badges share both edges across date formats and inbox widths", async ({
+    page,
+    baseURL,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 920 });
+    await page.clock.setFixedTime(new Date("2026-12-15T12:00:00Z"));
+    const examples = [
+      ["2026-12-15T08:29:00Z", "08:29", 1],
+      ["2026-12-10T12:00:00Z", "10 дек.", 99],
+      ["2026-12-09T12:00:00Z", "9 дек.", 12],
+      ["2026-09-24T12:00:00Z", "24 сент.", 1],
+      ["2025-11-24T12:00:00Z", "24.11.2025", 99],
+    ];
+    const items = examples.map(([timestamp, , unreadCount], i) => ({
+      id: "thread-" + i,
+      contact: "sender" + i + "@example.test",
+      subject: "Переписка " + (i + 1),
+      snippet: "Фрагмент письма",
+      status: "new",
+      read: false,
+      created: Date.parse(timestamp),
+      unreadCount,
+    }));
+    await page.route("**/api/mailbox/chats?*", (route) =>
+      route.fulfill({
+        json: {
+          items,
+          total: items.length,
+          counts: { answers: 0, other: items.length },
+        },
+      }),
+    );
+    const login = await page.request.post("/api/login", {
+      headers: { Origin: baseURL },
+      data: { password: "fixture-password-only" },
+    });
+    expect(login.ok()).toBe(true);
+    await page.goto("/#inbox");
+    const list = page.locator("#inbox-directory [data-list]");
+    const badges = list.locator("button[data-message] .chat-unread-count");
+    await expect(badges).toHaveText(
+      examples.map(([, , count]) => String(count)),
+    );
+    await page.evaluate(() => document.fonts.ready);
+    const listWidth = () => list.evaluate((el) => el.clientWidth);
+    const divider = page.getByRole("separator", {
+      name: "Ширина списка переписок",
+    });
+    for (const width of [470, 469, 390]) {
+      await test.step("alignment at " + width + "px", async () => {
+        if (width === 390) {
+          await page.setViewportSize({ width, height: 844 });
+          await expect(divider).toBeHidden();
+          expect(await listWidth()).toBeLessThan(470);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBe(width);
+        } else {
+          const delta = width - (await listWidth());
+          const box = await divider.boundingBox();
+          const x = box.x + box.width / 2,
+            y = box.y + 40;
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await page.mouse.move(x + delta, y, { steps: 5 });
+          await page.mouse.up();
+          await expect.poll(listWidth).toBe(width);
+        }
+        const rects = await badges.evaluateAll((elements) =>
+          elements.map((badge) => {
+            const { left, right } = badge.getBoundingClientRect();
+            return { left, right };
+          }),
+        );
+        for (const edge of ["left", "right"]) {
+          const positions = rects.map((rect) => rect[edge]);
+          expect(
+            Math.max(...positions) - Math.min(...positions),
+            edge + " edge",
+          ).toBeLessThanOrEqual(1);
+        }
+        await expect(list.locator("button[data-message] time")).toHaveText(
+          examples.map(([, label]) => label),
+        );
+      });
+    }
+  });
+});
+
 test("inbox column widths persist after dragging and keyboard resizing", async ({
   page,
   baseURL,
