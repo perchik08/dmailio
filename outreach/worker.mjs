@@ -94,6 +94,7 @@ export class Worker {
       for (let i = 0; i < 25; i++) {
         if (!this.lease()) return;
         const message =
+          this.store.fullInbox.claimScheduled(now) ||
           this.store.reserve(now, healthy) ||
           this.store.reserveWarmup(now, healthy);
         if (!message) break;

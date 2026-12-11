@@ -5,7 +5,7 @@ test("campaign journal distinguishes SMTP evidence, Sent copies and legacy evide
   await page.goto("/");
   await page.getByLabel("Пароль").fill("fixture-password-only");
   await page.getByRole("button", { name: "Войти", exact: true }).click();
-  await page.route("**/api/analytics*", (route) =>
+  await page.route(/\/api\/analytics(?:\?|\/journal\?)/, (route) =>
     route.fulfill({
       json: {
         sent: 2,
@@ -18,6 +18,9 @@ test("campaign journal distinguishes SMTP evidence, Sent copies and legacy evide
         events: [
           {
             id: "a",
+            time: Date.now(),
+            action: "sent",
+            contact: "a@example.com",
             created: Date.now(),
             recipient: "a@example.com",
             kind: "campaign",
@@ -31,6 +34,9 @@ test("campaign journal distinguishes SMTP evidence, Sent copies and legacy evide
           },
           {
             id: "b",
+            time: Date.now(),
+            action: "sent",
+            contact: "b@example.com",
             created: Date.now(),
             recipient: "b@example.com",
             kind: "campaign",
@@ -48,6 +54,9 @@ test("campaign journal distinguishes SMTP evidence, Sent copies and legacy evide
   );
   await page.getByRole("button", { name: "Аналитика", exact: true }).click();
   await page.locator("summary").filter({ hasText: "Журнал отправок" }).click();
+  await expect(page.getByText("Данные SMTP и копии")).toHaveCount(2);
+  for (const summary of await page.getByText("Данные SMTP и копии").all())
+    await summary.click();
   await expect(
     page.getByText("SMTP принял письмо: 250 queued <script>bad()</script>", {
       exact: false,

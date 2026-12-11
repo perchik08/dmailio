@@ -157,3 +157,26 @@ test("XLSX reader reports an empty sheet and rejects malformed workbooks", async
     /На листе нет строк с контактами/,
   );
 });
+
+test("pasted contact rows without headers keep the first address and quoted delimiters", async () => {
+  const { parseCsvTable } = await reader();
+  const result = parseCsvTable(
+    'anna@example.org;"Дизайн; бюро"\nivan@example.org;Город',
+    { headers: false },
+  );
+  assert.deepEqual(
+    result.columns.map((c) => c.header),
+    ["Email", "Колонка 2"],
+  );
+  assert.deepEqual(
+    result.rows.map((r) => r.values),
+    [
+      ["anna@example.org", "Дизайн; бюро"],
+      ["ivan@example.org", "Город"],
+    ],
+  );
+  assert.equal(
+    parseCsvTable("only@example.org", { headers: false }).rows.length,
+    1,
+  );
+});

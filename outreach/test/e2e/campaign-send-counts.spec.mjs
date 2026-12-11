@@ -46,5 +46,7 @@ test("campaign list separates total contacts, sent messages and contacts with a 
   await expect(cells.nth(2)).toHaveText("4");
   await expect(cells.nth(3)).toHaveText("7");
   await expect(cells.nth(4)).toHaveText("2");
-  await expect(cells.nth(5)).toHaveText("1");
+  await expect(row.locator('[data-caption="Ответили"]')).toHaveText("1");
+  await expect(row.locator("[data-sequence-progress]")).toContainText("0%");
+  await expect(row.locator("[data-workdays]")).toBeVisible();
 });

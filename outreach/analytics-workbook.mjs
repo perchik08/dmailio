@@ -44,7 +44,7 @@ export async function analyticsWorkbook({ daily, steps }, campaignName) {
     daily.map((row) => ({ ...row, date: new Date(row.date + "T00:00:00Z") })),
   );
   const sequence = sheet("Результаты шагов", [
-    ["step", "Шаг (за всё время)", 24],
+    ["step", "Шаг цепочки", 24],
     ...measures,
   ]);
   sequence.addRows(

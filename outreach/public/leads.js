@@ -64,9 +64,14 @@ export function mountLeads(
   const selectionChanged = (detail) =>
     container.dispatchEvent(new CustomEvent("audience-filter", { detail }));
   async function load() {
+    if (!container.isConnected) return;
     const request = ++serial;
     selectionChanged({ loading: true });
+    if (!result.firstElementChild)
+      result.innerHTML =
+        '<screen-skeleton layout="campaign-leads"></screen-skeleton>';
     result.setAttribute("aria-busy", "true");
+    result.inert = true;
     try {
       const data = await api(`/campaigns/${campaign.id}/leads`, filters);
       if (!container.isConnected || request !== serial) return;
@@ -143,7 +148,10 @@ export function mountLeads(
         notify(error.message);
       }
     } finally {
-      if (request === serial) result.removeAttribute("aria-busy");
+      if (request === serial) {
+        result.inert = false;
+        result.removeAttribute("aria-busy");
+      }
     }
   }
   function openFilters(data) {

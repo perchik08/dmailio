@@ -1,105 +1,286 @@
-import { mountEditor } from "./editor.js";
+import { closeEditorPanel, mountEditor } from "./editor.js";
 
-function renderReply(draft, senderOptions, escape) {
-  const title = draft.forwardId ? "Переслать" : "Ответить";
-  const addressList = (addresses) => escape([addresses].flat().join(", "));
-  return `<form class="panel full-mail-compose" aria-label="${draft.forwardId ? "Пересылка письма" : "Ответ на письмо"}">
-    <header class="reply-heading"><strong>${title}</strong><button type="button" data-close aria-label="${draft.forwardId ? "Закрыть пересылку" : "Закрыть ответ"}" title="Закрыть">×</button></header>
-    <label class="reply-row"><span>Отправитель</span><select name="mailboxId" required>${senderOptions}</select></label>
-    <div class="reply-row"><label for="reply-add-address">Кому</label><div class="reply-addresses">
-      <input type="hidden" name="to" value="${addressList(draft.to)}"><span data-chips></span>
-      <input id="reply-add-address" type="email" multiple data-add-address aria-label="Добавить получателя" placeholder="Добавить адрес">
-    </div></div>
-    ${[
-      ["cc", "Копия"],
-      ["bcc", "Скрытая копия"],
-    ]
-      .map(
-        ([key, label]) =>
-          `<label class="reply-row" ${draft[key]?.length ? "" : "hidden"}><span>${label}</span><input name="${key}" value="${addressList(draft[key])}"></label>`,
+const recipientLabels = { to: "Кому", cc: "Копия", bcc: "Скрытая копия" };
+const replyRecoveryKey = (id) => "dmailio.inbox.reply." + id;
+
+function sizeMailFrame(frame, bodyHeight) {
+  const height = Math.max(60, Math.ceil(bodyHeight) + 16) + "px";
+  if (frame.style.height !== height) frame.style.height = height;
+}
+
+async function measureOpeningFrames(thread, target, viewportHeight, isCurrent) {
+  const anchor = target.getBoundingClientRect();
+  const pending = Array.from(
+    thread.querySelectorAll("iframe.full-mail-body"),
+  ).filter((frame) => {
+    const box = frame.getBoundingClientRect();
+    return (
+      box.bottom >= anchor.top - viewportHeight &&
+      box.top <= anchor.bottom + viewportHeight
+    );
+  });
+  for (const frame of pending) frame.loading = "eager";
+  // srcdoc is local. Measure its parsed body without waiting for remote images.
+  const deadline = performance.now() + 500;
+  while (pending.length && isCurrent() && performance.now() < deadline) {
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const doc = pending[i].contentDocument;
+      if (
+        doc?.URL !== "about:srcdoc" ||
+        !doc.body ||
+        doc.readyState === "loading"
       )
-      .join("")}
+        continue;
+      sizeMailFrame(pending[i], doc.body.offsetHeight);
+      pending.splice(i, 1);
+    }
+    if (pending.length) await new Promise(requestAnimationFrame);
+  }
+}
+
+function recipientRows(draft, escape) {
+  const controls = ["cc", "bcc"]
+    .map(
+      (key) =>
+        `<button type="button" data-show-recipient="${key}" aria-controls="recipient-row-${key}" ${draft[key]?.length ? "hidden" : ""}>${recipientLabels[key]}</button>`,
+    )
+    .join("");
+  return Object.entries(recipientLabels)
+    .map(
+      ([key, label]) =>
+        `<div class="reply-row recipient-row" id="recipient-row-${key}" data-recipient="${key}" ${key !== "to" && !draft[key]?.length ? "hidden" : ""}>
+      <label for="add-recipient-${key}">${label}</label>
+      <div class="reply-addresses">
+        <input type="hidden" name="${key}" value="${escape(parseRecipients(draft[key]).join(", "))}">
+        <span data-chips></span><input id="add-recipient-${key}" type="email" multiple data-add-address placeholder="Добавить адрес">
+      </div>
+      ${key === "to" ? `<div class="recipient-options">${controls}</div>` : `<button type="button" class="recipient-close" data-hide-recipient aria-label="Убрать строку «${label}»" title="Убрать строку «${label}» и её адреса"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>`}
+    </div>`,
+    )
+    .join("");
+}
+
+function renderCompose(draft, senderOptions, escape) {
+  const title = draft.forwardId
+    ? "Переслать"
+    : draft.replyToId
+      ? "Ответить"
+      : draft.draftId
+        ? "Черновик"
+        : "Новое письмо";
+  const bodyLabel = draft.forwardId
+    ? "Текст пересылки"
+    : draft.replyToId
+      ? "Текст ответа"
+      : "Текст письма";
+  return `<form class="panel full-mail-compose" aria-label="${title}">
+    <header class="reply-heading"><strong>${title}</strong><button type="button" data-close aria-label="Закрыть редактор" title="Закрыть">×</button></header>
+    <label class="reply-row"><span>Отправитель</span><select name="mailboxId" required>${senderOptions}</select></label>
+    ${recipientRows(draft, escape)}
     <label class="reply-row"><span>Тема</span><input name="subject" value="${escape(draft.subject)}" maxlength="998"></label>
-    <div class="reply-body"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${draft.forwardId ? "Текст пересылки" : "Текст ответа"}" placeholder="Текст письма">${escape(draft.body)}</textarea></div>
+    <div class="reply-body"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${bodyLabel}" placeholder="Текст письма">${escape(draft.body)}</textarea></div>
     ${draft.forwardFiles?.length ? `<fieldset class="forward-files"><legend>Переслать вложения</legend>${draft.forwardFiles.map((f) => `<label><input type="checkbox" data-forward-file value="${escape(f.id)}" ${draft.forwardAttachmentIds?.includes(f.id) ? "checked" : ""}>${escape(f.name)}</label>`).join("")}</fieldset>` : ""}<div data-attachments></div><div data-send-status role="status"></div>
+    <div class="mail-schedule" data-schedule-panel hidden>
+      <label>Дата и время отправки<input type="datetime-local" data-send-time></label>
+      <div><button type="button" data-tomorrow>Завтра в 09:00</button><button type="button" data-now>Убрать время</button></div>
+      <small data-zone></small>
+    </div>
     <footer class="reply-actions"><button class="primary" type="submit" data-send>Отправить</button>
+      <button type="button" data-clock title="Отложить отправку" aria-label="Отложить отправку" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></button>
       <input type="file" multiple data-files hidden>
       <button type="button" data-attach title="Прикрепить файл" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 7-7a2 2 0 0 0-3-3l-8 8a5 5 0 0 0 7 7l9-9M8 14l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-      <button type="button" data-save>Сохранить черновик</button>${draft.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}
+      ${draft.replyToId ? '<small class="hint" role="status" data-draft-status></small>' : ""}
+      <button type="button" data-save ${draft.replyToId ? "hidden" : ""}>${draft.replyToId ? "Повторить сохранение" : "Сохранить черновик"}</button><button type="button" data-delete ${draft.draftId ? "" : "hidden"}>Удалить черновик</button>
     </footer></form>`;
 }
 
-function bindReply(form, { api, notice, parseRecipients, locked }) {
-  const { to, cc, body, format, mailboxId } = form.elements;
-  const add = form.querySelector("[data-add-address]");
-  const chips = form.querySelector("[data-chips]");
-  const addresses = () => [
-    ...new Set(
-      parseRecipients([to.value, add.value].join(",")).map((s) =>
-        s.toLowerCase(),
+function bindRecipients(form) {
+  const readers = {};
+  for (const row of form.querySelectorAll("[data-recipient]")) {
+    const key = row.dataset.recipient;
+    const field = form.elements[key];
+    const toggle = form.querySelector(`[data-show-recipient="${key}"]`);
+    const add = row.querySelector("[data-add-address]");
+    const chips = row.querySelector("[data-chips]");
+    const addresses = () => [
+      ...new Set(
+        parseRecipients([field.value, add.value].join(",")).map((s) =>
+          s.toLowerCase(),
+        ),
       ),
-    ),
-  ];
-  function renderChips() {
-    chips.replaceChildren();
-    for (const email of parseRecipients(to.value)) {
-      const chip = document.createElement("span");
-      chip.className = "reply-chip";
-      chip.append(email);
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "×";
-      remove.setAttribute("aria-label", "Убрать " + email);
-      remove.onclick = () => {
-        to.value = parseRecipients(to.value)
-          .filter((s) => s !== email)
-          .join(", ");
-        to.dispatchEvent(new Event("input", { bubbles: true }));
+    ];
+    function renderChips() {
+      chips.replaceChildren();
+      for (const email of parseRecipients(field.value)) {
+        const chip = document.createElement("span");
+        chip.className = "reply-chip";
+        chip.append(email);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", "Убрать " + email);
+        remove.onclick = () => {
+          field.value = parseRecipients(field.value)
+            .filter((s) => s !== email)
+            .join(", ");
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          add.focus();
+        };
+        chip.append(remove);
+        chips.append(chip);
+      }
+      if (field.value && row.hidden) reveal();
+    }
+    function commit() {
+      if (!add.value.trim() || !add.checkValidity()) return;
+      field.value = addresses().join(", ");
+      add.value = "";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    function reveal() {
+      row.hidden = false;
+      if (toggle) toggle.hidden = true;
+    }
+    if (toggle) {
+      let removed = null;
+      toggle.onclick = () => {
+        reveal();
+        if (removed) {
+          field.value = removed.value;
+          add.value = removed.pending;
+          removed = null;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }
         add.focus();
       };
-      chip.append(remove);
-      chips.append(chip);
+      row.querySelector("[data-hide-recipient]").onclick = () => {
+        removed =
+          field.value || add.value.trim()
+            ? { value: field.value, pending: add.value }
+            : null;
+        field.value = "";
+        add.value = "";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        row.hidden = true;
+        toggle.hidden = false;
+        toggle.textContent = removed
+          ? key === "cc"
+            ? "Вернуть копию"
+            : "Вернуть скрытую копию"
+          : recipientLabels[key];
+        toggle.focus();
+      };
     }
-    cc.closest("label").hidden = !cc.value;
+    add.onblur = commit;
+    add.onkeydown = (event) => {
+      if (
+        event.key === "Escape" &&
+        key !== "to" &&
+        !add.value &&
+        !field.value
+      ) {
+        event.preventDefault();
+        row.querySelector("[data-hide-recipient]").click();
+        return;
+      }
+      if (!["Enter", ",", ";"].includes(event.key)) return;
+      event.preventDefault();
+      if (add.reportValidity()) commit();
+    };
+    field.addEventListener("input", renderChips);
+    renderChips();
+
+    readers[key] = addresses;
   }
-  function commit() {
-    if (!add.value.trim() || !add.checkValidity()) return;
-    to.value = addresses().join(", ");
-    add.value = "";
-    to.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-  add.onblur = commit;
-  add.onkeydown = (event) => {
-    if (!["Enter", ",", ";"].includes(event.key)) return;
-    event.preventDefault();
-    if (add.reportValidity()) commit();
-  };
-  to.addEventListener("input", renderChips);
-  renderChips();
+  return () =>
+    Object.fromEntries(
+      Object.entries(readers).map(([key, read]) => [key, read()]),
+    );
+}
+
+function bindCompose(form, { api, notice, recipients, locked, scheduledAt }) {
+  const { body, format, mailboxId } = form.elements;
+  let imageBusy = false;
   const editor = mountEditor(body, {
     api,
     notify: notice,
-    compact: true,
+    inbox: true,
+    onBusy: (busy) => {
+      imageBusy = busy;
+      form.querySelector("[data-send-status]").textContent = busy
+        ? "Загружаем изображение…"
+        : "";
+      refresh();
+    },
     format: format.value,
     onFormat: (v) => {
       format.value = v;
     },
   });
   const attach = form.querySelector("[data-attach]");
-  attach.after(form.querySelector(".compose-toolbar"));
   attach.onclick = () => form.querySelector("[data-files]").click();
   const refresh = () => {
+    if (!form.isConnected) return;
     form.querySelector("[data-send]").disabled =
       locked() ||
+      imageBusy ||
       !mailboxId.value ||
-      !addresses().length ||
-      !add.validity.valid ||
-      !body.value.trim();
+      !Object.values(recipients()).some((list) => list.length) ||
+      !!form.querySelector("[data-add-address]:invalid") ||
+      (!body.value.trim() &&
+        !form.hasAttribute("data-include-original") &&
+        !form.querySelector("[data-remove]"));
+    form.querySelector("[data-save]").disabled = locked() || imageBusy;
+  };
+  const clock = form.querySelector("[data-clock]");
+  const panel = form.querySelector("[data-schedule-panel]");
+  const time = panel.querySelector("[data-send-time]");
+  const local = (d) =>
+    new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
+  panel.querySelector("[data-zone]").textContent =
+    "Часовой пояс: " + Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function schedule(open, focus = true) {
+    panel.hidden = !open;
+    clock.setAttribute("aria-expanded", String(open));
+    time.required = open;
+    time.disabled = !open;
+    time.min = local(new Date(Date.now() + 60000));
+    form.querySelector("[data-send]").textContent = open
+      ? "Запланировать"
+      : "Отправить";
+    if (open) {
+      if (!time.value) time.value = local(new Date(Date.now() + 3600000));
+      if (focus) time.focus();
+    } else {
+      time.value = "";
+      if (focus) clock.focus();
+    }
+    time.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  if (Number.isFinite(scheduledAt)) {
+    time.value = local(new Date(scheduledAt));
+    schedule(true, false);
+  }
+  clock.onclick = () => schedule(panel.hidden);
+  panel.querySelector("[data-now]").onclick = () => schedule(false);
+  panel.querySelector("[data-tomorrow]").onclick = () => {
+    const next = new Date();
+    next.setDate(next.getDate() + 1);
+    next.setHours(9, 0, 0, 0);
+    time.value = local(next);
+    time.dispatchEvent(new Event("change", { bubbles: true }));
   };
   form.addEventListener("input", refresh);
   form.addEventListener("change", refresh);
   refresh();
-  return { addresses, refresh, editor };
+  return {
+    refresh,
+    editor,
+    imageBusy: () => imageBusy,
+    scheduledAt: () => (panel.hidden ? null : new Date(time.value).getTime()),
+  };
 }
 
 const MAX_ATTACHMENTS = 8 * 1024 * 1024;
@@ -148,19 +329,303 @@ export function replyRecipients(message, mailboxEmail, all = false) {
   };
 }
 
+function addsReplyRecipients(message) {
+  const direct = replyRecipients(message, message.mailboxEmail);
+  const group = replyRecipients(message, message.mailboxEmail, true);
+  return group.cc.length > 0 || group.to.length > direct.to.length;
+}
+
+function bindPaneWidths(workspace) {
+  const handles = [...workspace.querySelectorAll(".chat-divider")];
+  const storageKey = "dmailio.inbox.paneWidths";
+  const minFilters = 155;
+  const minDirectory = 195;
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  let preference, widths, available;
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Number.isFinite(saved?.filters) && Number.isFinite(saved?.directory))
+      preference = saved;
+  } catch {
+    /* The layout also works without browser storage. */
+  }
+
+  function layout() {
+    if (getComputedStyle(handles[0]).display === "none") return;
+    const width = workspace.clientWidth;
+    // Keep room for reading, including on small laptops with the main navigation open.
+    available = Math.max(
+      minFilters + minDirectory,
+      width - Math.min(320, width * 0.42),
+    );
+    const compact = window.matchMedia("(max-width: 1150px)").matches;
+    const filters = clamp(
+      preference?.filters ?? (compact ? 155 : 195),
+      minFilters,
+      available - minDirectory,
+    );
+    const directory = clamp(
+      preference?.directory ?? (compact ? width * 0.23 : 300),
+      minDirectory,
+      available - filters,
+    );
+    widths = { filters, directory };
+    workspace.style.setProperty("--filters-width", filters + "px");
+    workspace.style.setProperty("--directory-width", directory + "px");
+    for (const [index, handle] of handles.entries()) {
+      const value = Math.round(index === 0 ? filters : directory);
+      handle.setAttribute("aria-valuenow", value);
+      handle.setAttribute("aria-valuetext", value + " пикселей");
+      handle.setAttribute(
+        "aria-valuemin",
+        index === 0 ? minFilters : minDirectory,
+      );
+      handle.setAttribute(
+        "aria-valuemax",
+        Math.round(
+          index === 0
+            ? filters + directory - minDirectory
+            : available - filters,
+        ),
+      );
+    }
+  }
+  function move(index, start, delta) {
+    if (index === 0) {
+      const step = clamp(
+        delta,
+        minFilters - start.filters,
+        start.directory - minDirectory,
+      );
+      preference = {
+        filters: start.filters + step,
+        directory: start.directory - step,
+      };
+    } else {
+      preference = {
+        ...start,
+        directory: clamp(
+          start.directory + delta,
+          minDirectory,
+          available - start.filters,
+        ),
+      };
+    }
+    layout();
+  }
+  function save() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(preference));
+    } catch {
+      /* Storage may be disabled. */
+    }
+  }
+  for (const [index, handle] of handles.entries()) {
+    let drag;
+    handle.onpointerdown = (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      handle.focus({ preventScroll: true });
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, start: widths };
+      workspace.classList.add("resizing-panes");
+    };
+    handle.onpointermove = (event) => {
+      if (drag?.id === event.pointerId)
+        move(index, drag.start, event.clientX - drag.x);
+    };
+    handle.onlostpointercapture = () => {
+      if (!drag) return;
+      drag = null;
+      workspace.classList.remove("resizing-panes");
+      if (preference) save();
+    };
+    handle.onkeydown = (event) => {
+      const delta = {
+        ArrowLeft: -16,
+        ArrowRight: 16,
+        Home: -Infinity,
+        End: Infinity,
+      }[event.key];
+      if (typeof delta !== "number") return;
+      event.preventDefault();
+      move(index, widths, delta);
+      save();
+    };
+  }
+  layout();
+  const observer = new ResizeObserver(() => {
+    if (workspace.isConnected) layout();
+    else observer.disconnect();
+  });
+  observer.observe(workspace);
+}
+
+const statuses = {
+  new: "Лид",
+  interested: "Интересно",
+  closed: "Закрыто",
+  not_interested: "Не интересно",
+  auto: "Автоответ",
+};
+const chatViews = {
+  all: "Все переписки",
+  answers: "Аутрич-ответы",
+  other: "Остальные переписки",
+};
+const folderViews = {
+  inbox: "Полученные",
+  sent: "Отправленные",
+  scheduled: "Отложенные",
+  drafts: "Черновики",
+};
+
+const fileClip =
+  '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2"/></svg>';
+function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
+  const address =
+    m.participant || m.from || m.to?.join(", ") || m.contact || "";
+  const name =
+    address.replace(/\s*<[^<>]+>\s*$/, "").replace(/^"(.*)"$/, "$1") ||
+    m.contact ||
+    address;
+  const files =
+    m.fileNames ||
+    (Array.isArray(m.attachments)
+      ? m.attachments.map((file) => file.name)
+      : []);
+  const date = new Date(m.created || m.updated);
+  const stamp =
+    date.toDateString() === new Date().toDateString()
+      ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+      : date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  const unread = !m.read && m.status !== "draft";
+  const snippet =
+    m.snippet || (m.status === "draft" && m.format === "plain" ? m.body : "");
+  // A chat opens at its latest incoming message. A later preview is our reply.
+  const ownReply = chat && m.previewMessageId && m.previewMessageId !== m.id;
+  const metadata = chat
+    ? ""
+    : [
+        m.mailboxEmail,
+        labels[m.kind] || m.kind,
+        labels[m.status] || m.status,
+        ...(m.folders || []),
+        campaigns.find((c) => c.id === m.campaignId)?.name,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  return `<button type="button" class="thread-button chat-card mail-list-row ${unread ? "full-mail-unread" : ""}" data-message="${e(m.id)}" aria-current="${selected}">
+    <span class="mail-list-sender" title="${e(address)}">${e(name || "Без адреса")}</span>
+    <time class="mail-list-date" title="${e(date.toLocaleString("ru-RU"))}">${e(stamp)}</time>
+    <span class="mail-list-copy"><strong>${m.starred ? "★ " : ""}${e(m.subject || "Без темы")}</strong>${snippet ? `<span class="mail-list-snippet">${ownReply ? "Вы: " : ""}${e(snippet)}</span>` : ""}</span>
+    ${m.unreadCount ? `<span class="chat-unread-count" aria-label="Непрочитанных сообщений: ${e(m.unreadCount)}">${e(m.unreadCount)}</span>` : ""}
+    ${files.length ? `<span class="mail-list-files" title="${e(files.join(", "))}">${fileClip}<span>${e(files[0])}</span>${files.length > 1 ? `<b>+${files.length - 1}</b>` : ""}</span>` : ""}
+    ${chat && m.status !== "new" ? `<small class="chat-row-status"><i class="chat-dot tone-${e(m.status)}"></i>${e(statuses[m.status] || m.status)}</small>` : ""}
+    ${metadata ? `<small class="mail-list-meta" title="${e(metadata)}">${e(metadata)}</small>` : ""}
+  </button>`;
+}
+
+function inboxFrame(e, opts, mailboxes, campaigns, view) {
+  const chatFilter = (name, title, items) =>
+    `<details class="chat-choice" data-choice="${name}"><summary>${title}<span data-choice-count></span></summary><input type="search" aria-label="Поиск в фильтре «${title}»" placeholder="Поиск"><div>${items.map(([id, text]) => `<label><input type="checkbox" value="${e(id)}"><span>${e(text)}</span></label>`).join("")}</div><p hidden>Ничего не найдено</p></details>`;
+  const viewButton = ([key, title]) =>
+    `<button type="button" data-view="${key}" aria-pressed="${key === view}">${title}${Object.hasOwn(chatViews, key) ? ` <span data-count="${key}" title="Непрочитанные диалоги">0</span>` : ""}</button>`;
+  return `<div class="full-inbox chat-workspace">
+    <aside class="chat-filters" id="inbox-filters"><h1>Инбокс</h1>
+      <label class="mailbox-scope">Почтовый ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label>
+      <nav class="chat-folders inbox-navigation" aria-label="Разделы инбокса">
+        <div class="inbox-view-group">${Object.entries(chatViews).map(viewButton).join("")}</div>
+        <div class="inbox-view-group">${Object.entries(folderViews).map(viewButton).join("")}</div>
+      </nav>
+      <section class="chat-status-filters" aria-label="Фильтр по статусу"><h2>Статус</h2>
+      ${["interested", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
+      <div data-chat-choices>${chatFilter(
+        "chatCampaign",
+        "Рассылка",
+        campaigns.map((c) => [c.id, c.name]),
+      )}</div>
+      <div data-archive-choices hidden><label>Рассылка<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label>
+      </div><div data-extra-filters hidden><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Тип<select data-filter="kind">${opts(
+        [
+          ["", "Все типы"],
+          ["mail", "Обычные"],
+          ["campaign", "Кампании"],
+          ["reply", "Ответы"],
+          ["warmup", "Прогрев"],
+          ["bounce", "Недоставка"],
+        ],
+        "",
+      )}</select></label></div>
+      <button class="primary" data-new>Написать письмо</button><div data-warnings role="status"></div></aside>
+    <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-filters" aria-label="Ширина панели фильтров" title="Изменить ширину панели фильтров"></div>
+    <section id="inbox-directory" class="full-mail-list chat-directory" aria-label="Список переписок"><div class="chat-tools"><div class="chat-switch"><h2 data-list-title>Все переписки</h2><button data-refresh class="chat-refresh" title="Обновить" aria-label="Обновить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 12a8 8 0 0 0-2-5"/></svg></button></div>
+      <form data-search role="search"><input name="search" type="search" aria-label="Поиск по перепискам" placeholder="Поиск"></form></div>
+      <div data-list></div><div class="chat-pages" data-pages></div></section>
+    <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-directory" aria-label="Ширина списка переписок" title="Изменить ширину списка переписок"></div>
+    <section class="chat-reading"><section data-compose></section><section data-detail aria-label="Переписка"><div class="empty">Выберите переписку</div></section></section></div>`;
+}
+
+export function renderInboxSkeleton(host) {
+  host.setAttribute("aria-label", "Загрузка почты");
+  const shape = (width) =>
+    `<i class="inbox-placeholder" style="width:${width}">&nbsp;</i>`;
+  const rows = (archive) =>
+    Array.from(
+      { length: 8 },
+      () =>
+        `<div class="thread-button chat-card mail-list-row"><span class="mail-list-sender">${shape("7em")}</span><time class="mail-list-date">${shape("3em")}</time><span class="mail-list-copy"><strong>${shape("9em")}</strong><span class="mail-list-snippet">${shape("12em")}</span></span>${archive ? `<small class="mail-list-meta">${shape("8em")}</small>` : ""}</div>`,
+    ).join("");
+  const layout = host.getAttribute("layout");
+  if (layout === "inbox") {
+    host.innerHTML = inboxFrame(
+      String,
+      (items) => `<option>${items[0][1]}</option>`,
+      [],
+      [],
+      "all",
+    );
+    const workspace = host.firstElementChild;
+    workspace.inert = true;
+    workspace.setAttribute("aria-hidden", "true");
+    for (const selector of ["[data-archive-choices]", "[data-extra-filters]"])
+      workspace.querySelector(selector).hidden = true;
+    workspace.querySelector("[data-list]").innerHTML = rows(false);
+    workspace.querySelector("[data-pages]").innerHTML =
+      '<button>‹</button><span class="inbox-placeholder">0 – 0 из 0</span><button>›</button>';
+    bindPaneWidths(workspace);
+  } else if (layout === "inbox-messages") {
+    host.innerHTML = rows(host.parentElement?.dataset.archive === "true");
+  } else {
+    host.innerHTML = `<article class="panel chat-thread">
+      <button class="full-mail-back">К списку писем</button>
+      <header class="chat-header"><span class="chat-avatar"></span><div class="chat-person"><strong>${shape("10em")}</strong></div><label class="chat-label"><select><option>&nbsp;</option></select></label><div class="chat-more">•••</div></header>
+      <div class="full-mail-conversation-turns"><section class="full-mail-turn">
+        <header><strong>${shape("10em")}</strong><time>${shape("5em")}</time></header>
+        <div class="chat-envelope">${shape("48%")}<br>${shape("34%")}</div>
+        <div class="full-mail-text">${shape("32%")}<br><br>${shape("82%")}<br>${shape("60%")}</div>
+        <div class="full-mail-files"></div>
+        <div class="actions full-mail-turn-actions"><button>Ответить</button><button>Переслать</button></div>
+      </section></div></article>`;
+    host.firstElementChild.inert = true;
+    host.firstElementChild.setAttribute("aria-hidden", "true");
+  }
+}
+
 export async function mountFullInbox({
   api,
   root,
   mailboxes = [],
   campaigns = [],
   openCampaign,
+  restoreMessage,
   escape,
   date,
   notice,
 }) {
   const e = escape;
   const state = {
-    view: "answers",
+    view: "all",
     status: "",
     unread: "",
     mailboxId: "",
@@ -177,6 +642,7 @@ export async function mountFullInbox({
     compose = null;
   const label = {
     draft: "Черновик",
+    scheduled: "Запланировано",
     sent: "Отправлено",
     unknown: "Результат отправки неизвестен",
     pending: "В очереди",
@@ -204,76 +670,73 @@ export async function mountFullInbox({
       error(err);
     }
   };
-  const statuses = {
-    new: "Лид",
-    interested: "Интересно",
-    closed: "Закрыто",
-    not_interested: "Не интересно",
-    auto: "Автоответ",
-  };
-  const isChat = () => ["answers", "other"].includes(state.view);
-  const chatFilter = (name, title, items) =>
-    `<details class="chat-choice" data-choice="${name}"><summary>${title}<span data-choice-count></span></summary><input type="search" aria-label="Поиск в фильтре «${title}»" placeholder="Поиск"><div>${items.map(([id, text]) => `<label><input type="checkbox" value="${e(id)}"><span>${e(text)}</span></label>`).join("")}</div><p hidden>Ничего не найдено</p></details>`;
-  const viewButton = ([key, title]) =>
-    `<button type="button" data-view="${key}" aria-pressed="${key === state.view}">${title}${["answers", "other"].includes(key) ? ` <span data-count="${key}" title="Непрочитанные диалоги">0</span>` : ""}</button>`;
-  root.innerHTML = `<div class="full-inbox chat-workspace">
-    <aside class="chat-filters"><h1>Инбокс</h1>
-      <section class="chat-status-filters" aria-label="Фильтр по статусу"><h2>Статус</h2>
-      ${["interested", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
-      <div data-chat-choices>${chatFilter(
-        "chatCampaign",
-        "Рассылка",
-        campaigns.map((c) => [c.id, c.name]),
-      )}${chatFilter(
-        "chatMailbox",
-        "Отправитель",
-        mailboxes.map((m) => [m.id, m.email]),
-      )}</div>
-      <div data-archive-choices hidden><label>Рассылка<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label>
-      <label>Отправитель<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label>
-      </div><div data-extra-filters hidden><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Тип<select data-filter="kind">${opts(
-        [
-          ["", "Все типы"],
-          ["mail", "Обычные"],
-          ["campaign", "Кампании"],
-          ["reply", "Ответы"],
-          ["warmup", "Прогрев"],
-          ["bounce", "Недоставка"],
-        ],
-        "",
-      )}</select></label></div>
-      <nav class="chat-folders" aria-label="Почтовые папки">${[
-        ["inbox", "Полученные"],
-        ["sent", "Отправленные"],
-        ["drafts", "Черновики"],
-      ]
-        .map(viewButton)
-        .join("")}</nav>
-      <button class="primary" data-new>Написать письмо</button><div data-warnings role="status"></div></aside>
-    <section class="full-mail-list chat-directory" aria-label="Список переписок"><div class="chat-tools"><div class="chat-switch">${[
-      ["answers", "Ответы"],
-      ["other", "Остальное"],
-    ]
-      .map(viewButton)
-      .join(
-        "",
-      )}<button data-refresh class="chat-refresh" title="Обновить" aria-label="Обновить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 12a8 8 0 0 0-2-5"/></svg></button></div>
-      <form data-search role="search"><input name="search" type="search" aria-label="Поиск по перепискам" placeholder="Поиск"></form></div>
-      <div data-list></div><div class="chat-pages" data-pages></div></section>
-    <section class="chat-reading"><section data-compose></section><section data-detail aria-label="Переписка"><div class="empty">Выберите переписку</div></section></section></div>`;
+  const isChat = () => Object.hasOwn(chatViews, state.view);
+  root.innerHTML = inboxFrame(e, opts, mailboxes, campaigns, state.view);
   const find = (s) => root.querySelector(s);
+  bindPaneWidths(find(".chat-workspace"));
   const list = find("[data-list]"),
     detail = find("[data-detail]");
 
-  async function reload() {
+  let loadingList = false;
+  let previousChats = "",
+    displayedQuery = "";
+  function waitForPane(pane, layout, isCurrent) {
+    pane.inert = true;
+    pane.setAttribute("aria-busy", "true");
+    const showPlaceholder = () => {
+      if (root.isConnected && isCurrent()) {
+        pane.innerHTML = `<screen-skeleton layout="${layout}"></screen-skeleton>`;
+        if (pane === detail) find(".chat-workspace").classList.add("chat-open");
+      }
+    };
+    let timer;
+    if (pane.firstElementChild) timer = setTimeout(showPlaceholder, 150);
+    else showPlaceholder();
+    return () => {
+      clearTimeout(timer);
+      if (isCurrent()) {
+        pane.inert = false;
+        pane.removeAttribute("aria-busy");
+      }
+    };
+  }
+  async function reload({ background = false } = {}) {
+    if (background && loadingList) return;
+    loadingList = true;
     const version = ++loadVersion;
-    list.textContent = "Загрузка…";
+    const chatMode = isChat();
+    list.dataset.archive = String(!chatMode);
+    find("[data-list-title]").textContent = (
+      chatMode ? chatViews : folderViews
+    )[state.view];
+    find(".chat-status-filters").hidden = !chatMode;
+    find("[data-chat-choices]").hidden = !chatMode;
+    find("[data-archive-choices]").hidden =
+      chatMode || ["drafts", "scheduled"].includes(state.view);
+    find("[data-extra-filters]").hidden = !["sent", "inbox"].includes(
+      state.view,
+    );
+    const query = new URLSearchParams(state).toString();
+    const changing = !background && (displayedQuery !== query || list.inert);
+    const ready = changing
+      ? waitForPane(list, "inbox-messages", () => version === loadVersion)
+      : null;
+    if (!background) {
+      find("[data-pages]").inert = true;
+      find("[data-refresh]").setAttribute("aria-busy", "true");
+    }
     try {
       const result = await api(
-        (isChat() ? "/mailbox/chats?" : "/mailbox/messages?") +
-          new URLSearchParams(state),
+        (isChat() ? "/mailbox/chats?" : "/mailbox/messages?") + query,
       );
       if (version !== loadVersion || !root.isConnected) return;
+      const snapshot = JSON.stringify(result);
+      if (!changing && displayedQuery === query && snapshot === previousChats)
+        return;
+      previousChats = snapshot;
+      displayedQuery = query;
+      const focusedMessage =
+        !changing && document.activeElement?.dataset.message;
       const items = Array.isArray(result)
         ? result
         : result.items || result.drafts || [];
@@ -294,26 +757,38 @@ export async function mountFullInbox({
         ? `<details class="full-mail-sync"><summary>Состояние синхронизации · ${warnings.length}</summary>${warnings.map((w) => `<p>${e(typeof w === "string" ? w : w.error || w.message || JSON.stringify(w))}</p>`).join("")}</details>`
         : "";
       state.page = result.page || 1;
-      for (const [key, count] of Object.entries(result.counts || {}))
-        find(`[data-count="${key}"]`).textContent = count;
-      find("[data-chat-choices]").hidden = !isChat();
-      find("[data-archive-choices]").hidden = isChat();
-      find("[data-extra-filters]").hidden = !["sent", "inbox"].includes(
-        state.view,
-      );
+      if (result.counts) {
+        const { answers, other } = result.counts;
+        for (const [key, count] of Object.entries({
+          answers,
+          other,
+          all: answers + other,
+        })) {
+          const badge = find(`[data-count="${key}"]`);
+          badge.textContent = count;
+          badge.hidden = false;
+        }
+      } else
+        for (const badge of root.querySelectorAll("[data-count]"))
+          badge.hidden = true;
       find('[data-filter="folder"]').disabled = state.view === "sent";
       find('[data-filter="campaign"]').disabled = state.view === "drafts";
       for (const filter of root.querySelectorAll("[data-status-filter]"))
         filter.disabled = !isChat();
-      list.innerHTML = items.length
+      const entries = items.length
         ? items
             .map((m) =>
-              isChat()
-                ? `<button class="thread-button chat-card ${m.read ? "" : "full-mail-unread"}" data-message="${e(m.id)}" aria-current="${m.id === selectedMessageId}"><span><strong>${e(m.contact || "Неизвестный адрес")}</strong><time>${e(new Date(m.created).toLocaleDateString("ru-RU"))}</time></span><small>${e(m.subject || "Без темы")}</small>${m.status !== "new" ? `<small class="chat-row-status"><i class="chat-dot tone-${e(m.status)}"></i>${e(statuses[m.status])}</small>` : ""}</button>`
-                : `<button class="thread-button ${m.read || state.view === "drafts" ? "" : "full-mail-unread"}" data-message="${e(m.id)}"><strong>${m.starred ? "★ " : ""}${e(m.subject || "Без темы")}</strong><small>${e(m.from || m.to?.join(", ") || "")} · ${e(m.mailboxEmail || mailboxes.find((b) => b.id === m.mailboxId)?.email || "")}</small><small>${e(date(m.created || m.updated))} · ${e(label[m.kind] || m.kind || "")}${m.status ? ` · ${e(label[m.status] || m.status)}` : ""}${(Array.isArray(m.attachments) ? m.attachments.length : m.attachments) ? " · 📎" : ""}</small><small>${(m.folders || []).map((f) => `<span class="badge">${e(f)}</span>`).join(" ")}${m.campaignId ? ` <span class="badge">${e(campaigns.find((c) => c.id === m.campaignId)?.name || m.campaignId)}</span>` : ""}</small></button>`,
+              mailListRow(m, {
+                chat: chatMode,
+                selected: m.id === selectedMessageId,
+                labels: label,
+                campaigns,
+                escape: e,
+              }),
             )
             .join("")
         : '<p class="chat-empty">По этим условиям ничего не найдено</p>';
+      list.innerHTML = `<div class="chat-results${changing ? " chat-results-enter" : ""}">${entries}</div>`;
       const total = result.total ?? items.length,
         pageSize = result.pageSize || state.pageSize;
       find("[data-pages]").innerHTML =
@@ -335,6 +810,15 @@ export async function mountFullInbox({
             } else await showMessage(button.dataset.message);
           })),
       );
+      if (changing && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+        list.animate([{ opacity: 0.6 }, { opacity: 1 }], {
+          duration: 140,
+          easing: "ease-out",
+        });
+      if (focusedMessage)
+        list
+          .querySelector(`[data-message="${CSS.escape(focusedMessage)}"]`)
+          ?.focus({ preventScroll: true });
       const prev = find("[data-prev]"),
         next = find("[data-next]");
       if (prev)
@@ -348,23 +832,36 @@ export async function mountFullInbox({
           await reload();
         });
     } catch (err) {
-      if (version === loadVersion) {
+      if (!background && version === loadVersion) {
+        previousChats = "";
+        displayedQuery = "";
         list.innerHTML = `<div class="alert">${e(err.message)}</div>`;
         find("[data-pages]").innerHTML = "";
+      }
+    } finally {
+      ready?.();
+      if (version === loadVersion) {
+        loadingList = false;
+        find("[data-pages]").inert = false;
+        find("[data-refresh]").removeAttribute("aria-busy");
       }
     }
   }
 
   let composeInline = false;
   let closeCurrentCompose = () => {};
+  let saveBeforeLeaving = async () => true;
   let selectedMessageId = null;
   async function showMessage(id, autoMarkRead = true, draft = null) {
+    const version = ++detailVersion;
     if (composeInline && compose) {
       if (compose.locked) {
         notice("Дождитесь завершения отправки или сохранения.");
         return;
       }
-      if (
+      if (compose.replyToId) {
+        if (!(await saveBeforeLeaving()) || version !== detailVersion) return;
+      } else if (
         hasUnsavedCompose() &&
         !confirm(
           "Перейти без сохранения ответа? Сохраните черновик, чтобы вернуться к нему позже.",
@@ -373,29 +870,11 @@ export async function mountFullInbox({
         return;
       closeCurrentCompose();
     }
-    const version = ++detailVersion;
-    detail.textContent = "Загрузка письма…";
-    let conversation;
-    try {
-      conversation = await api(
-        `/mailbox/messages/${encodeURIComponent(id)}/conversation`,
-      );
-    } catch (err) {
-      if (version !== detailVersion) return;
-      detail.innerHTML =
-        '<p role="alert">Не удалось загрузить переписку.</p><button data-retry-thread>Повторить</button>';
-      detail.querySelector("[data-retry-thread]").onclick = run(() =>
-        showMessage(id),
-      );
-      throw err;
-    }
-    const turns = conversation.items || [];
-    const m = turns.find((item) => item.id === id);
-    if (!m) {
-      detail.textContent = "Письмо не найдено";
-      return;
-    }
-    if (version !== detailVersion) return;
+    const ready = waitForPane(
+      detail,
+      "inbox-thread",
+      () => version === detailVersion,
+    );
     selectedMessageId = id;
     root
       .querySelectorAll("[data-message]")
@@ -405,23 +884,122 @@ export async function mountFullInbox({
           String(button.dataset.message === id),
         ),
       );
+    let conversation;
+    try {
+      if (state.view === "scheduled") {
+        const m = await api(`/mailbox/messages/${encodeURIComponent(id)}`);
+        if (version !== detailVersion || !root.isConnected) return;
+        if (m.status !== "scheduled") {
+          leaveSelection();
+          await reload();
+          notice("Письмо уже вышло из очереди");
+          return;
+        }
+        find(".chat-workspace").classList.add("chat-open");
+        detail.innerHTML = `<article class="panel scheduled-letter"><button type="button" class="full-mail-back" data-back>К списку писем</button>
+          <h2>${e(m.subject || "Без темы")}</h2><p>От: ${e(m.mailboxEmail)}${Object.keys(
+            recipientLabels,
+          )
+            .filter((key) => m[key]?.length)
+            .map(
+              (key) => `<br>${recipientLabels[key]}: ${e(m[key].join(", "))}`,
+            )
+            .join("")}</p>
+          <p><strong>Запланировано на ${e(date(m.scheduledAt))}</strong></p>
+          ${m.scheduledAt <= Date.now() ? "<p>Ожидает обработки. Отправка учитывает подключение и лимит ящика.</p>" : ""}
+          <div data-preview></div><div class="full-mail-files">${(m.attachments || []).map((f) => `<a href="/api/mailbox/attachments/${encodeURIComponent(f.id)}" download>${e(f.name)}</a>`).join(" ")}</div>
+          <button type="button" data-cancel-schedule>Отменить и вернуть в черновики</button></article>`;
+        renderMessageBody(detail.querySelector("[data-preview]"), m);
+        detail.querySelector("[data-back]").onclick = leaveSelection;
+        detail.querySelector("[data-cancel-schedule]").onclick = run(
+          async (event) => {
+            event.currentTarget.disabled = true;
+            try {
+              await api(
+                `/mailbox/scheduled/${encodeURIComponent(id)}/cancel`,
+                {},
+              );
+              await selectView(find('[data-view="drafts"]'));
+              notice("Отправка отменена. Письмо в черновиках.");
+            } finally {
+              const button = detail.querySelector("[data-cancel-schedule]");
+              if (button) button.disabled = false;
+            }
+          },
+        );
+        return;
+      }
+      conversation = await api(
+        `/mailbox/messages/${encodeURIComponent(id)}/conversation${state.mailboxId && !draft ? "?mailboxId=" + encodeURIComponent(state.mailboxId) : ""}`,
+      );
+      // Older servers expose drafts through the standalone collection.
+      if (!conversation.replyDrafts) {
+        const ids = new Set(conversation.items.map((item) => item.id));
+        conversation.replyDrafts = (await api("/mailbox/drafts")).filter(
+          (item) => ids.has(item.replyToId),
+        );
+      }
+    } catch (err) {
+      if (version !== detailVersion || !root.isConnected) return;
+      find(".chat-workspace").classList.add("chat-open");
+      detail.innerHTML =
+        '<p role="alert">Не удалось загрузить переписку.</p><button data-retry-thread>Повторить</button>';
+      detail.querySelector("[data-retry-thread]").onclick = run(() =>
+        showMessage(id),
+      );
+      throw err;
+    } finally {
+      ready();
+    }
+    if (version !== detailVersion || !root.isConnected) return;
+    const turns = conversation.items || [];
+    const replyDrafts = new Map();
+    for (const item of conversation.replyDrafts) {
+      if (!replyDrafts.has(item.replyToId))
+        replyDrafts.set(item.replyToId, item);
+    }
+    for (const turn of turns) {
+      try {
+        const recovery = JSON.parse(
+          sessionStorage.getItem(replyRecoveryKey(turn.id)),
+        );
+        if (recovery?.replyToId === turn.id) {
+          const previous = replyDrafts.get(turn.id);
+          if (!previous || recovery.updated >= previous.updated)
+            replyDrafts.set(turn.id, {
+              ...previous,
+              ...recovery,
+              id: recovery.draftId || previous?.id,
+              recovered: true,
+            });
+        }
+      } catch {
+        /* Server drafts still work when browser storage is unavailable. */
+      }
+    }
+    const m = turns.find((item) => item.id === id);
+    if (!m) {
+      find(".chat-workspace").classList.add("chat-open");
+      detail.textContent = "Письмо не найдено";
+      return;
+    }
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
-    find(".chat-workspace").classList.add("chat-open");
     const chat = conversation.chat;
     const campaign = campaigns.find((c) => c.id === chat?.campaignId);
-    detail.innerHTML = `<article class="panel chat-thread"><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label><details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button><button data-block ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В чёрном списке" : "Добавить в чёрный список"}</button></div></details></header>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`;
-    detail.querySelector("[data-list-back]").onclick = () => {
+    detail.querySelector(".thread-measuring")?.remove();
+    detail.insertAdjacentHTML(
+      "beforeend",
+      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label><details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button><button data-block ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В чёрном списке" : "Добавить в чёрный список"}</button></div></details></header>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
+    );
+    const thread = detail.lastElementChild;
+    thread.querySelector("[data-list-back]").onclick = () => {
       find(".chat-workspace").classList.remove("chat-open");
       find(".full-mail-list").scrollIntoView({ block: "start" });
       find("[data-list] button")?.focus({ preventScroll: true });
     };
-    if (globalThis.matchMedia?.("(max-width: 800px)").matches) {
-      detail.scrollIntoView({ block: "start" });
-      detail.querySelector("[data-list-back]").focus({ preventScroll: true });
-    }
     if (detached) {
-      detail
+      thread
         .querySelectorAll(
           '[data-reply], [data-reply-all], [data-mail-action="archive"], [data-mail-action="spam"], [data-mail-action="trash"]',
         )
@@ -430,9 +1008,9 @@ export async function mountFullInbox({
       hint.className = "hint";
       hint.textContent =
         "Почта отключена. История доступна, действия у провайдера остановлены.";
-      detail.querySelector("article").prepend(hint);
+      thread.prepend(hint);
     }
-    const body = detail.querySelector("[data-body]");
+    const body = thread.querySelector("[data-body]");
     if (m.deliveryWarning) {
       const warning = document.createElement("div");
       warning.className = "alert";
@@ -443,13 +1021,20 @@ export async function mountFullInbox({
     body.innerHTML = turns
       .map(
         (item, i) =>
-          `<section class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}"><header><strong>${e(item.subject || "Без темы")}</strong><time>${e(date(item.created))}</time></header><div class="chat-envelope">От: ${e(item.from || item.mailboxEmail || "")}<br>Кому: ${e((item.to || []).join(", "))}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}</div>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button><button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button><button data-turn-forward="${i}">Переслать</button></div><div data-inline-reply="${i}"></div></section>`,
+          `<section class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}"><header><strong>${e(item.subject || "Без темы")}</strong><time>${e(date(item.created))}</time></header><div class="chat-envelope">От: ${e(item.from || item.mailboxEmail || "")}<br>Кому: ${e((item.to || []).join(", "))}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}</div>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button>${addsReplyRecipients(item) ? `<button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button>` : ""}<button data-turn-forward="${i}">Переслать</button></div></section>`,
       )
       .join("");
-    turns.forEach((item, i) => {
-      const host = body.querySelector(`[data-turn-body="${i}"]`);
+    const composeHost = document.createElement("div");
+    composeHost.className = "thread-compose-slot";
+    body.append(composeHost);
+    const messageBodies = body.querySelectorAll("[data-turn-body]");
+    turns.forEach((item, i) =>
+      renderMessageBody(messageBodies[i], item, item.id !== id),
+    );
+    function renderMessageBody(host, item, lazy = false) {
       if (item.html) {
         const frame = document.createElement("iframe");
+        if (lazy) frame.loading = "lazy";
         frame.setAttribute(
           "sandbox",
           "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
@@ -457,23 +1042,22 @@ export async function mountFullInbox({
         frame.onload = () => {
           const doc = frame.contentDocument;
           if (!doc?.body) return;
-          const resize = () => {
-            frame.style.height =
-              Math.max(60, doc.body.offsetHeight + 16) + "px";
-          };
-          new ResizeObserver(resize).observe(doc.body);
-          resize();
+          new ResizeObserver(([entry]) => {
+            const height =
+              entry.borderBoxSize?.[0]?.blockSize ?? doc.body.offsetHeight;
+            sizeMailFrame(frame, height);
+          }).observe(doc.body);
         };
         frame.title = "Текст письма";
         frame.className = "full-mail-body";
         frame.srcdoc =
-          "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'\"><style>body{display:flow-root;margin:0;padding:8px 0;font:14px/1.55 system-ui;overflow-wrap:anywhere;color:#20242b}a{color:#4543a9}img{max-width:100%}</style>" +
+          `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${item.direction === "out" ? "'self' https:" : "data:"}; form-action 'none'; base-uri 'none'"><style>body{display:flow-root;margin:0;padding:8px 0;font:14px/1.55 system-ui;overflow-wrap:anywhere;color:#20242b}a{color:#4543a9}img{max-width:100%}</style>` +
           item.html;
         host.append(frame);
       } else
         host.innerHTML = `<div class="full-mail-text">${e(item.text || "Письмо без текста")}</div>`;
-    });
-    detail.querySelectorAll("[data-mail-action]").forEach(
+    }
+    thread.querySelectorAll("[data-mail-action]").forEach(
       (button) =>
         (button.onclick = run(async () => {
           button.disabled = true;
@@ -488,12 +1072,12 @@ export async function mountFullInbox({
           }
         })),
     );
-    const respond = (index, all, saved = null) => {
+    const respond = (index, all, saved = null, focus = true) => {
       const target = turns[index];
       const trigger = body.querySelector(
         `[data-turn-${all ? "reply-all" : "reply"}="${index}"]`,
       );
-      const host = body.querySelector(`[data-inline-reply="${index}"]`);
+      const host = composeHost;
       const recipients = replyRecipients(target, target.mailboxEmail, all);
       if (composeInline && compose?.replyToId === target.id && !saved) {
         if (compose.locked) return;
@@ -502,24 +1086,31 @@ export async function mountFullInbox({
           compose.replyAll = all;
           form.elements.to.value = recipients.to.join(", ");
           form.elements.cc.value = recipients.cc.join(", ");
-          form.elements.to.dispatchEvent(new Event("input", { bubbles: true }));
+          for (const field of [form.elements.to, form.elements.cc])
+            field.dispatchEvent(new Event("input", { bubbles: true }));
         }
         form.querySelector(".ql-editor").focus();
         return;
       }
-      openCompose(
+      saved ||= replyDrafts.get(target.id);
+      return openCompose(
         saved
           ? { ...saved, draftId: saved.id }
           : {
               mailboxId: target.mailboxId,
               ...recipients,
-              subject: /^re:/i.test(target.subject || "")
-                ? target.subject
-                : `Re: ${target.subject || ""}`,
+              subject: `Re: ${target.subject || ""}`,
               replyToId: target.id,
               replyAll: all,
             },
-        { host, inline: true, trigger },
+        {
+          host,
+          inline: true,
+          trigger,
+          focus,
+          saved: (item) => replyDrafts.set(target.id, item),
+          deleted: () => replyDrafts.delete(target.id),
+        },
       );
     };
     for (const button of body.querySelectorAll(
@@ -529,11 +1120,11 @@ export async function mountFullInbox({
       const index = Number(
         all ? button.dataset.turnReplyAll : button.dataset.turnReply,
       );
-      button.onclick = () => respond(index, all);
+      button.onclick = run(() => respond(index, all));
     }
-    const forward = (index, saved = null) => {
+    const forward = (index, saved = null, focus = true) => {
       const target = turns[index];
-      openCompose(
+      return openCompose(
         saved
           ? {
               ...saved,
@@ -548,29 +1139,88 @@ export async function mountFullInbox({
               forwardId: target.id,
               forwardFiles: target.attachments,
               forwardAttachmentIds: target.attachments.map((f) => f.id),
-              subject: /^fwd:/i.test(target.subject || "")
-                ? target.subject
-                : "Fwd: " + (target.subject || ""),
-              body:
-                "---------- Пересылаемое письмо ----------\nОт: " +
-                (target.from || "") +
-                "\nТема: " +
-                (target.subject || "") +
-                "\n\n" +
-                (target.text || ""),
+              subject: "Fwd: " + (target.subject || ""),
+              includeOriginal: true,
             },
         {
           inline: true,
-          host: body.querySelector(`[data-inline-reply="${index}"]`),
+          host: composeHost,
+          focus,
           trigger: body.querySelector(`[data-turn-forward="${index}"]`),
         },
       );
     };
     for (const button of body.querySelectorAll("[data-turn-forward]"))
-      button.onclick = () => forward(Number(button.dataset.turnForward));
-    if (draft?.forwardId) forward(turns.indexOf(m), draft);
-    else if (draft && !detached)
-      respond(turns.indexOf(m), !!draft.replyAll, draft);
+      button.onclick = run(() => forward(Number(button.dataset.turnForward)));
+    if (!draft && !compose) {
+      draft = [...replyDrafts.values()].sort(
+        (a, b) => b.updated - a.updated,
+      )[0];
+    } else if (draft?.replyToId) {
+      const recovered = replyDrafts.get(draft.replyToId);
+      draft =
+        recovered?.recovered && recovered.id === draft.id
+          ? recovered
+          : conversation.replyDrafts.find((item) => item.id === draft.id);
+    }
+    const mobile = matchMedia("(max-width: 800px)").matches;
+    const reader = detail.closest(".chat-reading");
+    const turnIndex = draft
+      ? turns.findIndex(
+          (turn) => turn.id === (draft.replyToId || draft.forwardId),
+        )
+      : isChat()
+        ? turns.length - 1
+        : turns.indexOf(m);
+    const target =
+      messageBodies[Math.max(0, turnIndex)].closest(".full-mail-turn");
+    const isCurrent = () => version === detailVersion && thread.isConnected;
+    detail.inert = true;
+    await measureOpeningFrames(
+      thread,
+      target,
+      mobile ? window.innerHeight : reader.clientHeight,
+      isCurrent,
+    );
+    if (!isCurrent()) {
+      thread.remove();
+      return;
+    }
+    for (const old of Array.from(detail.children))
+      if (old !== thread) old.remove();
+    find(".chat-workspace").classList.add("chat-open");
+    thread.classList.remove("thread-measuring");
+    thread.inert = detail.inert = false;
+    if (draft?.forwardId) await forward(turns.indexOf(m), draft, false);
+    else if (draft?.replyToId && !detached) {
+      const index = turns.findIndex((turn) => turn.id === draft.replyToId);
+      if (index >= 0) await respond(index, !!draft.replyAll, draft, false);
+    }
+    if (!isCurrent()) return;
+    const editor = composeHost.querySelector(".ql-editor");
+    const anchor = editor || target;
+    const headerHeight = thread.querySelector(".chat-header").offsetHeight;
+    const box = anchor.getBoundingClientRect();
+    if (mobile) {
+      if (!editor && turnIndex === 0)
+        detail.scrollIntoView({ block: "start", behavior: "instant" });
+      else
+        anchor.scrollIntoView({
+          block:
+            box.height + headerHeight > window.innerHeight ? "start" : "end",
+          behavior: "instant",
+        });
+      (editor || thread.querySelector("[data-list-back]")).focus({
+        preventScroll: true,
+      });
+    } else {
+      const pane = reader.getBoundingClientRect();
+      reader.scrollTop +=
+        box.height + headerHeight > reader.clientHeight
+          ? box.top - pane.top - headerHeight
+          : box.bottom - pane.bottom;
+      editor?.focus({ preventScroll: true });
+    }
     const threadPath =
       "/mailbox/messages/" + encodeURIComponent(id) + "/conversation";
     const select = detail.querySelector("[data-chat-label]");
@@ -579,7 +1229,7 @@ export async function mountFullInbox({
       try {
         await api(threadPath, { action: "status", status: select.value });
         chat.status = select.value;
-        await reload();
+        if (root.isConnected && version === detailVersion) await reload();
       } catch (err) {
         select.value = chat.status;
         throw err;
@@ -618,47 +1268,64 @@ export async function mountFullInbox({
     const campaignButton = detail.querySelector("[data-open-campaign]");
     if (campaignButton)
       campaignButton.onclick = run(async () => {
-        if (compose?.locked || hasUnsavedCompose()) {
-          notice("Сохраните или закройте письмо перед переходом.");
-          return;
-        }
-        await openCampaign(campaign.id);
+        if (!(await root.prepareInboxExit())) return;
+        await openCampaign(campaign.id, id);
       });
-    if (!draft && isChat())
-      body
-        .querySelector(".full-mail-turn:last-child")
-        ?.scrollIntoView({ block: "nearest" });
     if (
       autoMarkRead &&
       (isChat()
         ? turns.some((t) => t.direction === "in" && !t.read)
         : !m.read && !outgoing)
     ) {
+      let changed = false;
       try {
         const unread = isChat()
           ? turns.filter((t) => t.direction === "in" && !t.read)
           : [m];
-        for (const item of unread)
+        for (const item of unread) {
           await api(`/mailbox/messages/${encodeURIComponent(item.id)}/action`, {
             action: "read",
           });
+          changed = true;
+        }
         const readButton = detail.querySelector('[data-mail-action="read"]');
         if (version === detailVersion && readButton) {
           readButton.dataset.mailAction = "unread";
           readButton.textContent = "Отметить непрочитанным";
         }
-        await reload();
       } catch (err) {
         error(err);
+      } finally {
+        if (changed && root.isConnected) await reload();
       }
     }
   }
 
   let hasUnsavedCompose = () => false;
-  root.isDirtyFullInbox = () => hasUnsavedCompose();
-  function openCompose(initial = {}, placement = {}) {
-    if (composeInline && compose && !compose.locked && !hasUnsavedCompose())
-      closeCurrentCompose();
+  root.prepareInboxExit = async () => {
+    if (!compose) return true;
+    if (compose.replyToId) {
+      const previous = compose;
+      if (!(await saveBeforeLeaving())) return false;
+      if (previous === compose) closeCurrentCompose();
+      return true;
+    }
+    if (compose.locked) {
+      notice("Дождитесь завершения операции.");
+      return false;
+    }
+    return (
+      !hasUnsavedCompose() ||
+      confirm("В письме есть несохранённые изменения. Покинуть инбокс?")
+    );
+  };
+  async function openCompose(initial = {}, placement = {}) {
+    if (composeInline && compose && !compose.locked) {
+      const previous = compose;
+      if (compose.replyToId && !(await saveBeforeLeaving())) return;
+      if (previous === compose && !hasUnsavedCompose()) closeCurrentCompose();
+    }
+    if (placement.host && !placement.host.isConnected) return;
     if (compose) {
       notice(
         "Сохраните или закройте открытое письмо перед созданием следующего.",
@@ -680,6 +1347,8 @@ export async function mountFullInbox({
     };
     composeInline = !!placement.inline;
     const host = placement.host || find("[data-compose]");
+    if (placement.inline)
+      placement.trigger?.closest(".full-mail-turn")?.after(host);
     const senderOptions = opts(
       [
         ["", "Выберите ящик"],
@@ -690,36 +1359,34 @@ export async function mountFullInbox({
       compose.mailboxId,
     );
     host.classList.toggle("full-mail-inline-reply", !!placement.inline);
-    host.innerHTML = placement.inline
-      ? renderReply(compose, senderOptions, e)
-      : `<form class="panel full-mail-compose"><h2>${initial.draftId ? "Черновик" : "Новое письмо"}</h2><label>Отправитель<select name="mailboxId" required>${senderOptions}</select></label>${["to", "cc", "bcc"].map((name) => `<label>${{ to: "Кому", cc: "Копия", bcc: "Скрытая копия" }[name]}<input name="${name}" value="${e((Array.isArray(compose[name]) ? compose[name] : parseRecipients(compose[name])).join(", "))}" ${name === "to" ? "required" : ""} placeholder="email@example.com, второй адрес"></label>`).join("")}<label>Тема<input name="subject" value="${e(compose.subject)}" maxlength="998"></label><label>Формат<select name="format">${opts(
-          [
-            ["plain", "Обычный текст"],
-            ["markdown", "Markdown"],
-          ],
-          compose.format,
-        )}</select></label><label>Письмо<textarea name="body" rows="12" required maxlength="200000">${e(compose.body)}</textarea></label><label>Вложения (до 8 МБ суммарно, до 20 файлов)<input type="file" multiple data-files></label><div data-attachments></div><div data-send-status role="status"></div><div class="actions"><button class="primary" type="submit" data-send>Отправить</button><button type="button" data-save>Сохранить черновик</button>${compose.draftId ? '<button type="button" data-delete>Удалить черновик</button>' : ""}<button type="button" data-close>Закрыть</button></div></form>`;
+    host.innerHTML = renderCompose(compose, senderOptions, e);
     const form = host.querySelector("form"),
       status = form.querySelector("[data-send-status]");
-    const reply = placement.inline
-      ? bindReply(form, {
-          api,
-          notice,
-          parseRecipients,
-          locked: () => compose.locked,
-        })
-      : null;
+    if (placement.focus === false) form.classList.add("restored-reply");
+    form.toggleAttribute(
+      "data-include-original",
+      compose.includeOriginal === true && !!compose.forwardId,
+    );
+    const editing = compose;
+    const autosave = Boolean(editing.replyToId);
+    const recipients = bindRecipients(form);
+    const reply = bindCompose(form, {
+      api,
+      notice,
+      recipients,
+      locked: () => editing.locked,
+      scheduledAt: editing.scheduledAt,
+    });
     const read = () => {
       for (const name of ["mailboxId", "subject", "body", "format"])
-        compose[name] = form.elements[name].value;
-      for (const name of ["to", "cc", "bcc"])
-        compose[name] = parseRecipients(form.elements[name].value);
-      if (reply) compose.to = reply.addresses();
-      if (compose.forwardFiles?.length)
-        compose.forwardAttachmentIds = Array.from(
+        editing[name] = form.elements[name].value;
+      Object.assign(editing, recipients());
+      if (editing.forwardFiles?.length)
+        editing.forwardAttachmentIds = Array.from(
           form.querySelectorAll("[data-forward-file]:checked"),
         ).map((input) => input.value);
-      const { forwardFiles, ...payload } = compose;
+      const { forwardFiles, recovered, ...payload } = editing;
+      payload.scheduledAt = reply.scheduledAt();
       return payload;
     };
     const snapshot = () => {
@@ -734,10 +1401,104 @@ export async function mountFullInbox({
         payload.format,
         payload.attachments,
         payload.forwardAttachmentIds,
+        payload.replyAll,
+        payload.scheduledAt,
       ]);
     };
-    let savedSnapshot = snapshot();
-    hasUnsavedCompose = () => !!compose && snapshot() !== savedSnapshot;
+    let savedSnapshot = initial.recovered ? null : snapshot();
+    let saveTimer, pendingSave;
+    const draftStatus = form.querySelector("[data-draft-status]");
+    const createId = initial.createId || crypto.randomUUID();
+    const setDraftStatus = (text) => {
+      if (draftStatus && draftStatus.textContent !== text)
+        draftStatus.textContent = text;
+    };
+    hasUnsavedCompose = () =>
+      editing === compose && snapshot() !== savedSnapshot;
+    async function persist(force) {
+      let next = snapshot();
+      while (next !== savedSnapshot || (force && !editing.draftId)) {
+        setDraftStatus("Сохранение…");
+        const payload = { ...read(), id: editing.draftId, createId };
+        const draft = await api("/mailbox/drafts", payload);
+        editing.draftId = draft.id;
+        savedSnapshot = next;
+        placement.saved?.(draft);
+        form.querySelector("[data-delete]").hidden = false;
+        next = snapshot();
+      }
+      setDraftStatus(editing.draftId ? "Черновик сохранён" : "");
+      if (autosave) {
+        form.querySelector("[data-save]").hidden = true;
+        try {
+          sessionStorage.removeItem(replyRecoveryKey(editing.replyToId));
+        } catch {}
+      }
+    }
+    function flush(force = false) {
+      clearTimeout(saveTimer);
+      pendingSave ??= persist(force)
+        .catch((err) => {
+          setDraftStatus("Не удалось сохранить: " + err.message);
+          form.querySelector("[data-save]").hidden = false;
+          throw err;
+        })
+        .finally(() => {
+          pendingSave = null;
+        });
+      return pendingSave;
+    }
+    function scheduleSave() {
+      if (!autosave || editing !== compose || editing.locked) return;
+      clearTimeout(saveTimer);
+      setDraftStatus("Сохранение…");
+      saveTimer = setTimeout(() => {
+        if (editing === compose && !editing.locked) flush().catch(() => {});
+      }, 550);
+    }
+    saveBeforeLeaving = async () => {
+      if (editing.locked || reply.imageBusy()) {
+        notice("Дождитесь завершения операции.");
+        return false;
+      }
+      try {
+        await flush();
+        return editing === compose && !editing.locked && !reply.imageBusy();
+      } catch (err) {
+        notice("Черновик не сохранён. " + err.message, "error");
+        return false;
+      }
+    };
+    const lifecycle = new AbortController();
+    if (autosave) {
+      form.addEventListener("input", scheduleSave);
+      form.addEventListener("change", scheduleSave);
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (document.hidden && !editing.locked && hasUnsavedCompose())
+            flush().catch(() => {});
+        },
+        { signal: lifecycle.signal },
+      );
+      window.addEventListener(
+        "pagehide",
+        () => {
+          if (editing !== compose || !hasUnsavedCompose()) return;
+          try {
+            sessionStorage.setItem(
+              replyRecoveryKey(editing.replyToId),
+              JSON.stringify({ ...read(), createId, updated: Date.now() }),
+            );
+          } catch {
+            /* Large attachments may exceed the tab's recovery quota. */
+          }
+        },
+        { signal: lifecycle.signal },
+      );
+      if (initial.recovered) scheduleSave();
+      else if (editing.draftId) setDraftStatus("Черновик сохранён");
+    }
     const renderAttachments = () => {
       form.querySelector("[data-attachments]").innerHTML = compose.attachments
         .map(
@@ -750,6 +1511,8 @@ export async function mountFullInbox({
           (b.onclick = () => {
             compose.attachments.splice(Number(b.dataset.remove), 1);
             renderAttachments();
+            reply.refresh();
+            scheduleSave();
           }),
       );
     };
@@ -803,17 +1566,22 @@ export async function mountFullInbox({
         ))
           element.disabled = false;
         reply?.refresh();
+        scheduleSave();
       }
     });
     const close = () => {
+      clearTimeout(saveTimer);
+      lifecycle.abort();
       compose = null;
       composeInline = false;
       host.innerHTML = "";
       host.classList.remove("full-mail-inline-reply");
     };
     closeCurrentCompose = close;
-    form.querySelector("[data-close]").onclick = () => {
-      if (
+    form.querySelector("[data-close]").onclick = run(async () => {
+      if (autosave && !compose.locked) {
+        if (!(await saveBeforeLeaving()) || compose !== editing) return;
+      } else if (
         hasUnsavedCompose() &&
         !confirm(
           "Закрыть письмо без сохранения изменений? Чтобы сохранить текст, нажмите «Сохранить черновик».",
@@ -822,9 +1590,14 @@ export async function mountFullInbox({
         return;
       close();
       placement.trigger?.focus({ preventScroll: true });
-    };
+    });
     form.querySelector("[data-save]").onclick = run(async () => {
       if (compose.locked || uploading) return;
+      if (autosave) {
+        await flush(true);
+        notice("Черновик сохранён");
+        return;
+      }
       const payload = { ...read(), id: compose.draftId };
       compose.locked = true;
       reply?.editor.setDisabled(true);
@@ -846,48 +1619,94 @@ export async function mountFullInbox({
         reply?.refresh();
       }
     });
-    if (compose.draftId)
-      form.querySelector("[data-delete]").onclick = run(async () => {
-        if (compose.locked || uploading) return;
-        if (!confirm("Удалить этот черновик? Восстановить его будет нельзя."))
-          return;
-        const draftId = compose.draftId;
-        compose.locked = true;
-        Array.from(form.elements).forEach((element) => {
-          element.disabled = true;
-        });
-        try {
-          await api(
-            `/mailbox/drafts/${encodeURIComponent(draftId)}/delete`,
-            {},
-          );
-          close();
-          await reload();
-        } finally {
-          if (host.contains(form)) {
-            compose.locked = false;
-            Array.from(form.elements).forEach((element) => {
-              element.disabled = false;
-            });
-          }
-        }
+    form.querySelector("[data-delete]").onclick = run(async () => {
+      if (compose.locked || uploading) return;
+      if (!confirm("Удалить этот черновик? Восстановить его будет нельзя."))
+        return;
+      const draftId = compose.draftId;
+      compose.locked = true;
+      Array.from(form.elements).forEach((element) => {
+        element.disabled = true;
       });
+      try {
+        clearTimeout(saveTimer);
+        if (pendingSave) await pendingSave.catch(() => {});
+        await api(`/mailbox/drafts/${encodeURIComponent(draftId)}/delete`, {});
+        placement.deleted?.();
+        close();
+        await reload();
+      } finally {
+        if (host.contains(form)) {
+          compose.locked = false;
+          Array.from(form.elements).forEach((element) => {
+            element.disabled = false;
+          });
+        }
+      }
+    });
     form.onsubmit = async (event) => {
       event.preventDefault();
-      if (compose.locked || uploading || !form.reportValidity()) return;
+      if (
+        compose.locked ||
+        uploading ||
+        reply.imageBusy() ||
+        !form.reportValidity()
+      )
+        return;
       const payload = read();
-      compose.requestId ||= crypto.randomUUID();
-      payload.requestId = compose.requestId;
+      payload.scheduledAt = reply.scheduledAt();
+      if (payload.scheduledAt !== null && !(payload.scheduledAt > Date.now())) {
+        notice("Выберите дату и время в будущем");
+        form.querySelector("[data-send-time]").focus();
+        return;
+      }
+      if (!(payload.to.length || payload.cc.length || payload.bcc.length)) {
+        notice("Добавьте хотя бы одного получателя");
+        form.querySelector("[data-add-address]").focus();
+        return;
+      }
       compose.locked = true;
       reply?.editor.setDisabled(true);
       Array.from(form.elements).forEach((element) => {
         element.disabled = true;
       });
-      status.textContent = "Отправляется…";
+      if (autosave) {
+        try {
+          await flush();
+          payload.draftId = editing.draftId;
+        } catch (err) {
+          editing.locked = false;
+          reply.editor.setDisabled(false);
+          for (const el of form.elements) el.disabled = false;
+          reply.refresh();
+          notice("Черновик не сохранён. " + err.message, "error");
+          return;
+        }
+      }
+      compose.requestId ||= crypto.randomUUID();
+      payload.requestId = compose.requestId;
+      status.textContent = payload.scheduledAt
+        ? "Планируем отправку…"
+        : "Отправляется…";
       try {
-        const result = await api("/mailbox/send", payload),
+        const result = await api(
+            payload.scheduledAt ? "/mailbox/schedule" : "/mailbox/send",
+            payload,
+          ),
           message = result.message || result;
-        if (message.status === "sent") {
+        if (message.status === "scheduled") {
+          close();
+          if (state.mailboxId) {
+            state.mailboxId = payload.mailboxId;
+            find('[data-filter="mailboxId"]').value = state.mailboxId;
+          }
+          state.folder = state.kind = state.campaign = state.search = "";
+          for (const key of ["folder", "kind", "campaign"])
+            find(`[data-filter="${key}"]`).value = "";
+          search.reset();
+          await selectView(find('[data-view="scheduled"]'));
+          notice("Отправка запланирована на " + date(message.created));
+        } else if (message.status === "sent") {
           notice(
             result.deliveryWarning || message.deliveryWarning
               ? "Письмо отправлено частично. Откройте его в отправленных, чтобы проверить отклонённых получателей."
@@ -903,6 +1722,10 @@ export async function mountFullInbox({
             return;
           }
           state.view = "sent";
+          if (state.mailboxId) {
+            state.mailboxId = payload.mailboxId;
+            find('[data-filter="mailboxId"]').value = payload.mailboxId;
+          }
           state.folder = "";
           state.page = 1;
           root
@@ -917,27 +1740,44 @@ export async function mountFullInbox({
         } else
           status.innerHTML = `<div class="alert">${e(label[message.status] || message.status || "Результат отправки неизвестен")}. Повторная отправка отключена. Проверьте журнал отправленных и почтового провайдера.</div>`;
       } catch (err) {
-        status.innerHTML = `<div class="alert">${e(err.message)}. Результат отправки может быть неизвестен. Повторная отправка отключена; проверьте отправленные письма у провайдера. Код запроса: ${e(compose.requestId)}</div>`;
+        if (payload.scheduledAt && host.contains(form)) {
+          status.textContent =
+            err.message +
+            (err.status >= 400 && err.status < 500
+              ? ""
+              : ". Проверьте папку «Отложенные» или повторите запрос.");
+          compose.locked = false;
+          reply.editor.setDisabled(false);
+          for (const el of form.elements) el.disabled = false;
+          reply.refresh();
+        } else if (host.contains(form))
+          status.innerHTML = `<div class="alert">${e(err.message)}. Результат отправки может быть неизвестен. Повторная отправка отключена; проверьте отправленные письма у провайдера. Код запроса: ${e(payload.requestId)}</div>`;
       } finally {
         if (host.contains(form))
           form.querySelector("[data-close]").disabled = false;
       }
     };
     if (placement.focus !== false) {
-      if (!placement.inline) host.scrollIntoView({ block: "nearest" });
-      form
-        .querySelector(
-          placement.inline
-            ? ".ql-editor"
-            : initial.mailboxId
-              ? '[name="to"]'
-              : '[name="mailboxId"]',
-        )
-        .focus({ preventScroll: !placement.inline });
+      const input = form.querySelector(
+        placement.inline
+          ? ".ql-editor"
+          : initial.mailboxId
+            ? "#add-recipient-to"
+            : '[name="mailboxId"]',
+      );
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({
+        block: "nearest",
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
     }
   }
 
-  find("[data-new]").onclick = () => openCompose();
+  find("[data-new]").onclick = run(() =>
+    openCompose({ mailboxId: state.mailboxId }),
+  );
   find("[data-refresh]").onclick = run(reload);
   for (const group of root.querySelectorAll("[data-choice]")) {
     const labels = Array.from(group.querySelectorAll("label"));
@@ -992,34 +1832,98 @@ export async function mountFullInbox({
   root.querySelectorAll("[data-filter]").forEach(
     (input) =>
       (input.onchange = run(async () => {
-        state[input.dataset.filter] = input.value;
-        if (input.dataset.filter === "mailboxId") state.folder = "";
-        state.page = 1;
-        await reload();
-      })),
-  );
-  root.querySelectorAll("[data-view]").forEach(
-    (button) =>
-      (button.onclick = run(async () => {
-        if (composeInline && compose) {
-          if (compose.locked || hasUnsavedCompose()) {
-            notice("Сохраните или закройте ответ перед сменой папки.");
+        if (input.dataset.filter === "mailboxId") {
+          if (!(await leaveSelection())) {
+            input.value = state.mailboxId;
             return;
           }
-          closeCurrentCompose();
+          state.folder = "";
         }
-        state.view = button.dataset.view;
-        selectedMessageId = null;
-        find(".chat-workspace").classList.remove("chat-open");
+        state[input.dataset.filter] = input.value;
         state.page = 1;
-        detailVersion++;
-        detail.innerHTML = '<div class="empty">Выберите письмо</div>';
-        root
-          .querySelectorAll("[data-view]")
-          .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
         await reload();
       })),
   );
+  async function leaveSelection() {
+    const version = ++detailVersion;
+    if (compose) {
+      if (compose.replyToId) {
+        if (!(await saveBeforeLeaving()) || version !== detailVersion)
+          return false;
+      } else if (compose.locked || hasUnsavedCompose()) {
+        notice("Сохраните или закройте письмо перед переходом.");
+        return false;
+      }
+      closeCurrentCompose();
+    }
+    selectedMessageId = null;
+    detail.inert = false;
+    detail.removeAttribute("aria-busy");
+    find(".chat-workspace").classList.remove("chat-open");
+    detail.innerHTML = '<div class="empty">Выберите переписку</div>';
+    return true;
+  }
+  const previousViews = [];
+  async function selectView(button, back = false) {
+    if (!(await leaveSelection())) return;
+    if (back) previousViews.pop();
+    else if (state.view !== button.dataset.view) previousViews.push(state.view);
+    state.view = button.dataset.view;
+    state.page = 1;
+    if (state.view === "all") {
+      clearTimeout(timer);
+      state.search = state.status = state.unread = state.chatCampaign = "";
+      search.reset();
+      for (const filter of root.querySelectorAll("[data-status-filter]"))
+        filter.setAttribute("aria-pressed", "false");
+      for (const checkbox of root.querySelectorAll(
+        "[data-choice] input:checked",
+      ))
+        checkbox.checked = false;
+      find("[data-choice-count]").textContent = "";
+    }
+    root
+      .querySelectorAll("[data-view]")
+      .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+    await reload();
+  }
+  root.querySelectorAll("[data-view]").forEach((button) => {
+    button.onclick = run(() => selectView(button));
+  });
+  root.escapeInbox = async () => {
+    if (compose) {
+      const panel = find(".full-mail-compose [data-insert-panel]");
+      if (closeEditorPanel(panel)) return true;
+      const schedulePanel = find(".full-mail-compose [data-schedule-panel]");
+      if (schedulePanel && !schedulePanel.hidden && !compose.locked) {
+        schedulePanel.querySelector("[data-now]").click();
+        return true;
+      }
+      if (compose.locked)
+        notice("Дождитесь завершения отправки или сохранения.");
+      else find("[data-close]")?.click();
+      if (!compose && !selectedMessageId) find("[data-new]").focus();
+      return true;
+    }
+    if (selectedMessageId || !detail.querySelector(".empty")) {
+      const selected = find('[data-message][aria-current="true"]');
+      await leaveSelection();
+      selected?.setAttribute("aria-current", "false");
+      (selected || find("[data-search] input"))?.focus({ preventScroll: true });
+      return true;
+    }
+    const previous = previousViews.at(-1);
+    if (!previous) return false;
+    const button = find(`[data-view="${previous}"]`);
+    await selectView(button, true);
+    button.focus();
+    return true;
+  };
   await reload();
+  if (restoreMessage) await showMessage(restoreMessage, false);
+  const refreshChats = setInterval(() => {
+    if (!root.isConnected) clearInterval(refreshChats);
+    else if (!document.hidden && isChat()) void reload({ background: true });
+  }, 30000);
   return { reload };
 }

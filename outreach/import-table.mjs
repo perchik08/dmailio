@@ -53,7 +53,7 @@ function columnSamples(rows, position) {
   return samples;
 }
 
-export function parseCsvTable(text) {
+export function parseCsvTable(text, { headers = true } = {}) {
   if (typeof text !== "string")
     throw new Error("CSV-файл прочитать не удалось");
   requireFileSize(Buffer.byteLength(text, "utf8"));
@@ -81,18 +81,28 @@ export function parseCsvTable(text) {
     throw new Error(
       "Лист пустой — в файле нет заголовков и данных. Добавьте их или выберите другой файл и загрузите снова.",
     );
-  const headerRecord = records[0].record.map((value) =>
-    String(value ?? "").trim(),
-  );
+  const width = headers
+    ? records[0].record.length
+    : records.reduce((max, entry) => Math.max(max, entry.record.length), 0);
+  if (width > MAX_IMPORT_COLUMNS)
+    throw new Error("В таблице может быть не больше 200 колонок");
+  const sample = records.slice(0, 10);
+  const headerRecord = headers
+    ? records[0].record.map((value) => String(value ?? "").trim())
+    : Array.from({ length: width }, (_, i) =>
+        sample.some(({ record }) =>
+          /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(record[i] ?? "").trim()),
+        )
+          ? "Email"
+          : "Колонка " + (i + 1),
+      );
   if (!headerRecord.length || !headerRecord.some(Boolean))
     throw new Error(
       "В CSV нет названий столбцов. Добавьте строку заголовков и загрузите файл снова.",
     );
-  if (headerRecord.length > MAX_IMPORT_COLUMNS)
-    throw new Error("В таблице может быть не больше 200 колонок");
 
   const rows = [];
-  for (const { record, info } of records.slice(1)) {
+  for (const { record, info } of headers ? records.slice(1) : records) {
     const values = headerRecord.map((_, index) => String(record[index] ?? ""));
     if (
       record.length > headerRecord.length &&

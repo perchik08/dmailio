@@ -133,13 +133,23 @@ export function renderContent(
         },
         allowedStyles: {
           "*": {
-            color: [/^#[0-9a-f]{3,8}$/i, /^[a-z]+$/i],
-            "background-color": [/^#[0-9a-f]{3,8}$/i, /^[a-z]+$/i],
+            color: [
+              /^#[0-9a-f]{3,8}$/i,
+              /^[a-z]+$/i,
+              /^rgb\(\d{1,3},\s*\d{1,3},\s*\d{1,3}\)$/i,
+            ],
+            "background-color": [
+              /^#[0-9a-f]{3,8}$/i,
+              /^[a-z]+$/i,
+              /^rgb\(\d{1,3},\s*\d{1,3},\s*\d{1,3}\)$/i,
+            ],
             "text-align": [/^(left|right|center)$/],
             "font-weight": [/^(normal|bold|[1-9]00)$/],
             "font-style": [/^(normal|italic)$/],
             "font-size": [/^\d{1,2}(px|pt)$/],
-            "font-family": [/^(Arial|Georgia|Times New Roman|Courier New)$/i],
+            "font-family": [
+              /^(['"]?)(Arial|Verdana|Tahoma|Georgia|Times New Roman|Courier New)\1$/i,
+            ],
             "text-decoration": [/^(none|underline|line-through)$/],
           },
         },

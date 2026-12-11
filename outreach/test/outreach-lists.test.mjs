@@ -117,3 +117,33 @@ test("saved Excel contacts combine with CSV, preserve fields and never duplicate
     store.close();
   }
 });
+
+test("manual list contacts preserve variables for campaigns and reject repeated addresses without changing the original", (t) => {
+  const store = new Store(":memory:", "a".repeat(64));
+  t.after(() => store.close());
+  const { id } = store.createLeadList("Партнёры");
+  const fields = { Имя: "Анна", Отрасль: "Дизайн", Telegram: "@example" };
+  assert.equal(store.addListContact(id, " Anna@Example.org ", fields).added, 1);
+  assert.deepEqual(
+    store.addListContact(id, "anna@example.org", { "Новый атрибут": "Б" }),
+    { added: 0, duplicates: 1 },
+  );
+  assert.throws(() => store.addListContact(id, "invalid", {}));
+  assert.throws(() =>
+    store.addListContact(id, "other@example.org", { constructor: "invalid" }),
+  );
+  assert.deepEqual(store.listContacts(id), [
+    {
+      email: "anna@example.org",
+      fields: {
+        email: "anna@example.org",
+        Email: "anna@example.org",
+        ...fields,
+      },
+    },
+  ]);
+  assert.deepEqual(store.leadList(id).variables, [
+    "Email",
+    ...Object.keys(fields),
+  ]);
+});

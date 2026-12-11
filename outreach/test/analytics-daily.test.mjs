@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../store.mjs";
+import {
+  reportRange,
+  activityReport,
+  activityJournal,
+} from "../activity-report.mjs";
 import ExcelJS from "exceljs";
 import { analyticsWorkbook } from "../analytics-workbook.mjs";
 
@@ -83,6 +88,35 @@ test("daily analytics zero-fills UTC dates and uses actual event timestamps with
   store.db
     .prepare("UPDATE messages SET parent=? WHERE id IN (?,?)")
     .run(sent.message_id, reply.id, bounce.id);
+  const params = new URLSearchParams({ from: "2026-11-28", to: "2026-11-28" });
+  const range = reportRange(params);
+  const report = activityReport(store, campaign.id, range);
+  assert.equal(report.days, 1);
+  assert.equal(report.sent, 0);
+  assert.equal(report.steps[0].clicks, 1);
+  assert.equal(report.steps[0].bounces, 1);
+  const filter = (query, period = range) =>
+    activityJournal(store, campaign.id, period, new URLSearchParams(query))
+      .events;
+  assert.deepEqual(
+    filter({ action: "click", sender: box.id, search: "RECIPIENT" }).map(
+      (r) => r.id,
+    ),
+    [sent.id],
+  );
+  assert.equal(filter({ action: "sent" }).length, 0);
+  assert.equal(filter({ action: "click", sender: "other" }).length, 0);
+  const week = reportRange(new URLSearchParams({ days: "7" }), now);
+  assert.deepEqual(
+    filter({ action: "delivered" }, week).map((r) => r.id),
+    [sent.id],
+  );
+  assert.equal(filter({ action: "no_open" }, week).length, 0);
+  for (const to of ["2026-11-27", "2026-11-31", ""]) {
+    assert.throws(() =>
+      reportRange(new URLSearchParams({ from: "2026-11-28", to })),
+    );
+  }
   const { steps } = store.analytics(campaign.id);
   assert.deepEqual(
     { ...steps[0] },

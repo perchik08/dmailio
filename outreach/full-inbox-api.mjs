@@ -26,7 +26,10 @@ export async function handleFullInbox({
     /^\/api\/mailbox\/messages\/([^/]+)\/conversation$/,
   );
   if (conversation && method === "GET") {
-    const result = inbox.conversation(decodeURIComponent(conversation[1]));
+    const result = inbox.conversation(
+      decodeURIComponent(conversation[1]),
+      url.searchParams.get("mailboxId"),
+    );
     send(result || { error: "Письмо не найдено" }, result ? 200 : 404);
     return true;
   }
@@ -129,9 +132,24 @@ export async function handleFullInbox({
     send({ ok: true });
     return true;
   }
-  if (path === "/api/mailbox/send" && method === "POST") {
+  const cancelScheduled = path.match(
+    /^\/api\/mailbox\/scheduled\/([^/]+)\/cancel$/,
+  );
+  if (cancelScheduled && method === "POST") {
+    send(inbox.cancelScheduled(cancelScheduled[1]));
+    return true;
+  }
+  if (
+    ["/api/mailbox/send", "/api/mailbox/schedule"].includes(path) &&
+    method === "POST"
+  ) {
+    const schedule = path === "/api/mailbox/schedule";
+    requireValue(
+      schedule === (data.scheduledAt != null),
+      "Укажите время для отложенной отправки",
+    );
     const reserved = inbox.reserveOutgoing(data);
-    if (reserved.reservationFresh) await worker.deliver(reserved);
+    if (!schedule && reserved.reservationFresh) await worker.deliver(reserved);
     send({
       ...store.message(reserved.id),
       sentCopyError: inbox.outgoing(reserved.id)?.sentCopyError || "",

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../store.mjs";
 import { createApp } from "../server.mjs";
+import { remainingWorkdays } from "../campaign-forecast.mjs";
 function fixture(t) {
   const s = new Store(":memory:", "a".repeat(64));
   t.after(() => s.close());
@@ -96,11 +97,107 @@ test("campaign send counts reflect successful outbound history, distinct contact
       "totalContacts",
       "repliedContacts",
       "attentionContacts",
+      "fullSequenceContacts",
+      "remainingWorkdays",
     ].sort(),
   );
   assert.equal(
     s.campaignProgress().find((r) => r.id === empty.id).totalContacts,
     0,
+  );
+});
+test("a full sequence requires a successful automatic send for every step of the same contact", (t) => {
+  const { s, c, leads } = fixture(t);
+  s.saveCampaign({
+    ...c,
+    steps: [0, 1, 2].map((i) => ({ subject: "S", body: "B", delay: i })),
+  });
+  const add = (lead, step, status, kind = "campaign") => {
+    const m = s.insertMessage(
+      {
+        mailbox_id: c.mailboxIds[0],
+        campaign_id: c.id,
+        lead_id: lead.id,
+        recipient: lead.email,
+        step,
+        subject: "S",
+        body: "B",
+        kind,
+      },
+      Date.now(),
+    );
+    s.finish(m.id, status);
+  };
+  for (const i of [0, 1, 2]) add(leads[0], i, "sent");
+  s.db.prepare("UPDATE leads SET status='replied' WHERE id=?").run(leads[0].id);
+  add(leads[1], 0, "sent");
+  add(leads[1], 1, "failed");
+  add(leads[1], 2, "sent", "manual");
+  add(leads[2], 2, "sent");
+  for (const rows of [s.campaigns(), s.campaignProgress()]) {
+    const row = rows.find((r) => r.id === c.id);
+    assert.equal(row.totalContacts, 3);
+    assert.equal(row.fullSequenceContacts, 1);
+  }
+});
+test("forecast uses scheduled weekdays, follow-up delays, window and sending limits", () => {
+  const now = Date.parse("2026-11-27T08:00:00Z"); // Friday at 11:00 in Moscow
+  const config = {
+    status: "active",
+    mailboxIds: ["a"],
+    dailyLimit: 0,
+    recentSends: 0,
+    delays: [0, 1, 1],
+    schedule: {
+      start: "09:00",
+      end: "12:00",
+      interval: 30,
+      days: [1, 2, 3, 4, 5],
+      timezone: "Europe/Moscow",
+    },
+  };
+  const groups = [{ mailbox_id: "a", contacts: 1, latestDue: 0, step: 0 }];
+  const budget = () => ({
+    limit: 50,
+    remaining: 50,
+    intervalSeconds: 60,
+    nextAvailableAt: now,
+  });
+  assert.equal(remainingWorkdays(config, groups, budget, now), 3); // Fri, Mon, Tue
+  assert.equal(
+    remainingWorkdays(
+      { ...config, delays: [0] },
+      [{ ...groups[0], contacts: 9 }],
+      budget,
+      now,
+    ),
+    3,
+  ); // 2 + 6 + 1 sends
+  assert.equal(
+    remainingWorkdays(
+      { ...config, delays: [0], dailyLimit: 2, recentSends: 1 },
+      [{ ...groups[0], contacts: 6 }],
+      budget,
+      now,
+    ),
+    4,
+  );
+  assert.equal(
+    remainingWorkdays({ ...config, status: "paused" }, groups, budget, now),
+    null,
+  );
+  assert.equal(
+    remainingWorkdays({ ...config, status: "completed" }, [], budget, now),
+    0,
+  );
+  assert.equal(
+    remainingWorkdays(
+      config,
+      groups,
+      () => ({ ...budget(), nextAvailableAt: null }),
+      now,
+    ),
+    null,
   );
 });
 test("authenticated campaign state exposes numeric successful-send counters", async (t) => {
