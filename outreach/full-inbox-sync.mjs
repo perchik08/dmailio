@@ -436,6 +436,7 @@ export async function sendFullMessage(gateway, m, message) {
       ...(outgoing.attachments || []).map((a) => ({
         filename: a.name,
         contentType: a.type,
+        contentDisposition: "attachment",
         content: a.data,
       })),
     ],

@@ -82,6 +82,13 @@ test("safe bodies, attachments, flags, folder reconciliation and search paginati
     2000,
   );
   const full = inbox.get(row.id);
+  for (const item of [
+    inbox.list({}).items[0],
+    inbox.chats({ view: "all" }).items[0],
+  ]) {
+    assert.equal(item.snippet, "hello");
+    assert.deepEqual(item.fileNames, ["a.txt"]);
+  }
   assert.equal(full.html, "<p>Hello</p>");
   assert.equal(inbox.attachment(full.attachments[0].id).data.toString(), "abc");
   inbox.setLocalFlags(row.id, { read: true, starred: true });
@@ -410,6 +417,37 @@ test("conversation joins RFC-linked messages across folders and local replies, n
   );
 });
 
+test("reply autosaves keep one draft and restore it only in its conversation", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("autosave-parent", { uid: 301 }),
+  );
+  const other = inbox.capture(
+    mailbox.id,
+    incoming("autosave-other", { uid: 302 }),
+  );
+  const input = {
+    mailboxId: mailbox.id,
+    replyToId: parent.id,
+    body: "First version",
+    to: ["contact@example.com"],
+    cc: ["pending-address"],
+    createId: "2b88d8ea-7035-4fc8-84eb-21623ee05fcb",
+  };
+  const first = inbox.saveDraft(input);
+  const retry = inbox.saveDraft({ ...input, body: "Latest version" });
+  assert.equal(retry.id, first.id);
+  assert.equal(inbox.drafts().length, 1);
+  assert.deepEqual(inbox.conversation(parent.id).replyDrafts, [retry]);
+  assert.deepEqual(retry.cc, ["pending-address"]);
+  assert.throws(() => inbox.validateInput(retry, true));
+  assert.deepEqual(inbox.conversation(other.id).replyDrafts, []);
+  inbox.deleteDraft(first.id);
+  assert.deepEqual(inbox.conversation(parent.id).replyDrafts, []);
+  assert.throws(() => inbox.saveDraft({ ...input, draftId: first.id }));
+});
+
 test("reply draft can switch sender and remains in the original conversation", (t) => {
   const { inbox, mailbox, owner } = setup(t);
   const second = owner.saveMailbox({
@@ -521,8 +559,21 @@ test("chat search, classification, unread counts and labels work across a whole 
   });
   assert.equal(list.total, 1);
   assert.equal(list.items[0].id, last);
+  assert.equal(list.items[0].unreadCount, 1);
+  inbox.setLocalFlags(last, { read: false });
+  assert.equal(inbox.chats({ view: "answers" }).items[0].unreadCount, 2);
+  assert.equal(inbox.chats().counts.answers, 1);
+  inbox.setLocalFlags(last, { read: true });
   assert.equal(list.counts.answers, 1);
+  assert.deepEqual(
+    inbox.chats({ search: "no-match", chatMailbox: "absent", status: "closed" })
+      .counts,
+    inbox.chats().counts,
+  );
   assert.equal(list.items[0].status, "auto");
+  assert.equal(inbox.chats({ view: "all", mailboxId: mailbox.id }).total, 2);
+  assert.equal(inbox.chats({ view: "all", mailboxId: "absent" }).total, 0);
+  assert.equal(inbox.conversation(last, "absent"), null);
   assert.deepEqual(
     inbox.chats({ view: "other" }).items.map((i) => i.id),
     [ordinary],
@@ -534,11 +585,19 @@ test("chat search, classification, unread counts and labels work across a whole 
     1,
   );
   inbox.setLocalFlags(first, { read: true });
+  assert.equal(inbox.chats({ view: "answers" }).items[0].unreadCount, 0);
   assert.equal(inbox.chats({ view: "answers", unread: "1" }).total, 0);
   assert.equal(
     inbox.chats({ view: "answers", chatMailbox: "absent" }).total,
     0,
   );
+  owner.db
+    .prepare(
+      "UPDATE full_inbox_messages SET campaign_id=?,kind='bounce' WHERE id=?",
+    )
+    .run("campaign", ordinary);
+  assert.equal(inbox.chats({ view: "answers" }).total, 1);
+  assert.equal(inbox.chats({ view: "all" }).total, 2);
   inbox.changeChat(first, "block");
   assert.equal(inbox.conversation(last).chat.blocked, true);
   assert.equal(
@@ -583,4 +642,29 @@ test("a forward draft remembers exactly which original attachments to send", (t)
     [keep.name],
   );
   assert.notEqual(keep.name, omit.name);
+});
+
+test("forward comments stay editable on reload and quote only the selected message on send", (t) => {
+  const { inbox, mailbox } = setup(t);
+  const parent = inbox.capture(
+    mailbox.id,
+    incoming("source", { text: "", html: "<p>Original line</p>" }),
+  );
+  const empty = inbox.saveDraft({
+    mailboxId: mailbox.id,
+    to: ["peer@example.com"],
+    forwardId: parent.id,
+    includeOriginal: true,
+  });
+  assert.equal(empty.body, "");
+  assert.match(inbox.validateInput(empty, true).body, /Original line/);
+  const saved = inbox.saveDraft({ ...empty, body: "FYI" });
+  assert.equal(saved.body, "FYI");
+  const result = inbox.validateInput(saved, true);
+  assert.match(result.body, /^FYI\n\n----------/);
+  assert.equal(result.body.split("Original line").length, 2);
+  assert.equal(
+    inbox.validateInput({ ...saved, includeOriginal: false }, true).body,
+    "FYI",
+  );
 });

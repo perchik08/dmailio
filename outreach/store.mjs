@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
+import { remainingWorkdays } from "./campaign-forecast.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
 import { FullInboxStore } from "./full-inbox-store.mjs";
 import { CampaignDelivery } from "./campaign-delivery.mjs";
@@ -82,6 +83,9 @@ export class Store {
     );
     this.key = Buffer.from(key, "hex");
     this.db = new DatabaseSync(path);
+    this.db.function("report_lower", { deterministic: true }, (value) =>
+      String(value ?? "").toLowerCase(),
+    );
     this.db
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS mailboxes(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,config TEXT NOT NULL,secrets TEXT NOT NULL,verified INTEGER DEFAULT 0,error TEXT DEFAULT '',last_sync INTEGER DEFAULT 0,cursor TEXT DEFAULT '{}');
@@ -97,6 +101,11 @@ export class Store {
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),kind TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(message_id,kind));
       CREATE TABLE IF NOT EXISTS tracked_links(token TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),url TEXT NOT NULL,UNIQUE(message_id,url));
+      CREATE INDEX IF NOT EXISTS report_message_time ON messages(
+        CASE WHEN direction='out' AND status='sent' THEN coalesce(sent,created) ELSE created END
+      ) WHERE campaign_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS report_feedback ON messages(mailbox_id,parent,kind,created) WHERE direction='in';
+      CREATE INDEX IF NOT EXISTS report_tracking_time ON events(created);
       CREATE INDEX IF NOT EXISTS campaign_messages ON messages(campaign_id,lead_id);
       CREATE TABLE IF NOT EXISTS runtime_lock(id INTEGER PRIMARY KEY,owner TEXT,expires INTEGER);
       CREATE TABLE IF NOT EXISTS images(id TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL,created INTEGER NOT NULL);
@@ -707,17 +716,8 @@ export class Store {
     return draftPatch ? { saved: true } : this.campaign(id);
   }
   campaigns() {
-    const deliveryCounts = new Map(
-      this.db
-        .prepare(
-          `
-      SELECT campaign_id, count(*) AS sentMessages, count(DISTINCT lead_id) AS contactedContacts
-      FROM messages WHERE campaign_id IS NOT NULL AND direction='out' AND status='sent'
-      AND kind NOT IN ('warmup','marketing','marketing_test') GROUP BY campaign_id
-    `,
-        )
-        .all()
-        .map((row) => [row.campaign_id, row]),
+    const progress = new Map(
+      this.campaignProgress().map((row) => [row.id, row]),
     );
     return this.db
       .prepare("SELECT * FROM campaigns ORDER BY created DESC")
@@ -726,8 +726,7 @@ export class Store {
         ...r,
         ...JSON.parse(r.config),
         config: undefined,
-        sentMessages: deliveryCounts.get(r.id)?.sentMessages ?? 0,
-        contactedContacts: deliveryCounts.get(r.id)?.contactedContacts ?? 0,
+        ...progress.get(r.id),
         counts: this.db
           .prepare(
             "SELECT status,count(*) count FROM leads WHERE campaign_id=? GROUP BY status",
@@ -735,30 +734,82 @@ export class Store {
           .all(r.id),
       }));
   }
-  campaignProgress() {
-    return this.db
+  campaignProgress(now = Date.now()) {
+    const queues = Map.groupBy(
+      this.db
+        .prepare(
+          `SELECT l.campaign_id,l.step,l.mailbox_id,
+      count(*) contacts,max(l.due) latestDue FROM leads l JOIN campaigns c ON c.id=l.campaign_id
+      WHERE c.status='active' AND l.status IN ('pending','sending')
+      GROUP BY l.campaign_id,l.step,l.mailbox_id`,
+        )
+        .all(),
+      (group) => group.campaign_id,
+    );
+    const budgets = new Map();
+    const budgetFor = (id) => {
+      if (!budgets.has(id)) budgets.set(id, this.dispatch.budget(id, now));
+      return budgets.get(id);
+    };
+    const rows = this.db
       .prepare(
         `
-      WITH sent AS (
+      WITH plans AS MATERIALIZED (SELECT id,json_array_length(config,'$.steps') stepCount FROM campaigns),
+      sent AS (
         SELECT campaign_id,count(*) sentMessages,count(DISTINCT lead_id) contactedContacts
         FROM messages WHERE campaign_id IS NOT NULL AND direction='out' AND status='sent'
         AND kind NOT IN ('warmup','marketing','marketing_test') GROUP BY campaign_id
       ), contacts AS (
-        SELECT campaign_id,count(*) totalContacts,
-        sum(status='replied') repliedContacts,
-        sum(status IN ('failed','invalid','uncertain')) attentionContacts
-        FROM leads GROUP BY campaign_id
+        SELECT l.campaign_id,count(*) totalContacts,
+        sum(l.status='replied') repliedContacts,
+        sum(l.status IN ('failed','invalid','uncertain')) attentionContacts,
+        sum((SELECT count(*) FROM messages m WHERE m.lead_id=l.id AND m.campaign_id=l.campaign_id
+          AND m.kind='campaign' AND m.direction='out' AND m.status='sent'
+          AND m.step>=0 AND m.step<p.stepCount)
+          = p.stepCount) fullSequenceContacts
+        FROM leads l JOIN plans p ON p.id=l.campaign_id GROUP BY l.campaign_id
       )
       SELECT c.id,c.status,coalesce(s.sentMessages,0) sentMessages,
       coalesce(s.contactedContacts,0) contactedContacts,
       coalesce(l.totalContacts,0) totalContacts,
       coalesce(l.repliedContacts,0) repliedContacts,
-      coalesce(l.attentionContacts,0) attentionContacts
+      coalesce(l.attentionContacts,0) attentionContacts,
+      coalesce(l.fullSequenceContacts,0) fullSequenceContacts,
+      json_extract(c.config,'$.schedule') schedule, json_extract(c.config,'$.mailboxIds') mailboxIds,
+      json_extract(c.config,'$.dailyLimit') dailyLimit,
+      (SELECT json_group_array(json_extract(value,'$.delay')) FROM json_each(c.config,'$.steps')) delays,
+      (SELECT count(*) FROM messages m WHERE m.campaign_id=c.id AND m.kind='campaign'
+       AND m.direction='out' AND m.status IN ('sent','sending','unknown') AND m.created>?) recentSends
       FROM campaigns c LEFT JOIN sent s ON s.campaign_id=c.id
       LEFT JOIN contacts l ON l.campaign_id=c.id ORDER BY c.created DESC
     `,
       )
-      .all();
+      .all(now - 86400000);
+    return rows.map(
+      ({
+        schedule,
+        mailboxIds,
+        dailyLimit,
+        recentSends,
+        delays,
+        ...stats
+      }) => ({
+        ...stats,
+        remainingWorkdays: remainingWorkdays(
+          {
+            ...stats,
+            schedule: JSON.parse(schedule),
+            mailboxIds: JSON.parse(mailboxIds),
+            dailyLimit,
+            recentSends,
+            delays: JSON.parse(delays),
+          },
+          queues.get(stats.id) || [],
+          budgetFor,
+          now,
+        ),
+      }),
+    );
   }
   leadPage(id, filters) {
     return queryLeads(this.db, id, filters);
@@ -1010,6 +1061,48 @@ export class Store {
       .all(id)
       .map((row) => row.email);
   }
+  addListContact(id, rawEmail, values = {}) {
+    const address = email(rawEmail);
+    requireValue(
+      values && typeof values === "object" && !Array.isArray(values),
+      "Проверьте поля контакта",
+    );
+    const keys = Object.keys(values);
+    requireValue(keys.length <= 199, "Слишком много полей контакта");
+    const fields = { email: address, Email: address };
+    const known = new Set(this.leadList(id).variables);
+    const used = new Set(["email"]);
+    for (const key of keys) {
+      const name = key.trim();
+      const normalized = name.toLowerCase();
+      requireValue(
+        (known.has(name) ||
+          /^[\p{L}\p{N}_][\p{L}\p{N} _.\-]{0,63}$/u.test(name)) &&
+          ![
+            "__proto__",
+            "constructor",
+            "prototype",
+            "имя отправителя",
+            "фамилия отправителя",
+            "email отправителя",
+            "подпись отправителя",
+          ].includes(normalized) &&
+          !used.has(normalized),
+        "Проверьте название поля: " + name,
+      );
+      used.add(normalized);
+      requireValue(
+        typeof values[key] === "string" && values[key].length <= 200000,
+        "Проверьте значение поля: " + name,
+      );
+      if (values[key].trim()) fields[name] = values[key].trim();
+    }
+    return this.addListContacts(id, {
+      contacts: [{ email: address, fields }],
+      variables: Object.keys(fields).filter((k) => k !== "email"),
+      skippedCount: 0,
+    });
+  }
   addListContacts(id, preview) {
     return this.transaction(() => {
       const list = this.leadList(id);
@@ -1021,9 +1114,13 @@ export class Store {
         added += Number(
           insert.run(id, contact.email, json(contact.fields)).changes,
         );
-      this.db
-        .prepare("UPDATE outreach_lists SET variables=? WHERE id=?")
-        .run(json([...new Set([...list.variables, ...preview.variables])]), id);
+      if (added)
+        this.db
+          .prepare("UPDATE outreach_lists SET variables=? WHERE id=?")
+          .run(
+            json([...new Set([...list.variables, ...preview.variables])]),
+            id,
+          );
       return {
         added,
         duplicates: preview.skippedCount + preview.contacts.length - added,
@@ -1320,9 +1417,14 @@ export class Store {
       from: m.email,
     };
   }
-  setCampaignStatus(id, status) {
+  setCampaignStatus(id, status, expectedStatus) {
     requireValue(["active", "paused"].includes(status), "Недопустимый статус");
     const c = this.campaign(id);
+    if (expectedStatus !== undefined)
+      requireValue(
+        c.status === expectedStatus,
+        "Статус кампании уже изменился. Обновите список",
+      );
     if (status === "active") {
       requireValue(c.status !== "completed", "Кампания завершена");
       requireValue(
@@ -1347,7 +1449,7 @@ export class Store {
       }
     }
     this.db.prepare("UPDATE campaigns SET status=? WHERE id=?").run(status, id);
-    return this.campaign(id);
+    return expectedStatus === undefined ? this.campaign(id) : { id, status };
   }
   available(mid, now, interval = 1) {
     return this.dispatch.budget(mid, now, interval).available;
@@ -1480,7 +1582,7 @@ export class Store {
   load(mid, now) {
     return this.db
       .prepare(
-        "SELECT count(*) n FROM messages WHERE mailbox_id=? AND direction='out' AND created>?",
+        "SELECT count(*) n FROM messages WHERE mailbox_id=? AND direction='out' AND status NOT IN ('scheduled','schedule_cancelled') AND created>?",
       )
       .get(mid, now - 86400000).n;
   }
@@ -1943,7 +2045,7 @@ export class Store {
   analytics(campaign = "", since = 0, days = 30) {
     const rows = this.db
       .prepare(
-        "SELECT m.*,l.email FROM messages m LEFT JOIN leads l ON l.id=m.lead_id WHERE kind NOT IN ('warmup','marketing','marketing_test') AND (?='' OR m.campaign_id=?) AND m.created>=? ORDER BY m.created DESC",
+        "SELECT m.*,l.email FROM messages m LEFT JOIN leads l ON l.id=m.lead_id WHERE kind NOT IN ('warmup','marketing','marketing_test') AND m.status NOT IN ('scheduled','schedule_cancelled') AND (?='' OR m.campaign_id=?) AND m.created>=? ORDER BY m.created DESC",
       )
       .all(campaign, campaign, since);
     const sent = rows.filter(

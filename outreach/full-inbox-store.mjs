@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import sanitize from "sanitize-html";
-import { email, requireValue, render } from "./core.mjs";
+import { convert } from "html-to-text";
+import { email, escapeHTML, requireValue, render } from "./core.mjs";
 import { contentFormat } from "./content.mjs";
 
 const MAX_ATTACHMENTS = 20;
@@ -110,9 +111,12 @@ export class FullInboxStore {
       CREATE TABLE IF NOT EXISTS full_inbox_locations(mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),folder TEXT NOT NULL,validity TEXT NOT NULL,uid INTEGER NOT NULL,message_id TEXT NOT NULL REFERENCES full_inbox_messages(id) ON DELETE CASCADE,flags TEXT NOT NULL,PRIMARY KEY(mailbox_id,folder,validity,uid));
       CREATE INDEX IF NOT EXISTS full_inbox_message_locations ON full_inbox_locations(message_id);
       CREATE TABLE IF NOT EXISTS full_inbox_attachments(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES full_inbox_messages(id) ON DELETE CASCADE,name TEXT NOT NULL,type TEXT NOT NULL,data BLOB NOT NULL);
+      CREATE INDEX IF NOT EXISTS full_inbox_attachment_message ON full_inbox_attachments(message_id);
       CREATE TABLE IF NOT EXISTS full_inbox_drafts(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),input TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS full_draft_reply ON full_inbox_drafts(json_extract(input,'$.replyToId'));
       CREATE TABLE IF NOT EXISTS full_inbox_outgoing(message_id TEXT PRIMARY KEY REFERENCES messages(id),request_id TEXT NOT NULL UNIQUE,metadata TEXT NOT NULL,sent_copy_error TEXT,sent_copy_recorded INTEGER NOT NULL DEFAULT 0,attachment_count INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS full_inbox_reply_parent ON full_inbox_outgoing(json_extract(metadata,'$.replyToId'));
+      CREATE INDEX IF NOT EXISTS full_inbox_scheduled ON messages(created,mailbox_id) WHERE status='scheduled';
       CREATE TABLE IF NOT EXISTS full_inbox_chat_labels(message_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS full_inbox_local_flags(message_id TEXT PRIMARY KEY REFERENCES messages(id),read INTEGER NOT NULL DEFAULT 1,starred INTEGER NOT NULL DEFAULT 0);
     `);
@@ -469,11 +473,12 @@ export class FullInboxStore {
         ...this.sentItem(sent),
         to: extra.to || [sent.recipient],
         cc: extra.cc || [],
+        bcc: extra.bcc || [],
         replyTo: [],
         references: extra.references || [],
         messageId: sent.message_id,
         text: rendered.text,
-        html: safeHtml(rendered.html),
+        html: rendered.html,
         locations: [],
         attachments: (extra.attachments || []).map((v, i) => ({
           id: `${id}:${i}`,
@@ -511,7 +516,7 @@ export class FullInboxStore {
       UNION ALL
       SELECT m.id,m.mailbox_id,m.created,m.recipient,m.subject,'out',1,m.kind,m.campaign_id,m.lead_id,NULL,m.message_id,
         json_extract(o.metadata,'$.references'),json_extract(o.metadata,'$.inReplyTo'),m.parent,json_extract(o.metadata,'$.replyToId'),NULL
-        FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out')
+        FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out' AND m.status NOT IN ('scheduled','schedule_cancelled'))
       SELECT mail.*,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
       LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
       )
@@ -589,15 +594,29 @@ export class FullInboxStore {
       (r) => r.kind === "auto" || r.mail_type === "auto",
     );
     const legacy = rows.find((r) => r.legacy_label)?.legacy_label;
+    const unreadCount = incoming.reduce(
+      (count, row) => count + (row.read ? 0 : 1),
+      0,
+    );
     return {
       id: (incoming.at(-1) || last).id,
+      previewMessageId: last.id,
+      participant: peer,
       contact,
       subject: last.subject,
       created: last.created,
       campaignId: campaign?.campaign_id || "",
       status: explicit?.chat_label || legacy || (automatic ? "auto" : "new"),
-      read: incoming.every((r) => r.read),
-      bucket: campaign && incoming.length ? "answers" : "other",
+      unreadCount,
+      read: unreadCount === 0,
+      bucket:
+        campaign &&
+        incoming.some(
+          (r) =>
+            !["bounce", "warmup"].includes(r.kind) && r.mail_type !== "bounce",
+        )
+          ? "answers"
+          : "other",
     };
   }
   chats(filters = {}) {
@@ -626,22 +645,25 @@ export class FullInboxStore {
     const statuses = String(filters.status || "")
       .split(",")
       .filter(Boolean);
-    for (const rows of this.chatIndex().threads.values()) {
-      if (
-        !rows.some((r) => r.direction === "in") ||
-        (boxes.length && !rows.some((r) => boxes.includes(r.mailbox_id)))
-      )
-        continue;
+    for (const thread of this.chatIndex().threads.values()) {
+      const rows = filters.mailboxId
+        ? thread.filter((r) => r.mailbox_id === filters.mailboxId)
+        : thread;
+      if (!rows.some((r) => r.direction === "in")) continue;
       const chat = this.chatSummary(rows);
+      if (!chat.read) counts[chat.bucket]++;
       if (
+        (boxes.length && !rows.some((r) => boxes.includes(r.mailbox_id))) ||
         (campaigns.length && !campaigns.includes(chat.campaignId)) ||
         (filters.unread === "1" && chat.read) ||
         (statuses.length && !statuses.includes(chat.status)) ||
         (matches && !rows.some((r) => matches.has(r.id)))
       )
         continue;
-      if (!chat.read) counts[chat.bucket]++;
-      if (chat.bucket === (filters.view === "other" ? "other" : "answers"))
+      if (
+        filters.view === "all" ||
+        chat.bucket === (filters.view === "other" ? "other" : "answers")
+      )
         results.push(chat);
     }
     results.sort((a, b) => b.created - a.created || b.id.localeCompare(a.id));
@@ -654,12 +676,52 @@ export class FullInboxStore {
       Math.max(1, Math.trunc(Number(filters.page)) || 1),
     );
     return {
-      items: results.slice((page - 1) * pageSize, page * pageSize),
+      items: this.withMailPreviews(
+        results.slice((page - 1) * pageSize, page * pageSize),
+      ),
       total: results.length,
       page,
       pageSize,
       counts,
     };
+  }
+  withMailPreviews(items) {
+    if (!items.length) return items;
+    const ids = json(items.map((item) => item.previewMessageId || item.id));
+    const rows = this.db
+      .prepare(
+        `
+      WITH page AS (SELECT value AS id FROM json_each(?))
+      SELECT f.id, substr(json_extract(f.metadata,'$.text'),1,512) AS text,
+        CASE WHEN trim(coalesce(json_extract(f.metadata,'$.text'),''))=''
+          THEN substr(json_extract(f.metadata,'$.html'),1,2048) END AS html,
+        (SELECT json_group_array(name) FROM full_inbox_attachments WHERE message_id=f.id) AS files
+      FROM full_inbox_messages f JOIN page ON page.id=f.id
+      UNION ALL
+      SELECT m.id, CASE WHEN m.format='plain' THEN substr(m.body,1,512) END,
+        CASE WHEN m.format!='plain' THEN substr(m.body,1,2048) END,
+        CASE WHEN o.attachment_count>0 THEN
+          (SELECT json_group_array(json_extract(value,'$.name')) FROM json_each(o.metadata,'$.attachments')) END
+      FROM messages m JOIN page ON page.id=m.id
+      LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out'
+    `,
+      )
+      .all(ids);
+    const previews = new Map(
+      rows.map((row) => [
+        row.id,
+        {
+          snippet: (row.text?.trim() || (row.html ? convert(row.html) : ""))
+            .replace(/\s+/g, " ")
+            .slice(0, 180),
+          fileNames: parse(row.files, []),
+        },
+      ]),
+    );
+    return items.map((item) => ({
+      ...item,
+      ...previews.get(item.previewMessageId || item.id),
+    }));
   }
   changeChat(id, action, status) {
     const rows = this.chatIndex().byId.get(id);
@@ -687,10 +749,14 @@ export class FullInboxStore {
     });
     return { status };
   }
-  conversation(id) {
-    const rows = this.chatIndex().byId.get(id);
-    if (!rows) return null;
+  conversation(id, mailboxId = "") {
+    const thread = this.chatIndex().byId.get(id);
+    if (!thread) return null;
+    const rows = mailboxId
+      ? thread.filter((r) => r.mailbox_id === mailboxId)
+      : thread;
     const selected = rows.find((r) => r.id === id);
+    if (!selected) return null;
     const chat = this.chatSummary(rows);
     const blocked = !!this.db
       .prepare("SELECT 1 FROM suppressions WHERE email=?")
@@ -700,6 +766,12 @@ export class FullInboxStore {
       mailboxId: selected.mailbox_id,
       chat: { ...chat, blocked },
       items: rows.map((r) => this.get(r.id)),
+      replyDrafts: this.db
+        .prepare(
+          "SELECT * FROM full_inbox_drafts WHERE json_extract(input,'$.replyToId') IN (SELECT value FROM json_each(?)) ORDER BY updated DESC, id",
+        )
+        .all(json(rows.map((row) => row.id)))
+        .map((row) => this.draftItem(row)),
     };
   }
   sentItem(row) {
@@ -720,7 +792,10 @@ export class FullInboxStore {
       from: this.owner.mailbox(row.mailbox_id)?.email || "",
       subject: row.subject,
       created: row.created,
-      folders: ["Sent"],
+      folders: row.status === "scheduled" ? [] : ["Sent"],
+      ...(row.status === "scheduled"
+        ? { participant: row.recipient, scheduledAt: row.created }
+        : {}),
       kind: row.kind,
       campaignId: row.campaign_id || null,
       read: flags ? !!flags.read : true,
@@ -743,16 +818,15 @@ export class FullInboxStore {
       );
     const warnings = [];
     const mailboxes = this.db
-      .prepare("SELECT id FROM mailboxes")
-      .all()
-      .map((v) => this.owner.mailbox(v.id, true));
-    for (const m of mailboxes) {
-      if (filters.mailboxId && filters.mailboxId !== m.id) continue;
-      for (const error of m.cursor?.errors || [])
+      .prepare("SELECT email,cursor FROM mailboxes WHERE ?='' OR id=?")
+      .all(filters.mailboxId || "", filters.mailboxId || "");
+    for (const mailbox of mailboxes) {
+      const cursor = parse(mailbox.cursor);
+      for (const error of cursor.errors || [])
         warnings.push(typeof error === "string" ? error : json(error));
-      if (m.cursor?.since)
+      if (cursor.since)
         warnings.push(
-          `Сбор почты ${m.email} начат ${new Date(m.cursor.since).toISOString()}; более ранние письма не загружаются.`,
+          `Сбор почты ${mailbox.email} начат ${new Date(cursor.since).toISOString()}; более ранние письма не загружаются.`,
         );
     }
     if (filters.view === "drafts") {
@@ -767,7 +841,17 @@ export class FullInboxStore {
             .includes(String(filters.search).toLowerCase()),
         );
       return {
-        items: items.slice((page - 1) * pageSize, page * pageSize),
+        items: items
+          .slice((page - 1) * pageSize, page * pageSize)
+          .map((draft) => ({
+            ...draft,
+            snippet: (draft.format === "plain"
+              ? draft.body
+              : convert(draft.body)
+            )
+              .replace(/\s+/g, " ")
+              .slice(0, 180),
+          })),
         total: items.length,
         page,
         pageSize,
@@ -775,7 +859,8 @@ export class FullInboxStore {
         warnings,
       };
     }
-    const sent = filters.view === "sent";
+    const scheduled = filters.view === "scheduled";
+    const sent = filters.view === "sent" || scheduled;
     const clauses = [],
       values = [];
     if (filters.mailboxId) {
@@ -806,7 +891,13 @@ export class FullInboxStore {
       );
       values.push(String(filters.search).slice(0, 1000));
     }
-    if (sent) clauses.push("direction='out'");
+    if (sent)
+      clauses.push(
+        "direction='out'",
+        scheduled
+          ? "status='scheduled'"
+          : "status NOT IN ('scheduled','schedule_cancelled')",
+      );
     else if (filters.folder) {
       clauses.push(
         "(EXISTS(SELECT 1 FROM full_inbox_locations l WHERE l.message_id=full_inbox_messages.id AND l.folder=?) OR EXISTS(SELECT 1 FROM json_each(metadata,'$.localFolders') WHERE value=?))",
@@ -820,7 +911,7 @@ export class FullInboxStore {
       .get(...values).n;
     const items = this.db
       .prepare(
-        `SELECT * FROM ${table}${where} ORDER BY created DESC,id DESC LIMIT ? OFFSET ?`,
+        `SELECT * FROM ${table}${where} ORDER BY created ${scheduled ? "ASC" : "DESC"},id DESC LIMIT ? OFFSET ?`,
       )
       .all(...values, pageSize, (page - 1) * pageSize)
       .map((row) => (sent ? this.sentItem(row) : this.item(row)));
@@ -831,7 +922,14 @@ export class FullInboxStore {
       )
       .all(...(filters.mailboxId ? [filters.mailboxId, filters.mailboxId] : []))
       .map((v) => v.folder);
-    return { items, total, page, pageSize, folders, warnings };
+    return {
+      items: this.withMailPreviews(items),
+      total,
+      page,
+      pageSize,
+      folders,
+      warnings,
+    };
   }
   validateInput(input, sending = false) {
     requireValue(input && typeof input === "object", "Некорректное письмо");
@@ -842,7 +940,14 @@ export class FullInboxStore {
         values === undefined || Array.isArray(values),
         "Получатели должны быть списком",
       );
-      return [...new Set((values || []).map((v) => email(header(v, 320))))];
+      const addresses = (values || []).map((v) => header(v, 320));
+      return [
+        ...new Set(
+          !sending && input.replyToId
+            ? addresses
+            : addresses.map((v) => email(v)),
+        ),
+      ];
     };
     const to = recipients(input.to),
       cc = recipients(input.cc),
@@ -883,7 +988,18 @@ export class FullInboxStore {
     if (input.forwardId) {
       const source = this.get(input.forwardId);
       requireValue(source, "Исходное письмо не найдено");
-      if (!body)
+      if (input.includeOriginal === true) {
+        if (sending) {
+          const text =
+            source.text || convert(source.html || "", { wordwrap: false });
+          const quote = `---------- Пересылаемое письмо ----------\nОт: ${source.from}\nТема: ${source.subject}\n\n${text}`;
+          const original =
+            input.format === "markdown"
+              ? `<pre>${escapeHTML(quote)}</pre>`
+              : quote;
+          body = body.trim() ? body + "\n\n" + original : original;
+        }
+      } else if (!body)
         body = `---------- Forwarded message ----------\nFrom: ${source.from}\nSubject: ${source.subject}\n\n${source.text || ""}`;
       requireValue(
         body.length <= 200000,
@@ -931,8 +1047,14 @@ export class FullInboxStore {
       })),
       replyToId: input.replyToId || null,
       forwardId: input.forwardId || null,
+      ...(input.forwardId && input.includeOriginal === true && !sending
+        ? { includeOriginal: true }
+        : {}),
       ...(forwardAttachmentIds ? { forwardAttachmentIds } : {}),
       replyAll: !!input.replyAll,
+      ...(!sending && Number.isSafeInteger(input.scheduledAt)
+        ? { scheduledAt: input.scheduledAt }
+        : {}),
     };
     for (const id of [value.replyToId, value.forwardId].filter(Boolean))
       requireValue(this.get(id), "Исходное письмо не найдено");
@@ -940,7 +1062,12 @@ export class FullInboxStore {
   }
   saveDraft(input) {
     const value = this.validateInput(input);
-    const id = input.id || input.draftId || randomUUID(),
+    if (input.createId)
+      requireValue(
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.createId),
+        "Некорректный идентификатор черновика",
+      );
+    const id = input.id || input.draftId || input.createId || randomUUID(),
       now = Date.now();
     if (input.id || input.draftId)
       requireValue(
@@ -952,23 +1079,28 @@ export class FullInboxStore {
         "INSERT INTO full_inbox_drafts VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET mailbox_id=excluded.mailbox_id,input=excluded.input,updated=excluded.updated",
       )
       .run(id, value.mailboxId, json(value), now, now);
-    return this.drafts().find((v) => v.id === id);
+    return this.draftItem(
+      this.db.prepare("SELECT * FROM full_inbox_drafts WHERE id=?").get(id),
+    );
+  }
+  draftItem(v) {
+    return {
+      ...parse(v.input),
+      id: v.id,
+      created: v.created,
+      updated: v.updated,
+      direction: "out",
+      status: "draft",
+      kind: "mail",
+      folders: ["Drafts"],
+      mailboxEmail: this.owner.mailbox(v.mailbox_id)?.email || "",
+    };
   }
   drafts() {
     return this.db
       .prepare("SELECT * FROM full_inbox_drafts ORDER BY updated DESC")
       .all()
-      .map((v) => ({
-        ...parse(v.input),
-        id: v.id,
-        created: v.created,
-        updated: v.updated,
-        direction: "out",
-        status: "draft",
-        kind: "mail",
-        folders: ["Drafts"],
-        mailboxEmail: this.owner.mailbox(v.mailbox_id)?.email || "",
-      }));
+      .map((row) => this.draftItem(row));
   }
   deleteDraft(id) {
     return (
@@ -991,13 +1123,24 @@ export class FullInboxStore {
           reservationFresh: false,
         };
       const value = this.validateInput(input, true);
+      const scheduledAt = input.scheduledAt;
+      const scheduled = scheduledAt != null;
+      if (scheduled)
+        requireValue(
+          Number.isSafeInteger(scheduledAt) &&
+            scheduledAt > now &&
+            scheduledAt <= 8640000000000000,
+          "Выберите дату и время в будущем",
+        );
+      const mailbox = this.owner.mailbox(value.mailboxId);
       requireValue(
-        this.owner.dispatch.budget(
-          value.mailboxId,
-          now,
-          1,
-          value.to.length + value.cc.length + value.bcc.length,
-        ).available,
+        mailbox.enabled && mailbox.verified && !mailbox.detached,
+        "Подключите и проверьте ящик отправителя",
+      );
+      const units = value.to.length + value.cc.length + value.bcc.length;
+      const budget = this.owner.dispatch.budget(value.mailboxId, now, 1, units);
+      requireValue(
+        scheduled ? units <= budget.limit : budget.available,
         "Лимит или интервал отправки ящика исчерпан",
       );
       if (input.draftId)
@@ -1007,7 +1150,6 @@ export class FullInboxStore {
             .get(input.draftId),
           "Черновик не найден",
         );
-      const mailbox = this.owner.mailbox(value.mailboxId);
       const parent = value.replyToId ? this.get(value.replyToId) : null;
       const messageId =
         parent?.messageId && !/[\r\n\0]/.test(parent.messageId)
@@ -1036,11 +1178,11 @@ export class FullInboxStore {
           subject: value.subject,
           parent: messageId,
         },
-        now,
+        scheduled ? scheduledAt : now,
       );
       this.db
-        .prepare("UPDATE messages SET quota_units=? WHERE id=?")
-        .run(value.to.length + value.cc.length + value.bcc.length, row.id);
+        .prepare("UPDATE messages SET quota_units=?,status=? WHERE id=?")
+        .run(units, scheduled ? "scheduled" : "sending", row.id);
       this.db
         .prepare(
           "INSERT INTO full_inbox_outgoing(message_id,request_id,metadata,attachment_count) VALUES(?,?,?,?)",
@@ -1052,7 +1194,59 @@ export class FullInboxStore {
           value.attachments.length,
         );
       if (input.draftId) this.deleteDraft(input.draftId);
-      return { ...row, reservationFresh: true };
+      return { ...this.owner.message(row.id), reservationFresh: true };
+    });
+  }
+  claimScheduled(now) {
+    return this.owner.transaction(() => {
+      // Only the oldest due letter from each mailbox can claim its next sending slot.
+      const due = this.db
+        .prepare(
+          `SELECT id,mailbox_id,quota_units FROM (
+        SELECT id,mailbox_id,quota_units,created,row_number() OVER (PARTITION BY mailbox_id ORDER BY created,id) AS position
+        FROM messages WHERE status='scheduled' AND created<=?
+      ) WHERE position=1 ORDER BY created,id`,
+        )
+        .all(now);
+      for (const row of due) {
+        if (
+          !this.owner.dispatch.budget(row.mailbox_id, now, 1, row.quota_units)
+            .available
+        )
+          continue;
+        const claimed = this.db
+          .prepare(
+            "UPDATE messages SET status='sending',created=? WHERE id=? AND status='scheduled'",
+          )
+          .run(now, row.id);
+        if (claimed.changes) return this.owner.message(row.id);
+      }
+      return null;
+    });
+  }
+  cancelScheduled(id) {
+    return this.owner.transaction(() => {
+      const changed = this.db
+        .prepare(
+          "UPDATE messages SET status='schedule_cancelled' WHERE id=? AND status='scheduled'",
+        )
+        .run(id);
+      requireValue(
+        changed.changes,
+        "Письмо уже вышло из очереди. Обновите список.",
+      );
+      const row = this.db
+        .prepare("SELECT metadata FROM full_inbox_outgoing WHERE message_id=?")
+        .get(id);
+      // Forwarded text and files are already included in this frozen envelope.
+      const draft = { ...parse(row.metadata), forwardId: null };
+      delete draft.forwardAttachmentIds;
+      const draftId = randomUUID(),
+        now = Date.now();
+      this.db
+        .prepare("INSERT INTO full_inbox_drafts VALUES(?,?,?,?,?)")
+        .run(draftId, draft.mailboxId, json(draft), now, now);
+      return { draftId };
     });
   }
   outgoing(messageId) {

@@ -21,6 +21,11 @@ import {
   suggestColumnMappings,
 } from "./import.mjs";
 import { handleFullInbox } from "./full-inbox-api.mjs";
+import {
+  activityReport,
+  activityJournal,
+  reportRange,
+} from "./activity-report.mjs";
 import { analyticsWorkbook } from "./analytics-workbook.mjs";
 import { Senders } from "./marketing/senders.mjs";
 import { MarketingTransport } from "./marketing/transport.mjs";
@@ -408,7 +413,9 @@ export function createApp({
       }
       if (path === "/api/lead-lists" && method === "POST")
         return send(store.createLeadList(data.name), 201);
-      const listRoute = path.match(/^\/api\/lead-lists\/([^/]+)(\/import)?$/);
+      const listRoute = path.match(
+        /^\/api\/lead-lists\/([^/]+)(\/import|\/contacts)?$/,
+      );
       if (listRoute) {
         const id = listRoute[1];
         if (!listRoute[2] && method === "GET") {
@@ -423,7 +430,9 @@ export function createApp({
             offset,
           });
         }
-        if (listRoute[2] && method === "POST") {
+        if (listRoute[2] === "/contacts" && method === "POST")
+          return send(store.addListContact(id, data.email, data.fields));
+        if (listRoute[2] === "/import" && method === "POST") {
           const source = await readImportTable(data);
           const preview = mappedImport(store, source, data, {
             targetListId: id,
@@ -580,7 +589,9 @@ export function createApp({
             });
           }
           if (action === "status")
-            return send(store.setCampaignStatus(id, data.status));
+            return send(
+              store.setCampaignStatus(id, data.status, data.expectedStatus),
+            );
           if (action === "preview")
             return send(
               store.preview(
@@ -618,7 +629,11 @@ export function createApp({
         }
       }
       if (
-        ["/api/analytics", "/api/analytics.xlsx"].includes(path) &&
+        [
+          "/api/analytics",
+          "/api/analytics.xlsx",
+          "/api/analytics/journal",
+        ].includes(path) &&
         method === "GET"
       ) {
         const since = Number(url.searchParams.get("since") || 0);
@@ -629,7 +644,15 @@ export function createApp({
           "Период должен быть 7 или 30 дней",
         );
         const campaign = url.searchParams.get("campaign") || "";
-        const report = store.analytics(campaign, since, days);
+        const params = url.searchParams;
+        const ranged =
+          params.has("from") || params.has("to") || params.has("period");
+        const range = reportRange(params);
+        if (path.endsWith("/journal"))
+          return send(activityJournal(store, campaign, range, params));
+        const report = ranged
+          ? activityReport(store, campaign, range)
+          : store.analytics(campaign, since, days);
         if (path.endsWith(".xlsx")) {
           const name = campaign
             ? store.campaign(campaign).name
@@ -695,6 +718,7 @@ export function createApp({
           "/importer.js",
           "/sequence.js",
           "/campaign-draft.js",
+          "/activity-journal.js",
           "/full-inbox.js",
           "/full-inbox.css",
           "/style.css",
@@ -789,7 +813,9 @@ async function readSourceTable(data) {
   const format = String(data.format || "").toLowerCase();
   if (format === "csv") {
     requireValue(typeof data.content === "string", "Загрузите CSV-файл");
-    const table = parseCsvTable(data.content);
+    const table = parseCsvTable(data.content, {
+      headers: data.headers !== false,
+    });
     return { ...table, table, total: table.rows.length };
   }
   if (format === "xlsx") {
