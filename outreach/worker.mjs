@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
+import {
+  analyzeDsnIncident,
+  mergeDnsEnrichment,
+} from "./diagnostics/analyzer.mjs";
+import { createDnsReputationService } from "./diagnostics/dns-reputation.mjs";
 
 export class Worker {
-  constructor(store, gateway) {
+  constructor(store, gateway, options = {}) {
     this.store = store;
     this.gateway = gateway;
     this.running = false;
     this.owner = randomUUID();
     this.lastError = "";
+    this.dnsReputation =
+      options.dnsReputation ||
+      createDnsReputationService({ diagnosticsStore: store.diagnostics });
   }
   lease(now = Date.now()) {
     this.store.db
@@ -34,6 +42,29 @@ export class Worker {
         return this.store.message(message.id);
       }
       this.store.dispatch.fail(message.mailbox_id, e);
+      if (Number(e.responseCode) >= 400 && this.store.diagnostics) {
+        try {
+          const diag = analyzeDsnIncident({
+            smtpError: `${e.responseCode} ${e.response || e.message || ""}`,
+            recipient: message.recipient || "",
+            source: "smtp_reject",
+          });
+          const mb = this.store.mailbox(message.mailbox_id);
+          diag.enrichmentHints.domain =
+            mb?.email?.split("@")[1]?.toLowerCase() || "";
+          diag.enrichmentHints.dkimSelector = mb?.dkimSelector || "";
+          this.store.diagnostics.record({
+            ...diag,
+            mailboxId: message.mailbox_id,
+            messageId: message.message_id || "",
+            localMessageId: message.id,
+            campaignId: message.campaign_id || "",
+            leadId: message.lead_id || "",
+          });
+        } catch {
+          /* Never mask delivery error handling. */
+        }
+      }
       this.store.finish(
         message.id,
         e.definitive ? "failed" : "unknown",
@@ -109,6 +140,7 @@ export class Worker {
         }
         await this.deliver(message);
       }
+      await this.enrichDiagnostics(now);
       this.lastError = "";
     } catch {
       this.lastError = "Ошибка обработки очереди";
@@ -117,6 +149,32 @@ export class Worker {
       this.store.db
         .prepare("DELETE FROM runtime_lock WHERE id=1 AND owner=?")
         .run(this.owner);
+    }
+  }
+  async enrichDiagnostics(now = Date.now()) {
+    if (!this.store.diagnostics || !this.dnsReputation) return;
+    try {
+      this.store.diagnostics.prune(now);
+      const pending = this.store.diagnostics.pendingEnrichments(5);
+      if (!pending.length) return;
+      const deadline = Date.now() + 4000;
+      for (const item of pending) {
+        if (Date.now() >= deadline) break;
+        const hints = item.enrichmentHints || {};
+        if (!hints.domain && !hints.senderIp && !hints.dkimSelector) {
+          this.store.diagnostics.markEnrichmentSkipped(item.id);
+          continue;
+        }
+        try {
+          const dnsResult = await this.dnsReputation.inspect(hints, { now });
+          const merged = mergeDnsEnrichment(item, dnsResult);
+          this.store.diagnostics.applyEnrichment(item.id, merged);
+        } catch {
+          this.store.diagnostics.markEnrichmentSkipped(item.id);
+        }
+      }
+    } catch {
+      // Enrichment must never disrupt worker cycles.
     }
   }
 }

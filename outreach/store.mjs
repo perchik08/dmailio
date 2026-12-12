@@ -6,6 +6,12 @@ import { remainingWorkdays } from "./campaign-forecast.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
 import { FullInboxStore } from "./full-inbox-store.mjs";
 import { CampaignDelivery } from "./campaign-delivery.mjs";
+import { DiagnosticsStore } from "./diagnostics/store.mjs";
+import {
+  analyzeDsnIncident,
+  analyzeSpamPlacementIncident,
+} from "./diagnostics/analyzer.mjs";
+import { detectProviderFromHost } from "./diagnostics/dsn-parser.mjs";
 import { contentFormat, renderContent, validateImage } from "./content.mjs";
 import {
   randomUUID,
@@ -151,6 +157,7 @@ export class Store {
     this.dispatch = new Dispatch(this);
     this.connections = new MailboxConnections(this);
     this.campaignDelivery = new CampaignDelivery(this);
+    this.diagnostics = new DiagnosticsStore(this);
   }
   close() {
     this.db.close();
@@ -524,11 +531,76 @@ export class Store {
         observedAt,
         rescuedAt,
       );
-    return this.db
+    const row = this.db
       .prepare(
         "SELECT * FROM warmup_placement WHERE mailbox_id=? AND message_id=? AND placement=?",
       )
       .get(mailboxId, messageId, placement);
+    if (placement === "spam" || placement === "promotions") {
+      try {
+        const senderMsg = this.db
+          .prepare(
+            "SELECT * FROM messages WHERE message_id=? AND direction='out' ORDER BY created DESC LIMIT 1",
+          )
+          .get(messageId);
+        const targetMailboxId = senderMsg?.mailbox_id || mailboxId;
+        const senderMailbox = this.mailbox(targetMailboxId);
+        const observerMailbox = this.mailbox(mailboxId);
+        const diag = analyzeSpamPlacementIncident({
+          headers: input.headers || "",
+          provider,
+          placement,
+          folder: input.folder || "",
+          senderEmail: senderMailbox?.email || "",
+          recipient: observerMailbox?.email || "",
+          subject: senderMsg?.subject || "",
+          text: senderMsg?.body || "",
+          kind: senderMsg?.kind || "warmup",
+          source: "warmup_spam",
+          senderBehavior: this.senderBehavior(targetMailboxId, observedAt),
+        });
+        this.diagnostics.record(
+          {
+            ...diag,
+            mailboxId: targetMailboxId,
+            observerMailbox: mailboxId,
+            messageId,
+            localMessageId: senderMsg?.id || "",
+          },
+          observedAt,
+        );
+      } catch {
+        // Diagnostics must never break placement persistence.
+      }
+    }
+    return row;
+  }
+  senderBehavior(mailboxId, now = Date.now()) {
+    const row = this.db
+      .prepare(
+        `SELECT
+          coalesce(sum(direction='out' AND status='sent' AND created>=?), 0) AS sent24h,
+          coalesce(sum(direction='out' AND status='sent' AND created>=?), 0) AS sent7d,
+          coalesce(sum(direction='out' AND status='sent' AND kind!='warmup' AND created>=?), 0) AS sent14d,
+          coalesce(sum(direction='in' AND kind='bounce' AND created>=?), 0) AS bounces14d
+        FROM messages WHERE mailbox_id=?`,
+      )
+      .get(
+        now - 86400000,
+        now - 7 * 86400000,
+        now - 14 * 86400000,
+        now - 14 * 86400000,
+        mailboxId,
+      );
+    const sent14d = Number(row?.sent14d || 0);
+    const bounces14d = Number(row?.bounces14d || 0);
+    return {
+      sent24h: Number(row?.sent24h || 0),
+      avgDaily7d: Number(row?.sent7d || 0) / 7,
+      sent14d,
+      bounces14d,
+      bounceRate14d: sent14d ? bounces14d / sent14d : 0,
+    };
   }
   mailboxDetail(id, now = Date.now()) {
     const mailbox = this.mailboxOverview(now).find((row) => row.id === id);
@@ -1785,13 +1857,71 @@ export class Store {
     return this.transaction(() => {
       const captured = this.fullInbox.capture(mid, inbound, now);
       if (captured.fresh) {
-        const related = this.ingest(mid, inbound, now);
+        const related = this.ingest(mid, inbound, now, {
+          fullInboxId: captured.id,
+        });
         if (related) this.fullInbox.annotate(captured.id, related);
+        else if (inbound.type === "bounce") {
+          try {
+            const diag = analyzeDsnIncident({
+              deliveryStatus: inbound.deliveryStatus || "",
+              text: inbound.text || "",
+              subject: inbound.subject || "",
+              recipient: "",
+              source: "dsn_bounce",
+            });
+            const mailbox = this.mailbox(mid);
+            diag.enrichmentHints.domain =
+              mailbox?.email?.split("@")[1]?.toLowerCase() || "";
+            this.diagnostics.record(
+              {
+                ...diag,
+                mailboxId: mid,
+                messageId: inbound.messageId || "",
+                fullInboxId: captured.id,
+              },
+              now,
+            );
+          } catch {
+            /* Never block inbox capture on diagnostic parsing. */
+          }
+        } else if (inbound.isJunkFolder) {
+          try {
+            const mailbox = this.mailbox(mid);
+            const provider = detectProviderFromHost(
+              mailbox?.imap?.host || mailbox?.email || "",
+            );
+            const diag = analyzeSpamPlacementIncident({
+              headerLines: inbound.headerLines || [],
+              provider,
+              placement: "spam",
+              folder: inbound.folder || "Junk",
+              senderEmail: inbound.from || "",
+              recipient: mailbox?.email || "",
+              subject: inbound.subject || "",
+              text: inbound.text || "",
+              html: inbound.html || "",
+              kind: "mail",
+              source: "inbox_junk",
+            });
+            this.diagnostics.record(
+              {
+                ...diag,
+                mailboxId: mid,
+                messageId: inbound.messageId || "",
+                fullInboxId: captured.id,
+              },
+              now,
+            );
+          } catch {
+            /* Never block inbox capture on diagnostic parsing. */
+          }
+        }
       }
       return captured;
     });
   }
-  ingest(mid, inbound, now = Date.now()) {
+  ingest(mid, inbound, now = Date.now(), options = {}) {
     return this.transaction(() => {
       if (
         this.db
@@ -1882,11 +2012,62 @@ export class Store {
           original.scenario_pair,
           original.scenario_source_role,
         );
+      let bounceDiag = null;
+      if (kind === "bounce") {
+        try {
+          bounceDiag = analyzeDsnIncident({
+            deliveryStatus: inbound.deliveryStatus || "",
+            text: inbound.text || "",
+            subject: inbound.subject || "",
+            recipient: original.recipient || "",
+            source: "dsn_bounce",
+          });
+          const mailbox = this.mailbox(mid);
+          bounceDiag.enrichmentHints.domain =
+            mailbox?.email?.split("@")[1]?.toLowerCase() || "";
+          bounceDiag.enrichmentHints.dkimSelector = mailbox?.dkimSelector || "";
+          this.diagnostics.record(
+            {
+              ...bounceDiag,
+              mailboxId: mid,
+              messageId: original.message_id,
+              localMessageId: id,
+              fullInboxId: options.fullInboxId || "",
+              campaignId: original.campaign_id || "",
+              leadId: original.lead_id || "",
+            },
+            now,
+          );
+          this.dispatch.recordAsyncPolicyEvent(
+            mid,
+            bounceDiag.recommendedPolicy,
+            now,
+          );
+        } catch {
+          bounceDiag = null;
+        }
+      }
       if (original.lead_id && ["reply", "bounce"].includes(kind)) {
-        this.db
-          .prepare("UPDATE leads SET status=? WHERE id=?")
-          .run(kind === "reply" ? "replied" : "bounced", original.lead_id);
-        if (kind === "bounce") this.suppress(original.recipient, "bounce");
+        if (kind === "reply") {
+          this.db
+            .prepare("UPDATE leads SET status='replied' WHERE id=?")
+            .run(original.lead_id);
+        } else if (!bounceDiag || bounceDiag.recommendedPolicy.suppressLead) {
+          this.db
+            .prepare("UPDATE leads SET status='bounced' WHERE id=?")
+            .run(original.lead_id);
+          this.suppress(original.recipient, "bounce");
+        } else {
+          // Policy/RBL/auth/soft/content rejection: keep recipient out of suppressions!
+          this.db
+            .prepare(
+              "UPDATE leads SET status='failed',preparation_error=? WHERE id=?",
+            )
+            .run(
+              String(bounceDiag.summaryRu || "").slice(0, 500),
+              original.lead_id,
+            );
+        }
         this.completeCampaign(original.campaign_id);
       }
       return this.message(id);
@@ -2331,6 +2512,17 @@ export class Store {
         (sum, value) => sum + value,
         0,
       );
+      const dispatchPolicy = this.dispatch.policy(m.id);
+      const diagSummary = this.diagnostics.activeAlertsSummary(m.id, now);
+      const baseHealth = Object.values(parts).reduce(
+        (sum, value) => sum + value,
+        0,
+      );
+      const penalty = dispatchPolicy.blocked
+        ? 35
+        : diagSummary.critical > 0
+          ? 25
+          : 0;
       return {
         ...m,
         warmupStatus,
@@ -2345,8 +2537,14 @@ export class Store {
           expected,
           parts: progressParts,
         },
+        dispatchPolicy: {
+          blocked: dispatchPolicy.blocked,
+          pausedUntil: dispatchPolicy.pausedUntil,
+          reason: dispatchPolicy.reason,
+        },
+        diagnostics: diagSummary,
         health: {
-          score: Object.values(parts).reduce((sum, value) => sum + value, 0),
+          score: Math.max(0, baseHealth - penalty),
           parts,
         },
       };

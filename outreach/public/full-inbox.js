@@ -78,7 +78,7 @@ function renderCompose(draft, senderOptions, escape) {
     <label class="reply-row"><span>Отправитель</span><select name="mailboxId" required>${senderOptions}</select></label>
     ${recipientRows(draft, escape)}
     <label class="reply-row"><span>Тема</span><input name="subject" value="${escape(draft.subject)}" maxlength="998"></label>
-    <div class="reply-body"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${bodyLabel}" placeholder="Текст письма">${escape(draft.body)}</textarea></div>
+    <div class="reply-body compose-body-wrap"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${bodyLabel}" placeholder="Текст письма">${escape(draft.body)}</textarea><aside class="compose-score-dock" data-deliverability aria-live="polite" aria-label="Оценка доставляемости письма"></aside></div>
     ${draft.forwardFiles?.length ? `<fieldset class="forward-files"><legend>Переслать вложения</legend>${draft.forwardFiles.map((f) => `<label><input type="checkbox" data-forward-file value="${escape(f.id)}" ${draft.forwardAttachmentIds?.includes(f.id) ? "checked" : ""}>${escape(f.name)}</label>`).join("")}</fieldset>` : ""}<div data-attachments></div><div data-send-status role="status"></div>
     <div class="mail-schedule" data-schedule-panel hidden>
       <label>Дата и время отправки<input type="datetime-local" data-send-time></label>
@@ -284,6 +284,128 @@ function bindCompose(form, { api, notice, recipients, locked, scheduledAt }) {
 }
 
 const MAX_ATTACHMENTS = 8 * 1024 * 1024;
+
+export function renderDeliverabilityWidget(
+  result,
+  { expanded = false, loading = false, error = "", escape } = {},
+) {
+  const e =
+    escape ||
+    ((s) =>
+      String(s ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;"));
+  if (error) {
+    return `<div class="compose-score-card tone-warn">
+      <div class="compose-score-bar">
+        <span class="compose-score-pill">!</span>
+        <div class="compose-score-summary">
+          <strong>Скоринг недоступен</strong>
+          <small>${e(error)}</small>
+        </div>
+      </div>
+    </div>`;
+  }
+  const tone = !result?.ready
+    ? "idle"
+    : result.level === "high"
+      ? "high"
+      : result.level === "medium"
+        ? "medium"
+        : "low";
+  const scoreText = result?.ready ? `${result.score}%` : "—";
+  const mainTitle =
+    loading && !result?.ready
+      ? "Проверяем письмо…"
+      : result?.ready
+        ? `Доставляемость: ${result.label}`
+        : "Скоринг доставки";
+  const blacklist = result?.blacklistCheck || {
+    state: "pending",
+    label: "Укажите почту и текст",
+    note: "Проверим стоп-лист, прошлые отказы (5.7.x / 5.1.1), MX домена и текст письма.",
+  };
+  const blacklistTone =
+    blacklist.state === "blocked"
+      ? "low"
+      : blacklist.state === "risk"
+        ? "medium"
+        : blacklist.state === "engaged"
+          ? "high"
+          : "neutral";
+  const dnsBadge = (name, st) =>
+    `<span class="compose-score-tag tag-${st === "ok" ? "good" : st === "missing" || st === "invalid" ? "error" : "neutral"}">${name}: ${st === "ok" ? "OK" : st === "missing" ? "нет" : st === "invalid" ? "ошибка" : "?"}</span>`;
+  const recipients = result?.recipients || [];
+  const factors = result?.factors || [];
+  const sender = result?.sender;
+
+  return `<div class="compose-score-card tone-${e(tone)}${expanded ? " is-expanded" : ""}">
+    ${
+      expanded
+        ? `<div class="compose-score-details" data-score-details>
+            ${
+              result?.ready
+                ? `<div class="compose-score-meter" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, Number(result.score) || 0))}%"></span></div>`
+                : ""
+            }
+            <section class="compose-score-section">
+              <header><strong>ЧС и статус получателя</strong><span class="compose-score-tag tag-${e(blacklistTone)}">${e(blacklist.label)}</span></header>
+              ${
+                recipients.length
+                  ? `<ul class="compose-score-recipients">${recipients
+                      .map((r) => {
+                        const rTone =
+                          r.blacklistState === "blocked"
+                            ? "error"
+                            : r.blacklistState === "risk"
+                              ? "warn"
+                              : r.engaged
+                                ? "good"
+                                : "neutral";
+                        return `<li><div><span class="compose-score-email">${e(r.email)}</span>${r.provider ? `<small>${e(r.provider)}</small>` : ""}</div><span class="compose-score-tag tag-${rTone}">${e(r.badge)}</span></li>`;
+                      })
+                      .join("")}</ul>`
+                  : ""
+              }
+              <p class="compose-score-note">${e(blacklist.note)}</p>
+            </section>
+            ${
+              sender
+                ? `<section class="compose-score-section">
+                    <header><strong>Отправитель</strong><small>Квота: ${e(sender.remainingQuota)}/${e(sender.limit)}</small></header>
+                    <div class="compose-score-dns">${dnsBadge("SPF", sender.dns?.spf)}${dnsBadge("DKIM", sender.dns?.dkim)}${dnsBadge("DMARC", sender.dns?.dmarc)}</div>
+                  </section>`
+                : ""
+            }
+            <section class="compose-score-section">
+              <header><strong>Факторы оценки</strong></header>
+              ${
+                factors.length
+                  ? `<ul class="compose-score-factors">${factors
+                      .slice(0, 8)
+                      .map(
+                        (f) =>
+                          `<li class="sev-${e(f.severity)}"><div><strong>${e(f.title)}</strong>${f.detail ? `<small>${e(f.detail)}</small>` : ""}</div>${f.delta ? `<span class="compose-score-delta">${f.delta > 0 ? "+" : ""}${e(f.delta)}</span>` : ""}</li>`,
+                      )
+                      .join("")}</ul>`
+                  : `<p class="compose-score-note">Критичных проблем не обнаружено.</p>`
+              }
+            </section>
+          </div>`
+        : ""
+    }
+    <button type="button" class="compose-score-bar" data-score-toggle aria-expanded="${expanded ? "true" : "false"}">
+      <span class="compose-score-pill${loading ? " is-loading" : ""}">${e(scoreText)}</span>
+      <span class="compose-score-summary">
+        <strong>${e(mainTitle)}</strong>
+        <small class="status-${e(blacklistTone)}">${e(blacklist.label)}</small>
+      </span>
+      <span class="compose-score-chevron" aria-hidden="true">${expanded ? "▾" : "▴"}</span>
+    </button>
+  </div>`;
+}
 
 export function parseRecipients(value) {
   return [
@@ -1023,11 +1145,51 @@ export async function mountFullInbox({
       warning.textContent = "Частичная отправка: " + m.deliveryWarning;
       body.before(warning);
     }
+    const renderTurnDiagnostic = (diag) => {
+      if (!diag) return "";
+      const sev =
+        diag.severity === "critical"
+          ? "critical"
+          : diag.severity === "warning"
+            ? "warning"
+            : "info";
+      const contactTag = diag.recipient
+        ? `<span class="inbox-diag-tag ${diag.suppressedLead ? "bad" : "ok"}">${e(diag.recipient)}: ${diag.suppressedLead ? "в стоп-листе" : "контакт не заблокирован"}</span>`
+        : "";
+      const ipTag = diag.senderIp
+        ? `<span class="inbox-diag-tag">IP: ${e(diag.senderIp)}</span>`
+        : "";
+      const rblTag = diag.rblName
+        ? `<span class="inbox-diag-tag bad">RBL: ${e(diag.rblName)}</span>`
+        : "";
+      const auth = diag.authSummary;
+      const authTags = auth
+        ? [
+            ["SPF", auth.spf],
+            ["DKIM", auth.dkim],
+            ["DMARC", auth.dmarc],
+          ]
+            .filter(([, v]) => v && v !== "unknown")
+            .map(
+              ([k, v]) =>
+                `<span class="inbox-diag-tag ${v === "pass" || v === "bestguesspass" ? "ok" : "bad"}">${k}: ${e(v)}</span>`,
+            )
+            .join("")
+        : "";
+      const findings = (diag.findings || [])
+        .slice(0, 3)
+        .map(
+          (f) =>
+            `<div class="inbox-diag-item"><strong>${e(f.title)}</strong>${f.fix ? `<p>${e(f.fix)}</p>` : ""}${f.url && String(f.url).startsWith("https://") ? `<a href="${e(f.url)}" target="_blank" rel="noopener noreferrer">Проверить / снять блокировку ↗</a>` : ""}</div>`,
+        )
+        .join("");
+      return `<div class="inbox-diag ${sev}"><strong>${e(diag.summaryRu)}</strong><div class="inbox-diag-tags">${contactTag}${ipTag}${rblTag}${authTags}</div>${findings}${diag.rawExcerpt ? `<details class="inbox-diag-raw"><summary>Технические детали</summary><pre>${e(diag.rawExcerpt)}</pre></details>` : ""}</div>`;
+    };
     body.classList.add("full-mail-conversation-turns");
     body.innerHTML = turns
       .map(
         (item, i) =>
-          `<section class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}"><header><strong>${e(item.subject || "Без темы")}</strong><time>${e(date(item.created))}</time></header><div class="chat-envelope">От: ${e(item.from || item.mailboxEmail || "")}<br>Кому: ${e((item.to || []).join(", "))}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}</div>${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button>${addsReplyRecipients(item) ? `<button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button>` : ""}<button data-turn-forward="${i}">Переслать</button></div></section>`,
+          `<section class="full-mail-turn ${item.direction === "out" ? "outgoing" : "incoming"}"><header><strong>${e(item.subject || "Без темы")}</strong><time>${e(date(item.created))}</time></header><div class="chat-envelope">От: ${e(item.from || item.mailboxEmail || "")}<br>Кому: ${e((item.to || []).join(", "))}${item.cc?.length ? "<br>Копия: " + e(item.cc.join(", ")) : ""}</div>${renderTurnDiagnostic(item.diagnostic)}${item.status === "unknown" ? '<p role="alert">Результат SMTP неизвестен. Проверьте журнал провайдера. Повторная отправка отключена.</p>' : ""}${item.sentCopyError ? '<p role="alert">Копия отправленного письма не сохранена: ' + e(item.sentCopyError) + "</p>" : ""}${item.deliveryWarning ? '<p role="alert">Частичная отправка: ' + e(item.deliveryWarning) + "</p>" : ""}<div data-turn-body="${i}"></div><div class="full-mail-files">${(item.attachments || []).map((file) => `<a href="/api/mailbox/attachments/${encodeURIComponent(file.id)}" download="${e(file.name)}">${e(file.name)} (${Math.ceil(file.size / 1024)} КБ)</a>`).join(" ")}</div><div class="actions full-mail-turn-actions"><button data-turn-reply="${i}" ${detached ? "disabled" : ""}>Ответить</button>${addsReplyRecipients(item) ? `<button data-turn-reply-all="${i}" ${detached ? "disabled" : ""}>Ответить всем</button>` : ""}<button data-turn-forward="${i}">Переслать</button></div></section>`,
       )
       .join("");
     const composeHost = document.createElement("div");
@@ -1505,6 +1667,86 @@ export async function mountFullInbox({
       if (initial.recovered) scheduleSave();
       else if (editing.draftId) setDraftStatus("Черновик сохранён");
     }
+    let scoreTimer = null;
+    let scoreSeq = 0;
+    let scoreExpanded = false;
+    let scoreLoading = false;
+    let scoreResult = null;
+    let scoreError = "";
+    const scoreHost = form.querySelector("[data-deliverability]");
+    const drawScore = () => {
+      if (!scoreHost) return;
+      scoreHost.innerHTML = renderDeliverabilityWidget(scoreResult, {
+        expanded: scoreExpanded,
+        loading: scoreLoading,
+        error: scoreError,
+        escape: e,
+      });
+      const toggle = scoreHost.querySelector("[data-score-toggle]");
+      if (toggle) {
+        toggle.onclick = () => {
+          scoreExpanded = !scoreExpanded;
+          drawScore();
+        };
+      }
+    };
+    const scorePayload = () => {
+      const payload = read();
+      return {
+        mailboxId: payload.mailboxId,
+        to: payload.to,
+        cc: payload.cc,
+        bcc: payload.bcc,
+        subject: payload.subject,
+        body: payload.body,
+        format: payload.format,
+        attachments: (payload.attachments || []).map((a) => ({
+          name: a.name,
+          type: a.type,
+          size: Math.floor(((a.data || "").length * 3) / 4),
+        })),
+      };
+    };
+    const runScore = async () => {
+      if (!scoreHost || !compose || !form.isConnected) return;
+      const seq = ++scoreSeq;
+      scoreLoading = true;
+      scoreError = "";
+      drawScore();
+      try {
+        const res = await api("/mailbox/deliverability", scorePayload());
+        if (seq !== scoreSeq || !compose || !form.isConnected) return;
+        scoreResult = res;
+        scoreLoading = false;
+        drawScore();
+      } catch (err) {
+        if (seq !== scoreSeq || !compose || !form.isConnected) return;
+        scoreLoading = false;
+        scoreError = err?.message || "Не удалось выполнить проверку";
+        drawScore();
+      }
+    };
+    const scheduleScore = (delay = 350) => {
+      if (!scoreHost) return;
+      clearTimeout(scoreTimer);
+      scoreTimer = setTimeout(runScore, delay);
+    };
+    if (scoreHost) {
+      drawScore();
+      form.addEventListener("input", (event) => {
+        const name = event.target?.name;
+        if (["to", "cc", "bcc", "subject", "body"].includes(name)) {
+          scheduleScore(name === "body" ? 380 : 280);
+        }
+      });
+      form.addEventListener("change", (event) => {
+        const name = event.target?.name;
+        if (["mailboxId", "format", "to", "cc", "bcc"].includes(name)) {
+          scheduleScore(120);
+        }
+      });
+      scheduleScore(100);
+    }
     const renderAttachments = () => {
       form.querySelector("[data-attachments]").innerHTML = compose.attachments
         .map(
@@ -1519,6 +1761,7 @@ export async function mountFullInbox({
             renderAttachments();
             reply.refresh();
             scheduleSave();
+            scheduleScore(120);
           }),
       );
     };
@@ -1563,6 +1806,7 @@ export async function mountFullInbox({
         );
         compose.attachments.push(...added);
         renderAttachments();
+        scheduleScore(120);
       } finally {
         uploading = false;
         compose.locked = false;
@@ -1578,6 +1822,8 @@ export async function mountFullInbox({
     const close = () => {
       clearTimeout(saveTimer);
       lifecycle.abort();
+      clearTimeout(scoreTimer);
+      scoreSeq++;
       compose = null;
       composeInline = false;
       host.innerHTML = "";

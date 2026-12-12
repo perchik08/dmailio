@@ -11,6 +11,7 @@ export async function handleFullInbox({
   store,
   gateway,
   worker,
+  scoreDeliverability,
 }) {
   if (!path.startsWith("/api/mailbox/")) return false;
   const inbox = store.fullInbox;
@@ -130,6 +131,32 @@ export async function handleFullInbox({
   if (draft && ["POST", "DELETE"].includes(method)) {
     inbox.deleteDraft(draft[1]);
     send({ ok: true });
+    return true;
+  }
+  if (path === "/api/mailbox/deliverability" && method === "POST") {
+    requireValue(
+      typeof scoreDeliverability === "function",
+      "Оценка доставляемости недоступна",
+    );
+    const bodyText = String(data?.body || "");
+    requireValue(bodyText.length <= 250000, "Текст письма слишком длинный");
+    const result = await scoreDeliverability(store, {
+      mailboxId: data?.mailboxId,
+      to: Array.isArray(data?.to) ? data.to.slice(0, 50) : [],
+      cc: Array.isArray(data?.cc) ? data.cc.slice(0, 50) : [],
+      bcc: Array.isArray(data?.bcc) ? data.bcc.slice(0, 50) : [],
+      subject: String(data?.subject || "").slice(0, 2000),
+      body: bodyText,
+      format: data?.format === "markdown" ? "markdown" : "plain",
+      attachments: Array.isArray(data?.attachments)
+        ? data.attachments.slice(0, 30).map((item) => ({
+            name: String(item?.name || "").slice(0, 255),
+            size: Math.max(0, Number(item?.size) || 0),
+            type: String(item?.type || "").slice(0, 100),
+          }))
+        : [],
+    });
+    send(result);
     return true;
   }
   const cancelScheduled = path.match(
