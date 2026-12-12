@@ -15,6 +15,55 @@ const outgoingFolder = (f) =>
   /^(sent|sent items|sent mail|drafts|отправленные|черновики)$/i.test(
     pathOf(f),
   );
+const junkFolder = (f) =>
+  f.specialUse === "\\Junk" ||
+  /(?:^|\/)(?:spam|junk|junk e-mail|bulk mail|спам|нежелательн)/i.test(
+    pathOf(f),
+  );
+const diagnosticHeaderNames = new Set([
+  "authentication-results",
+  "arc-authentication-results",
+  "received-spf",
+  "dkim-signature",
+  "from",
+  "return-path",
+  "reply-to",
+  "message-id",
+  "list-unsubscribe",
+  "list-unsubscribe-post",
+  "x-yandex-spam",
+  "x-forefront-antispam-report",
+  "x-microsoft-antispam",
+  "x-mras",
+  "x-spam",
+  "x-spam-status",
+  "x-spam-score",
+  "x-spam-flag",
+  "x-spam-report",
+  "x-spamd-result",
+  "x-rspamd-bar",
+  "x-rspamd-score",
+  "received",
+]);
+const extractDiagnosticHeaders = (headerLines) => {
+  if (!Array.isArray(headerLines)) return [];
+  const out = [];
+  let bytes = 0;
+  let received = 0;
+  for (const item of headerLines) {
+    const key = String(item?.key || "").toLowerCase();
+    if (!diagnosticHeaderNames.has(key)) continue;
+    if (key === "received") {
+      received++;
+      if (received > 5) continue;
+    }
+    const line = String(item?.line || "").slice(0, 2000);
+    if (bytes + line.length > 32768) break;
+    bytes += line.length;
+    out.push({ key, line });
+  }
+  return out;
+};
 const addresses = (value) =>
   (value?.value || []).map((a) => a.address).filter(Boolean);
 const errorText = (error) => String(error?.message || error).slice(0, 500);
@@ -164,8 +213,18 @@ export async function syncFullInbox(gateway, m, onMessage) {
                       : []),
                 ].filter(Boolean);
                 const type = classify(p);
+                let deliveryStatus = "";
                 if (type === "bounce")
-                  for (const a of p.attachments || [])
+                  for (const a of p.attachments || []) {
+                    if (
+                      a.contentType === "message/delivery-status" &&
+                      !deliveryStatus &&
+                      a.content
+                    ) {
+                      deliveryStatus = Buffer.from(a.content)
+                        .subarray(0, 65536)
+                        .toString("utf8");
+                    }
                     if (
                       ["message/rfc822", "text/rfc822-headers"].includes(
                         a.contentType,
@@ -176,6 +235,11 @@ export async function syncFullInbox(gateway, m, onMessage) {
                         .match(/^Message-ID:\s*(<[^>]+>)/im);
                       if (match) references.unshift(match[1]);
                     }
+                  }
+                const isJunkFolder = junkFolder(folder);
+                const headerLines = isJunkFolder
+                  ? extractDiagnosticHeaders(p.headerLines)
+                  : [];
                 let attachmentBytes = 0,
                   partial = Number(msg.size) > MIME_LIMIT;
                 const attachments = [];
@@ -223,6 +287,8 @@ export async function syncFullInbox(gateway, m, onMessage) {
                   internalDate,
                   flags: Array.from(msg.flags || []),
                   type,
+                  ...(deliveryStatus ? { deliveryStatus } : {}),
+                  ...(isJunkFolder ? { isJunkFolder: true, headerLines } : {}),
                   attachments,
                   partial,
                 });

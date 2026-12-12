@@ -26,6 +26,8 @@ import {
   activityJournal,
   reportRange,
 } from "./activity-report.mjs";
+import { createDeliverabilityScorer } from "./deliverability.mjs";
+import { createDnsReputationService } from "./diagnostics/dns-reputation.mjs";
 import { analyticsWorkbook } from "./analytics-workbook.mjs";
 import { Senders } from "./marketing/senders.mjs";
 import { MarketingTransport } from "./marketing/transport.mjs";
@@ -88,12 +90,23 @@ export function createApp({
   gateway,
   worker,
   dnsChecker = checkDomainDNS,
+  mxResolver,
   marketing = new MarketingAPI(),
 }) {
   requireValue(
     typeof password === "string" && password.length >= 16,
     "DMAILIO_PASSWORD: минимум 16 символов",
   );
+  const scoreDeliverability = createDeliverabilityScorer({
+    dnsChecker,
+    mxResolver,
+  });
+  const dnsReputation =
+    worker?.dnsReputation ||
+    createDnsReputationService({
+      diagnosticsStore: store.diagnostics,
+      resolver: mxResolver,
+    });
   marketing.senders = new Senders(store, gateway);
   marketing.transport = new MarketingTransport(
     store,
@@ -317,6 +330,7 @@ export function createApp({
           store,
           gateway,
           worker,
+          scoreDeliverability,
         })
       )
         return;
@@ -344,7 +358,7 @@ export function createApp({
         return send(store.mailboxOverview());
       }
       const mailboxPage = path.match(
-        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings)$/,
+        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings|diagnostics)$/,
       );
       if (mailboxPage) {
         const [, id, action] = mailboxPage;
@@ -352,6 +366,14 @@ export function createApp({
           return send(store.mailboxDetail(id));
         if (action === "settings" && method === "POST")
           return send(store.saveMailboxSettings(id, data));
+        if (action === "diagnostics" && method === "GET") {
+          store.mailbox(id);
+          return send(
+            store.diagnostics.forMailbox(id, {
+              limit: url.searchParams.get("limit"),
+            }),
+          );
+        }
         if (action === "dns" && method === "GET") {
           const mailbox = store.mailbox(id);
           const selectors = mailbox.dkimSelector
@@ -364,6 +386,46 @@ export function createApp({
             ),
           );
         }
+      }
+      const diagAction = path.match(
+        /^\/api\/mailboxes\/([^/]+)\/diagnostics\/(resolve|recheck)$/,
+      );
+      if (diagAction && method === "POST") {
+        const [, id, action] = diagAction;
+        const mailbox = store.mailbox(id);
+        if (action === "resolve") {
+          const resolved = store.diagnostics.resolveMailboxAlerts(id);
+          return send({
+            diagnostics: resolved,
+            mailbox: store.mailboxOverview().find((row) => row.id === id),
+          });
+        }
+        if (action === "recheck") {
+          const current = store.diagnostics.forMailbox(id, { limit: 10 });
+          const latestIp =
+            current.incidents.find((item) => item.senderIp)?.senderIp || "";
+          const domain = mailbox.email.split("@")[1]?.toLowerCase() || "";
+          const check = await dnsReputation.inspect(
+            {
+              domain,
+              dkimSelector: mailbox.dkimSelector || "",
+              senderIp: latestIp,
+            },
+            { bypassCache: true },
+          );
+          return send({
+            domain,
+            senderIp: latestIp,
+            checkedAt: Date.now(),
+            ...check,
+          });
+        }
+      }
+      const singleDiag = path.match(/^\/api\/diagnostics\/([^/]+)$/);
+      if (singleDiag && method === "GET") {
+        const item = store.diagnostics.get(singleDiag[1]);
+        if (!item) return send({ error: "Запись диагностики не найдена" }, 404);
+        return send(item);
       }
       if (path === "/api/images" && method === "POST") {
         requireValue(

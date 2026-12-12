@@ -101,6 +101,44 @@ export class Dispatch {
       )
       .run(reason, blocked, pause, id);
   }
+  recordAsyncPolicyEvent(id, event, now = Date.now()) {
+    if (!event || !event.pauseMailbox || event.pauseMailbox === "none") return;
+    const current = this.policy(id);
+    if (event.pauseMailbox === "block") {
+      this.save(id, {});
+      this.db
+        .prepare(
+          "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
+        )
+        .run(event.policyReason || "SPAM_RBL_BLOCK", id);
+      return;
+    }
+    if (event.pauseMailbox === "threshold") {
+      const recent =
+        this.store.diagnostics?.recentPolicyCount?.(id, now - 3600000) || 0;
+      if (recent >= 2) {
+        this.save(id, {});
+        this.db
+          .prepare(
+            "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
+          )
+          .run(event.policyReason || "POLICY_BLOCK", id);
+      }
+      return;
+    }
+    if (event.pauseMailbox === "pause" && !current.blocked) {
+      const until = Math.max(
+        current.pausedUntil || 0,
+        now + Math.max(5, Number(event.pauseMinutes) || 20) * 60000,
+      );
+      this.save(id, {});
+      this.db
+        .prepare(
+          "UPDATE mailbox_dispatch_policy SET reason=?,paused_until=? WHERE mailbox_id=?",
+        )
+        .run(event.policyReason || "RATE_LIMIT", until, id);
+    }
+  }
   budget(id, now = Date.now(), interval = 1, units = 1) {
     const m = this.store.mailbox(id),
       p = this.policy(id);
@@ -156,6 +194,7 @@ export class Dispatch {
         "CONNECTION_ERROR",
         "AUTH_REQUIRED",
         "POLICY_BLOCK",
+        "SPAM_RBL_BLOCK",
       ].includes(reason)
     )
       nextAvailableAt = null;

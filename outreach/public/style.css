@@ -3955,7 +3955,6 @@ chart-inspector {
 #sequence-calendar time {
   font-variant-numeric: tabular-nums;
 }
-
 /* Period and message activity share the same report scope. */
 .journal-filters label {
   margin: 0;
@@ -5196,4 +5195,202 @@ mailbox-signature > textarea:not(.rich-source) {
 }
 .campaign-draft-item:has(:checked) .campaign-draft-card {
   background: #f1f3fe;
+}
+.diag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  font-weight: 600;
+  width: fit-content;
+  margin-top: 4px;
+}
+.diag-pill.critical {
+  background: #fde8ea;
+  color: #b52b31;
+}
+.diag-pill.warning {
+  background: #fff3db;
+  color: #8f5400;
+}
+.diag-pill.info {
+  background: #eef2ff;
+  color: #3944a6;
+}
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.tab-badge.critical {
+  background: #d92d3a;
+  color: #fff;
+}
+.diag-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  border: 1px solid #f5b9be;
+  background: #fff5f6;
+}
+.diag-banner strong {
+  color: #9e1c24;
+  display: block;
+}
+.diag-banner p {
+  margin: 4px 0 0;
+  font-size: var(--type-meta);
+  color: #5c1f24;
+}
+.detail-metric.critical strong {
+  color: #b52b31;
+}
+.detail-metric.warning strong {
+  color: #8f5400;
+}
+.detail-metric.healthy strong {
+  color: #1c7847;
+}
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.diag-table th,
+.diag-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.diag-table th.num,
+.diag-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.diag-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+.diag-card {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+}
+.diag-card.critical {
+  border-left-color: #d92d3a;
+  background: #fffafa;
+}
+.diag-card.warning {
+  border-left-color: #e09100;
+}
+.diag-card.resolved {
+  opacity: 0.72;
+}
+.diag-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.diag-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.diag-card-tags .diag-pill {
+  margin-top: 0;
+}
+.diag-meta {
+  font-size: var(--type-xs);
+  color: var(--text-muted);
+}
+.diag-summary {
+  margin: 4px 0 8px;
+  font-weight: 600;
+}
+.diag-chips,
+.diag-recheck-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.diag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: var(--type-xs);
+  background: #f2f4f8;
+  color: #364152;
+}
+.diag-chip.ok {
+  background: #e6f6ec;
+  color: #17663b;
+}
+.diag-chip.bad {
+  background: #fde8ea;
+  color: #a82028;
+}
+.diag-findings {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.diag-finding {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8f9fc;
+  font-size: var(--type-meta);
+}
+.diag-finding p {
+  margin: 4px 0 0;
+}
+.diag-fix {
+  color: #252638;
+}
+.diag-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.diag-link:hover {
+  text-decoration: underline;
+}
+.diag-raw {
+  margin-top: 8px;
+  font-size: var(--type-xs);
+}
+.diag-raw summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.diag-raw pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f4f5f9;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

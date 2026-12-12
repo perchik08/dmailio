@@ -454,6 +454,7 @@ export class FullInboxStore {
       return {
         ...this.item(row),
         ...parse(row.metadata),
+        diagnostic: this.owner.diagnostics?.forFullInboxMessage?.(id) || null,
         locations: this.db
           .prepare(
             "SELECT folder,validity,uid FROM full_inbox_locations WHERE message_id=? ORDER BY folder",
@@ -488,6 +489,7 @@ export class FullInboxStore {
         })),
         sentCopyError: extra.sentCopyError || null,
         deliveryWarning: extra.deliveryWarning || null,
+        diagnostic: this.owner.diagnostics?.forLocalMessage?.(id) || null,
       };
     }
     return null;

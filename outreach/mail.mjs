@@ -9,6 +9,7 @@ import {
   updateFullMessage,
   sendFullMessage,
 } from "./full-inbox-sync.mjs";
+import { isNonStandardBounce } from "./diagnostics/dsn-parser.mjs";
 
 export function classify(parsed) {
   const ct = String(
@@ -26,6 +27,7 @@ export function classify(parsed) {
       ))
   )
     return "bounce";
+  if (isNonStandardBounce(parsed)) return "bounce";
   const auto = String(parsed.headers.get("auto-submitted") || "").toLowerCase();
   if (
     (auto && auto !== "no") ||
@@ -444,7 +446,30 @@ export class MailGateway {
               });
             }
           }
+          let headerFetches = 0;
           for (const observation of observations) {
+            let headers = "";
+            if (
+              (observation.isSpam || observation.placement === "promotions") &&
+              headerFetches < 20 &&
+              typeof c.fetchOne === "function"
+            ) {
+              headerFetches++;
+              try {
+                const fetched = await c.fetchOne(
+                  observation.uid,
+                  { headers: true },
+                  { uid: true },
+                );
+                if (fetched?.headers) {
+                  headers = Buffer.isBuffer(fetched.headers)
+                    ? fetched.headers.subarray(0, 65536).toString("utf8")
+                    : String(fetched.headers).slice(0, 65536);
+                }
+              } catch {
+                // Header fetch failure must never block placement recording or rescue.
+              }
+            }
             let rescuedAt = 0;
             if (observation.isSpam) {
               try {
@@ -457,6 +482,7 @@ export class MailGateway {
             const { uid, isSpam, ...event } = observation;
             await onPlacement({
               ...event,
+              ...(headers ? { headers } : {}),
               observedAt: Date.now(),
               rescuedAt,
             });
