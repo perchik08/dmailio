@@ -292,9 +292,15 @@ export class DiagnosticsStore {
 
     const policy = this.owner.dispatch.policy(mailboxId);
     const alerts = this.activeAlertsSummary(mailboxId, now);
+    const { trackingSince } = this.db
+      .prepare(
+        "SELECT min(created_at) AS trackingSince FROM delivery_diagnostics WHERE mailbox_id=?",
+      )
+      .get(mailboxId);
 
     return {
       mailboxId,
+      trackingSince,
       policy: {
         blocked: policy.blocked,
         pausedUntil: policy.pausedUntil,
@@ -377,7 +383,8 @@ export class DiagnosticsStore {
       )
       .get(key);
     if (!row || row.expires_at <= now) return null;
-    return parseJson(row.result_json, null);
+    const value = parseJson(row.result_json, null);
+    return value ? { value, expiresAt: row.expires_at } : null;
   }
 
   setCache(key, value, now = Date.now(), ttlMs = 30 * 60 * 1000) {

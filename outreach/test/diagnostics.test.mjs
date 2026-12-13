@@ -160,6 +160,42 @@ test("temporary SMTP replies override policy wording, expire and survive alert a
   );
 });
 
+test("synchronous RBL rejection uses the same mailbox block as a correlated DSN", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  s.dispatch.fail(m.id, {
+    responseCode: 550,
+    response: "550 5.7.1 Client host blocked using Spamhaus",
+  });
+  const { policy } = s.diagnostics.forMailbox(m.id);
+  assert.equal(policy.blocked, true);
+  assert.equal(policy.reason, "SPAM_RBL_BLOCK");
+  assert.equal(s.dispatch.budget(m.id).reason, "SPAM_RBL_BLOCK");
+  assert.equal(s.diagnostics.resolveMailboxAlerts(m.id).policy.blocked, false);
+});
+
+test("trackingSince is the mailbox's first recorded incident, regardless of limits and resolution", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  const other = s.saveMailbox({
+    ...baseMailbox,
+    email: "other@winsolutions.ru",
+  });
+  const now = Date.now(),
+    first = now - 40 * 86400000;
+  s.diagnostics.record({ mailboxId: other.id }, first - 1000);
+  assert.equal(s.diagnostics.forMailbox(m.id).trackingSince, null);
+  s.diagnostics.record({ mailboxId: m.id }, first);
+  s.diagnostics.resolveMailboxAlerts(m.id, first + 1000);
+  s.diagnostics.record({ mailboxId: m.id }, now);
+  const data = s.diagnostics.forMailbox(m.id, { limit: 1, now });
+  assert.equal(data.incidents[0].createdAt, now);
+  assert.equal(data.trackingSince, first);
+});
+
 test("resolving diagnostic blocks never verifies a connection or clears AUTH_REQUIRED", (t) => {
   const s = new Store(":memory:", KEY);
   t.after(() => s.close());
@@ -750,6 +786,36 @@ test("inspectWarmupPlacement fetches headers only for spam/promotions and attrib
   s.close();
 });
 
+test("reloading incomplete or unavailable SPF from SQLite preserves the original expiration", async (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const now = Date.now();
+  for (const status of ["unavailable", "incomplete"]) {
+    const domain = status + ".test";
+    let calls = 0;
+    const service = createDnsReputationService({
+      diagnosticsStore: s.diagnostics,
+      resolver: {
+        async resolveTxt(host) {
+          calls++;
+          if (host === domain && status === "incomplete")
+            return [["v=spf1 include:nested.test -all"]];
+          throw Object.assign(new Error("Timeout"), { code: "ETIMEOUT" });
+        },
+      },
+    });
+    const inspect = async (offset) =>
+      (await service.inspect({ domain }, { now: now + offset })).spf.status;
+    assert.equal(await inspect(0), status);
+    const initial = calls;
+    service.clearMemory();
+    assert.equal(await inspect(119999), status);
+    assert.equal(calls, initial);
+    assert.equal(await inspect(120000), status);
+    assert.equal(calls, initial * 2);
+  }
+});
+
 test("DNS reputation inspects SPF >10 lookups, DKIM selector, PTR, DNSBL public-resolver protection, and caches results", async () => {
   let txtCalls = 0;
   const mockResolver = {
@@ -956,6 +1022,7 @@ test("diagnostics HTTP API returns mailbox diagnostics, rechecks DNS, and resolv
     assert.equal(diagBody.policy.reason, "SPAM_RBL_BLOCK");
     assert.equal(diagBody.alerts.critical, 1);
     assert.equal(diagBody.incidents.length, 1);
+    assert.equal(diagBody.trackingSince, diagBody.incidents[0].createdAt);
 
     const recheckRes = await fetch(
       `${base}/api/mailboxes/${m.id}/diagnostics/recheck`,

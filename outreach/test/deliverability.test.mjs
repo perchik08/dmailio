@@ -73,6 +73,49 @@ test("classifyDeliveryFailure distinguishes policy blocks, unknown users, and so
   assert.equal(classifyDeliveryFailure("Delivery failed").code, "bounce");
 });
 
+test("SMTP classification ignores port numbers and HTTP codes in permanent failures", () => {
+  for (const [sample, code] of [
+    ["550 5.1.1 No such user (port 465)", "user_unknown"],
+    ["550 5.7.1 Blocked by policy, URL returned 404", "policy_block"],
+    [
+      "Status: 5.1.1\nDiagnostic-Code: smtp; 550 Unknown user (HTTP 400)",
+      "user_unknown",
+    ],
+    ["Connection failed on port 465", "bounce"],
+  ]) {
+    const failure = classifyDeliveryFailure(sample);
+    assert.equal(failure.code, code, sample);
+    assert.equal(failure.hard, true, sample);
+  }
+  for (const sample of [
+    "421 Service unavailable",
+    "Diagnostic-Code: smtp;451 Temporary policy deferral",
+    "454 Authentication temporarily blocked",
+  ]) {
+    assert.equal(classifyDeliveryFailure(sample).code, "soft_bounce", sample);
+  }
+});
+
+test("plain text keeps angle-bracket URLs, mailto links and addresses", () => {
+  for (const body of [
+    "<https://bit.ly/abc>",
+    "<mailto:user@example.org>",
+    "<a@b.c>",
+  ]) {
+    const result = analyzeMessageContent({
+      subject: "Контакт",
+      format: "plain",
+      body,
+    });
+    assert.equal(result.stats.bodyLength, body.length);
+    assert.ok(!result.factors.some((f) => f.id === "empty_body"));
+    if (body.startsWith("<https:")) {
+      assert.equal(result.stats.linkCount, 1);
+      assert.ok(result.factors.some((f) => f.id === "url_shortener"));
+    }
+  }
+});
+
 test("analyzeMessageContent penalizes shorteners, spam triggers, caps, and dangerous attachments", () => {
   const result = analyzeMessageContent({
     subject: "СРОЧНО ВЫ ВЫИГРАЛИ!!!",

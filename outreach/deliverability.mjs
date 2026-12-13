@@ -151,8 +151,13 @@ export function isValidEmailSyntax(address) {
 
 export function classifyDeliveryFailure(text) {
   const sample = String(text || "").slice(0, 4000);
+  // Match the reply position, not incidental port numbers or HTTP statuses.
+  const reply = sample.match(
+    /(?:^[ \t]*|\bsmtp(?:\s+(?:reply|error|response))?[:;]?\s*|\bwith\s+code\s+)([45]\d\d)(?=[\s-]|$)/im,
+  )?.[1];
   if (
-    /\b4\.\d\.\d+\b|\b4\d\d\b|mailbox\s+full|over\s+quota|quota\s+exceeded|temporarily\s+deferred|try\s+again\s+later|greylist/i.test(
+    reply?.startsWith("4") ||
+    /\b4\.\d\.\d+\b|mailbox\s+full|over\s+quota|quota\s+exceeded|temporarily\s+deferred|try\s+again\s+later|greylist/i.test(
       sample,
     )
   ) {
@@ -369,7 +374,7 @@ export function analyzeMessageContent({
     html ||
     (format === "markdown"
       ? marked.parse(rawBody, { gfm: true, breaks: true, async: false })
-      : format === "html" || /<[a-z][^>]*>/i.test(rawBody)
+      : format === "html" || /<[a-z][a-z\d-]*(?:\s[^<>]*)?\/?>/i.test(rawBody)
         ? rawBody
         : "");
   const visible = markup ? visibleText(markup, metadata).trim() : "";

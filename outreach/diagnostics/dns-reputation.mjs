@@ -278,8 +278,8 @@ export function createDnsReputationService({
       const dbHit = diagnosticsStore?.getCache?.(key, now);
       if (dbHit) {
         if (mem.size >= MEMORY_CACHE_MAX) mem.delete(mem.keys().next().value);
-        mem.set(key, { value: dbHit, expiresAt: now + cacheTtlMs });
-        return dbHit;
+        mem.set(key, dbHit);
+        return dbHit.value;
       }
     }
     const value = await fn();

@@ -96,7 +96,7 @@ export class Dispatch {
         category === "policy_spam" ||
         /spam|policy|blocked/i.test(error.response || ""))
     ) {
-      reason = "POLICY_BLOCK";
+      reason = category === "rbl_block" ? "SPAM_RBL_BLOCK" : "POLICY_BLOCK";
       blocked = 1;
     }
     if (!reason) return;
