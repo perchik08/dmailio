@@ -40,6 +40,9 @@
   line-height: 1.5;
   --accent: #535ff4;
   --line: #e6e8f0;
+  --primary: var(--accent);
+  --border: var(--line);
+  --muted: var(--text-muted);
 }
 * {
   box-sizing: border-box;
@@ -142,6 +145,10 @@ button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: white;
+}
+button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, black);
+  border-color: transparent;
 }
 button.danger {
   color: #b63a46;
@@ -5218,6 +5225,17 @@ mailbox-signature > textarea:not(.rich-source) {
   background: #eef2ff;
   color: #3944a6;
 }
+button.diag-pill {
+  display: block;
+  border: 0;
+  max-width: 100%;
+  text-align: left;
+  padding-block: 5px;
+}
+button.diag-pill:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .tab-badge {
   display: inline-flex;
   align-items: center;
@@ -5245,6 +5263,34 @@ mailbox-signature > textarea:not(.rich-source) {
   margin-bottom: 16px;
   border: 1px solid #f5b9be;
   background: #fff5f6;
+}
+.diag-banner[hidden] {
+  display: none;
+}
+#diag-recheck-result .error-note {
+  color: #9e1c24;
+  overflow-wrap: anywhere;
+}
+.diag-banner .actions,
+#mailbox-detail-content[data-view="diagnostics"] .actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin: 0;
+}
+#mailbox-detail-content[data-view="diagnostics"] .detail-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  #mailbox-detail-content[data-view="diagnostics"] .detail-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+#mailbox-detail-content[data-view="diagnostics"]
+  .detail-metric:first-child
+  strong {
+  font-size: var(--type-h2);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .diag-banner strong {
   color: #9e1c24;
@@ -5335,10 +5381,12 @@ mailbox-signature > textarea:not(.rich-source) {
 }
 .diag-chip {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   padding: 2px 8px;
   border-radius: 6px;
-  font-size: var(--type-xs);
+  font-size: var(--type-sm);
   background: #f2f4f8;
   color: #364152;
 }
