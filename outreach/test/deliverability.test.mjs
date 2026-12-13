@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../store.mjs";
 import { createApp } from "../server.mjs";
+import { Worker } from "../worker.mjs";
 import {
   analyzeMessageContent,
   classifyDeliveryFailure,
@@ -87,6 +88,152 @@ test("analyzeMessageContent penalizes shorteners, spam triggers, caps, and dange
   assert.ok(ids.has("http_link"));
   assert.ok(ids.has("spam_phrases"));
   assert.ok(ids.has("dangerous_attachment"));
+});
+
+test("Quill links, HTML entities, surrounding text and business abbreviations are scored as displayed", () => {
+  for (const format of ["markdown", "html", "plain"]) {
+    const url = "https://example.test/offer?x=1&y=2";
+    const result = analyzeMessageContent({
+      format,
+      subject: "КП по SEO/PPC",
+      body: '<p><a href="https://EXAMPLE.test/offer?x=1&amp;y=2"><span style="color:blue">https://example.test/offer?x=1&amp;y=2</span></a></p>',
+    });
+    assert.equal(result.stats.bodyLength, url.length);
+    assert.equal(result.stats.linkCount, 1);
+    assert.deepEqual(
+      result.factors.map((f) => f.id),
+      ["link_only_body"],
+    );
+  }
+  for (const subject of ["КП: CRM / ERP", "ООО «РОМАШКА» НДС"]) {
+    const result = analyzeMessageContent({
+      subject,
+      body: '<p><span style="font-family:Arial">&#1044;оговор &amp; смета</span></p>',
+      format: "markdown",
+    });
+    assert.equal(result.stats.bodyLength, "Договор & смета".length);
+    assert.deepEqual(result.factors, []);
+  }
+  const caps = analyzeMessageContent({
+    subject: "Проект",
+    body:
+      "<style>p { color: red }</style><p>" +
+      '<span style="font-family:arial">АБВГД</span>'.repeat(10) +
+      "</p>",
+    format: "html",
+  });
+  assert.equal(caps.stats.bodyLength, 50);
+  assert.ok(caps.factors.some((f) => f.id === "body_caps"));
+  const links = analyzeMessageContent({
+    body: '<p><a href="https://a.ru">https://a.ru</a> https://a.ru/ https://b.ru</p>',
+  });
+  assert.equal(links.stats.linkCount, 2);
+  assert.ok(!links.factors.some((f) => f.id === "many_links"));
+  const adjacent = analyzeMessageContent({
+    format: "markdown",
+    body: '<a href="https://a.ru">https://a.ru</a>'.repeat(4),
+  });
+  assert.equal(adjacent.stats.linkCount, 1);
+});
+
+test("empty compose is neutral, missing subject on a filled draft and sender caps remain explicit", async (t) => {
+  const store = new Store(":memory:", "a".repeat(64));
+  t.after(() => store.close());
+  const scorer = createDeliverabilityScorer({ dnsChecker: healthyDns });
+  const empty = { format: "markdown", body: "<p>&nbsp;<br></p>" };
+  assert.equal((await scorer(store, empty)).ready, false);
+  const mb = store.saveMailbox(sampleMailbox);
+  store.markMailbox(mb.id, true);
+  const result = await scorer(store, { ...empty, mailboxId: mb.id });
+  assert.equal(result.level, "high");
+  for (const id of ["empty_subject", "empty_body"]) {
+    const factor = result.factors.find((f) => f.id === id);
+    assert.equal(factor.severity, "info");
+    assert.equal(factor.delta, 0);
+  }
+  const filled = analyzeMessageContent({
+    body: "Добрый день, предлагаю созвониться.",
+  });
+  assert.equal(filled.factors.find((f) => f.id === "empty_subject").delta, -12);
+  store.dispatch.fail(mb.id, { code: "EAUTH" });
+  const blocked = await scorer(store, {
+    mailboxId: mb.id,
+    subject: "Расчёт",
+    body: "Добрый день",
+  });
+  assert.equal(blocked.score, 15);
+  assert.match(
+    blocked.factors.find((f) => f.id === "sender_policy_block").detail,
+    /ограничена 15%/,
+  );
+});
+
+test("recipient DNS distinguishes implicit A/AAAA, explicit Null MX, missing and transient errors", async (t) => {
+  const store = new Store(":memory:", "a".repeat(64));
+  t.after(() => store.close());
+  const addressLookups = [];
+  const scorer = createDeliverabilityScorer({
+    mxResolver: {
+      async resolveMx(domain) {
+        if (domain === "null.test") return [{ priority: 0, exchange: "." }];
+        if (domain === "root.test") return [{ priority: 0, exchange: "" }];
+        if (domain === "timeout.test")
+          throw Object.assign(Error(), { code: "ETIMEOUT" });
+        if (domain === "ipv4.test")
+          throw Object.assign(Error(), { code: "ENODATA" });
+        return [];
+      },
+      async resolve4(domain) {
+        addressLookups.push(domain);
+        if (domain === "partial.test")
+          throw Object.assign(Error(), { code: "ESERVFAIL" });
+        return domain === "ipv4.test" ? ["192.0.2.1"] : [];
+      },
+      async resolve6(domain) {
+        addressLookups.push(domain);
+        return domain === "ipv6.test" ? ["2001:db8::1"] : [];
+      },
+    },
+  });
+  const evaluate = (domain) =>
+    scorer(store, {
+      to: ["reader@" + domain],
+      subject: "Встреча",
+      body: "Добрый день!",
+    });
+  for (const domain of ["ipv4.test", "ipv6.test"]) {
+    const result = await evaluate(domain);
+    assert.equal(result.recipients[0].mxStatus, "implicit");
+    assert.equal(result.blacklistCheck.knownBlock, false);
+    assert.ok(result.score > 75);
+    assert.match(result.recipients[0].detail, /Доставка возможна/);
+    assert.equal(
+      result.factors.find((f) => f.id === "recipient_implicit_mx").severity,
+      "warn",
+    );
+  }
+  for (const domain of ["null.test", "root.test"]) {
+    const result = await evaluate(domain);
+    assert.equal(result.recipients[0].mxStatus, "null_mx");
+    assert.equal(result.blacklistCheck.knownBlock, true);
+    assert.equal(result.score, 5);
+    assert.match(result.recipients[0].detail, /Null MX/);
+    assert.ok(!addressLookups.includes(domain));
+  }
+  for (const domain of ["timeout.test", "partial.test"]) {
+    const result = await evaluate(domain);
+    assert.equal(result.recipients[0].status, "dns_unavailable");
+    assert.equal(result.blacklistCheck.knownBlock, false);
+    assert.equal(
+      result.factors.find((f) => f.id === "recipient_dns_unavailable").delta,
+      0,
+    );
+  }
+  assert.ok(!addressLookups.includes("timeout.test"));
+  assert.equal(
+    (await evaluate("absent.test")).recipients[0].mxStatus,
+    "missing",
+  );
 });
 
 test("scorer reports high deliverability for healthy sender, valid MX recipient, and clean text", async () => {
@@ -213,7 +360,42 @@ test("scorer flags local suppression, historical 5.7.x bounce, and missing recip
   }
 });
 
-test("scorer rewards engaged recipients and warns on repeated unanswered outreach and missing sender DNS", async () => {
+test("scorer uses the stored 451 reply instead of treating a failed send as a permanent block", async (t) => {
+  const store = new Store(":memory:", "a".repeat(64));
+  t.after(() => store.close());
+  const mb = store.saveMailbox(sampleMailbox);
+  store.markMailbox(mb.id, true);
+  const input = {
+    mailboxId: mb.id,
+    requestId: "deferred",
+    to: ["client@example.test"],
+    subject: "Детали",
+    body: "По вашему запросу",
+  };
+  const message = store.fullInbox.reserveOutgoing(input);
+  const worker = new Worker(store, {
+    async send() {
+      throw Object.assign(Error("Deferred"), {
+        definitive: true,
+        responseCode: 451,
+        response: "451 4.7.1 Blocked by temporary policy",
+      });
+    },
+  });
+  await worker.deliver(message);
+  const score = createDeliverabilityScorer({
+    dnsChecker: healthyDns,
+    mxResolver: {
+      resolveMx: async () => [{ priority: 10, exchange: "mx.example.test" }],
+    },
+  });
+  const result = await score(store, input);
+  assert.equal(result.recipients[0].status, "soft_bounce");
+  assert.equal(result.blacklistCheck.knownBlock, false);
+  assert.equal(result.sender.budgetReason, "RATE_LIMIT");
+});
+
+test("scorer rewards replies, treats silence neutrally and warns on missing sender DNS", async () => {
   const store = new Store(":memory:", "a".repeat(64));
   try {
     const mb = store.saveMailbox(sampleMailbox);
@@ -270,8 +452,14 @@ test("scorer rewards engaged recipients and warns on repeated unanswered outreac
       subject: "Напоминание",
       body: "Добрый день, возвращаюсь с вопросом.",
     });
-    assert.equal(silentRes.blacklistCheck.state, "risk");
+    assert.equal(silentRes.blacklistCheck.state, "no_known_blocks");
     assert.equal(silentRes.recipients[0].status, "no_response");
+    assert.equal(silentRes.recipients[0].blacklistState, "no_known_blocks");
+    const silence = silentRes.factors.find(
+      (f) => f.id === "recipient_no_response",
+    );
+    assert.equal(silence.severity, "info");
+    assert.equal(silence.delta, 0);
 
     const scorerBadDns = createDeliverabilityScorer({
       dnsChecker: missingDns,
@@ -361,6 +549,17 @@ test("POST /api/mailbox/deliverability enforces auth/origin and returns live sco
     assert.equal(data.level, "high");
     assert.equal(data.recipients[0].provider, "Mail.ru");
     assert.equal(data.blacklistCheck.state, "no_known_blocks");
+    const emptyHtml = await fetch(base + "/api/mailbox/deliverability", {
+      method: "POST",
+      headers: {
+        cookie,
+        origin: "http://localhost:9100",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ format: "html", body: "&nbsp;" }),
+    });
+    assert.equal(emptyHtml.status, 200);
+    assert.equal((await emptyHtml.json()).ready, false);
   } finally {
     await new Promise((resolve) => app.close(resolve));
     store.close();

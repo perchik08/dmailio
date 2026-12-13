@@ -119,6 +119,74 @@ test("safe bodies, attachments, flags, folder reconciliation and search paginati
   assert.equal(inbox.get(row.id).locations.length, 0);
 });
 
+test("received and sent folders match Cyrillic subjects and bodies in either case", (t) => {
+  const { inbox, owner, mailbox } = setup(t);
+  const received = inbox.capture(
+    mailbox.id,
+    incoming("letter", { subject: "Письмо из Москвы" }),
+  );
+  inbox.capture(mailbox.id, incoming("other", { uid: 2 }));
+  const sent = inbox.reserveOutgoing({
+    requestId: "cyrillic",
+    mailboxId: mailbox.id,
+    to: ["reader@example.com"],
+    subject: "Ответ",
+    body: "Спасибо за ПИСЬМО",
+  });
+  owner.finish(sent.id, "sent");
+  for (const search of ["письмо", "ПИСЬМО", "  ПиСьМо  "]) {
+    for (const [view, expected] of [
+      ["received", received],
+      ["sent", sent],
+    ]) {
+      const result = inbox.list({ view, search });
+      assert.equal(result.total, 1);
+      assert.equal(result.items[0].id, expected.id);
+    }
+  }
+});
+
+test("scheduled mail skips letters larger than the daily limit or remaining quota", (t) => {
+  const { inbox, owner, mailbox } = setup(t);
+  const now = 1000000;
+  const enqueue = (offset, count) =>
+    inbox.reserveOutgoing(
+      {
+        requestId: "due-" + offset,
+        mailboxId: mailbox.id,
+        to: ["first@example.com"],
+        cc: count >= 2 ? ["second@example.com"] : [],
+        bcc: count >= 3 ? ["third@example.com"] : [],
+        subject: "Встреча",
+        body: "Предлагаю время",
+        scheduledAt: now + offset,
+      },
+      now,
+    );
+  owner.saveMailboxSettings(mailbox.id, { limit: 3 });
+  const large = enqueue(1, 3);
+  const first = enqueue(2, 1);
+  const medium = enqueue(3, 2);
+  const last = enqueue(4, 1);
+  owner.saveMailboxSettings(mailbox.id, { limit: 2 });
+  assert.equal(inbox.claimScheduled(now + 10).id, first.id);
+  owner.finish(first.id, "sent", now + 10);
+  assert.equal(inbox.claimScheduled(now + 11), null);
+  assert.equal(inbox.claimScheduled(now + 61000).id, last.id);
+  owner.finish(last.id, "sent", now + 61000);
+  const waiting = inbox.list({ view: "scheduled" }).items;
+  assert.deepEqual(
+    waiting.map((item) => item.id),
+    [large.id, medium.id],
+  );
+  assert.match(waiting[0].error, /3.*суточный лимит.*2/);
+  assert.ok(!waiting[1].error);
+  assert.equal(inbox.claimScheduled(now + 86500000).id, medium.id);
+  owner.saveMailboxSettings(mailbox.id, { limit: 3 });
+  assert.ok(!inbox.get(large.id).error);
+  assert.equal(inbox.claimScheduled(now + 2 * 86500000).id, large.id);
+});
+
 test("draft snapshots and ordinary outgoing share quotas with campaign messages and deduplicate requests", (t) => {
   const { inbox, mailbox, owner } = setup(t);
   owner.saveSignature(mailbox.id, {

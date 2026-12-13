@@ -4,6 +4,7 @@ import {
   mergeDnsEnrichment,
 } from "./diagnostics/analyzer.mjs";
 import { createDnsReputationService } from "./diagnostics/dns-reputation.mjs";
+import { smtpReply } from "./diagnostics/dsn-parser.mjs";
 
 export class Worker {
   constructor(store, gateway, options = {}) {
@@ -27,12 +28,75 @@ export class Worker {
         .owner === this.owner
     );
   }
+  recordSmtpFailures(message, result) {
+    // Nodemailer returns per-RCPT errors on both partial success and total
+    // rejection. The aggregate error only describes the last SMTP reply.
+    const errors = result.rejectedErrors?.length
+      ? result.rejectedErrors
+      : [result];
+    const rejected = (result.rejected || []).map((address) =>
+      address.toLowerCase(),
+    );
+    const accepted = (result.accepted || []).map((address) =>
+      address.toLowerCase(),
+    );
+    const envelope = message.recipient
+      .split(",")
+      .map((address) => address.trim().toLowerCase());
+    for (const [index, error] of errors.entries()) {
+      try {
+        this.store.dispatch.fail(message.mailbox_id, error);
+        const candidate =
+          error.recipient?.toLowerCase() ||
+          (rejected.length === errors.length ? rejected[index] : "") ||
+          (envelope.length === 1 ? envelope[0] : "");
+        const recipient =
+          envelope.includes(candidate) &&
+          !accepted.includes(candidate) &&
+          (!rejected.length || rejected.includes(candidate))
+            ? candidate
+            : "";
+        const diag = analyzeDsnIncident({
+          smtpError: smtpReply(error),
+          recipient,
+          source: "smtp_reject",
+        });
+        if (!diag.smtpCode && !diag.enhancedStatus) continue;
+        if (
+          recipient &&
+          diag.recommendedPolicy.suppressLead &&
+          error.code !== "EAUTH" &&
+          (!error.command || error.command === "RCPT TO")
+        )
+          this.store.suppressBounce(message, recipient);
+        const mb = this.store.mailbox(message.mailbox_id);
+        diag.enrichmentHints.domain =
+          mb?.email?.split("@")[1]?.toLowerCase() || "";
+        diag.enrichmentHints.dkimSelector = mb?.dkimSelector || "";
+        this.store.diagnostics?.record({
+          ...diag,
+          mailboxId: message.mailbox_id,
+          messageId: message.message_id || "",
+          localMessageId: message.id,
+          campaignId: message.campaign_id || "",
+          leadId: message.lead_id || "",
+        });
+      } catch {
+        /* Diagnostics must not change SMTP acceptance or mask a delivery error. */
+      }
+    }
+  }
   async deliver(message) {
     try {
-      await this.gateway.send(
+      const result = await this.gateway.send(
         this.store.mailbox(message.mailbox_id, true),
         message,
       );
+      if (
+        result?.rejectedErrors?.length ||
+        (result?.rejected?.length && Number(result.responseCode) >= 400)
+      )
+        this.recordSmtpFailures(message, result);
       this.store.finish(message.id, "sent");
     } catch (e) {
       const receipt = this.store.campaignDelivery?.get(message.id);
@@ -41,30 +105,7 @@ export class Worker {
           this.store.finish(message.id, "sent", receipt.acceptedAt);
         return this.store.message(message.id);
       }
-      this.store.dispatch.fail(message.mailbox_id, e);
-      if (Number(e.responseCode) >= 400 && this.store.diagnostics) {
-        try {
-          const diag = analyzeDsnIncident({
-            smtpError: `${e.responseCode} ${e.response || e.message || ""}`,
-            recipient: message.recipient || "",
-            source: "smtp_reject",
-          });
-          const mb = this.store.mailbox(message.mailbox_id);
-          diag.enrichmentHints.domain =
-            mb?.email?.split("@")[1]?.toLowerCase() || "";
-          diag.enrichmentHints.dkimSelector = mb?.dkimSelector || "";
-          this.store.diagnostics.record({
-            ...diag,
-            mailboxId: message.mailbox_id,
-            messageId: message.message_id || "",
-            localMessageId: message.id,
-            campaignId: message.campaign_id || "",
-            leadId: message.lead_id || "",
-          });
-        } catch {
-          /* Never mask delivery error handling. */
-        }
-      }
+      this.recordSmtpFailures(message, e);
       this.store.finish(
         message.id,
         e.definitive ? "failed" : "unknown",

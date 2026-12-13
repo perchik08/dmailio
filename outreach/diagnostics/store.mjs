@@ -119,6 +119,12 @@ export class DiagnosticsStore {
     }
 
     const id = randomUUID();
+    const suppressedLead =
+      input.category === "hard_bounce" &&
+      input.recipient &&
+      this.db
+        .prepare("SELECT 1 FROM suppressions WHERE email=?")
+        .get(input.recipient);
     const hints = input.enrichmentHints || {};
     const needsEnrichment =
       input.enrichmentState ||
@@ -165,7 +171,7 @@ export class DiagnosticsStore {
         String(input.senderIp || "").slice(0, 64),
         String(input.remoteMta || "").slice(0, 255),
         String(input.recipient || "").slice(0, 320),
-        input.suppressedLead ? 1 : 0,
+        suppressedLead ? 1 : 0,
         String(input.summaryRu || "").slice(0, 1000),
         JSON.stringify(Array.isArray(input.findings) ? input.findings : []),
         JSON.stringify(meta),
@@ -309,12 +315,14 @@ export class DiagnosticsStore {
   }
 
   resolveMailboxAlerts(mailboxId, now = Date.now()) {
-    this.db
-      .prepare(
-        "UPDATE delivery_diagnostics SET resolved_at=? WHERE mailbox_id=? AND resolved_at=0",
-      )
-      .run(now, mailboxId);
-    this.owner.dispatch.checked(mailboxId, now);
+    this.owner.transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE delivery_diagnostics SET resolved_at=? WHERE mailbox_id=? AND resolved_at=0",
+        )
+        .run(now, mailboxId);
+      this.owner.dispatch.clearDiagnosticBlock(mailboxId);
+    });
     return this.forMailbox(mailboxId, { now });
   }
 
@@ -339,7 +347,7 @@ export class DiagnosticsStore {
     this.db
       .prepare(
         `UPDATE delivery_diagnostics
-         SET findings_json=?, severity=?, rbl_name=?, category=?, meta_json=?, enrichment_state='done'
+         SET findings_json=?, severity=?, rbl_name=?, category=?, summary_ru=coalesce(?,summary_ru), meta_json=?, enrichment_state='done'
          WHERE id=?`,
       )
       .run(
@@ -347,6 +355,7 @@ export class DiagnosticsStore {
         merged.severity,
         merged.rblName || "",
         merged.category,
+        merged.summaryRu?.slice(0, 1000) || null,
         JSON.stringify(meta),
         id,
       );

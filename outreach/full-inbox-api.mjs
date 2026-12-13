@@ -147,7 +147,7 @@ export async function handleFullInbox({
       bcc: Array.isArray(data?.bcc) ? data.bcc.slice(0, 50) : [],
       subject: String(data?.subject || "").slice(0, 2000),
       body: bodyText,
-      format: data?.format === "markdown" ? "markdown" : "plain",
+      format: data?.format,
       attachments: Array.isArray(data?.attachments)
         ? data.attachments.slice(0, 30).map((item) => ({
             name: String(item?.name || "").slice(0, 255),

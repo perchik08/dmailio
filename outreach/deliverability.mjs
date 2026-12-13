@@ -1,5 +1,7 @@
 import * as dns from "node:dns/promises";
 import { domainToASCII } from "node:url";
+import { compile } from "html-to-text";
+import { marked } from "marked";
 import { checkDomainDNS } from "./dns.mjs";
 
 const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
@@ -150,6 +152,17 @@ export function isValidEmailSyntax(address) {
 export function classifyDeliveryFailure(text) {
   const sample = String(text || "").slice(0, 4000);
   if (
+    /\b4\.\d\.\d+\b|\b4\d\d\b|mailbox\s+full|over\s+quota|quota\s+exceeded|temporarily\s+deferred|try\s+again\s+later|greylist/i.test(
+      sample,
+    )
+  ) {
+    return {
+      code: "soft_bounce",
+      hard: false,
+      label: "Временный отказ (4.x.x / переполнен)",
+    };
+  }
+  if (
     /\b5\.7\.\d+\b|550[- ]5\.7\.|blacklist|blocklist|blocked|spam\s*(?:detected|rejected|filter)|policy\s*(?:reject|block|violation)|rejected\s+due\s+to|reputation|dmarc\s+fail|spf\s+fail/i.test(
       sample,
     )
@@ -169,17 +182,6 @@ export function classifyDeliveryFailure(text) {
       code: "user_unknown",
       hard: true,
       label: "Адрес не существует (5.1.1)",
-    };
-  }
-  if (
-    /\b4\.\d\.\d+\b|\b45[012]\b|mailbox\s+full|over\s+quota|quota\s+exceeded|temporarily\s+deferred|try\s+again\s+later|greylist/i.test(
-      sample,
-    )
-  ) {
-    return {
-      code: "soft_bounce",
-      hard: false,
-      label: "Временный отказ (4.x.x / переполнен)",
     };
   }
   return {
@@ -218,40 +220,71 @@ export function detectMxProvider(records) {
 
 async function resolveMxWithTimeout(domain, resolver, timeoutMs = 3500) {
   const ascii = domainToASCII(String(domain || "").toLowerCase());
-  if (!ascii) {
-    return { status: "missing", records: [], provider: "" };
-  }
-  let timer;
-  try {
-    const rows = await Promise.race([
-      resolver.resolveMx(ascii),
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(Object.assign(new Error("timeout"), { code: "ETIMEOUT" })),
-          timeoutMs,
-        );
-      }),
-    ]);
-    const ordered = (Array.isArray(rows) ? rows : [])
+  const empty = (status) => ({ status, records: [], provider: "" });
+  if (!ascii) return empty("missing");
+  async function lookup() {
+    let rows;
+    try {
+      rows = await resolver.resolveMx(ascii);
+    } catch (error) {
+      if (error.code !== "ENODATA") throw error;
+      rows = [];
+    }
+    if (!rows.length) {
+      // RFC 5321 §5.1: only an empty MX answer permits address fallback.
+      const methods = ["resolve4", "resolve6"].filter(
+        (method) => typeof resolver[method] === "function",
+      );
+      if (!methods.length) return empty("unavailable");
+      const addresses = await Promise.allSettled(
+        methods.map(async (method) => resolver[method](ascii)),
+      );
+      if (addresses.some((result) => result.value?.length))
+        return empty("implicit");
+      if (
+        addresses.some(
+          (result) =>
+            result.status === "rejected" &&
+            !MISSING_DNS_CODES.has(result.reason?.code),
+        )
+      )
+        return empty("unavailable");
+      return empty("missing");
+    }
+    // RFC 7505: Node may return the root exchange as an empty string.
+    if (
+      rows.length === 1 &&
+      rows[0].priority === 0 &&
+      ["", "."].includes(rows[0].exchange)
+    )
+      return empty("null_mx");
+    const ordered = rows
       .slice()
       .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
     const exchanges = ordered
       .map((row) => String(row?.exchange || "").trim())
       .filter((host) => host && host !== ".");
     if (!exchanges.length) {
-      return { status: "missing", records: [], provider: "" };
+      return empty("missing");
     }
     return {
       status: "ok",
       records: exchanges.slice(0, 10),
       provider: detectMxProvider(exchanges),
     };
+  }
+  let timer;
+  try {
+    return await Promise.race([
+      lookup(),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(empty("unavailable")), timeoutMs);
+      }),
+    ]);
   } catch (error) {
-    if (MISSING_DNS_CODES.has(error?.code)) {
-      return { status: "missing", records: [], provider: "" };
-    }
-    return { status: "unavailable", records: [], provider: "" };
+    return empty(
+      MISSING_DNS_CODES.has(error?.code) ? "missing" : "unavailable",
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -271,20 +304,58 @@ function letterStats(text) {
   return { letters, upper, ratio: letters ? upper / letters : 0 };
 }
 
-function extractUrls(text) {
-  const urls = [];
-  const raw = String(text || "");
-  const re = /\bhttps?:\/\/[^\s<>()[\]"']+/gi;
-  for (const match of raw.matchAll(re)) {
-    urls.push(match[0].replace(/[.,!?;:]+$/, ""));
-    if (urls.length >= 30) break;
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>()[\]"']+/gi;
+
+function addUrl(urls, raw) {
+  if (urls.size >= 30 || !/^https?:\/\//i.test(raw)) return;
+  try {
+    urls.add(new URL(raw).href);
+  } catch {
+    /* Ignore malformed links. */
   }
-  return urls;
 }
+
+// Inspect decoded HTML attributes separately from visible text. In particular,
+// the converter must not append hrefs, uppercase headings or count image URLs.
+const visibleText = compile({
+  wordwrap: false,
+  selectors: [
+    { selector: "a", format: "linkText" },
+    { selector: "img", format: "countImage" },
+    ...["script", "style", "hr"].map((selector) => ({
+      selector,
+      format: "skip",
+    })),
+    ...["h1", "h2", "h3", "h4", "h5", "h6"].map((selector) => ({
+      selector,
+      options: { uppercase: false },
+    })),
+  ],
+  formatters: {
+    linkText(element, walk, builder) {
+      addUrl(builder.metadata.urls, element.attribs.href?.trim() || "");
+      // Adjacent anchors must not be parsed as one longer visible URL.
+      builder.addInline(" ");
+      walk(element.children, builder);
+      builder.addInline(" ");
+    },
+    countImage(element, walk, builder) {
+      const { width, height, style = "" } = element.attribs;
+      const tinyWidth =
+        /^[01](?:px)?$/i.test(width) ||
+        /(?:^|;)\s*width:\s*[01]px\b/i.test(style);
+      const tinyHeight =
+        /^[01](?:px)?$/i.test(height) ||
+        /(?:^|;)\s*height:\s*[01]px\b/i.test(style);
+      if (!(tinyWidth && tinyHeight)) builder.metadata.images++;
+    },
+  },
+});
 
 export function analyzeMessageContent({
   subject = "",
   body = "",
+  html = "",
   format = "plain",
   attachments = [],
   senderDomain = "",
@@ -292,24 +363,44 @@ export function analyzeMessageContent({
   const factors = [];
   const cleanSubject = String(subject || "").trim();
   const rawBody = String(body || "");
-  const plainBody =
-    format === "markdown"
-      ? rawBody
-          .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-          .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 $2")
-          .replace(/[*_~`>#-]{1,3}/g, " ")
-          .trim()
-      : rawBody.trim();
+  const urls = new Set();
+  const metadata = { urls, images: 0 };
+  const markup =
+    html ||
+    (format === "markdown"
+      ? marked.parse(rawBody, { gfm: true, breaks: true, async: false })
+      : format === "html" || /<[a-z][^>]*>/i.test(rawBody)
+        ? rawBody
+        : "");
+  const visible = markup ? visibleText(markup, metadata).trim() : "";
+  const plainBody = visible || (html || !markup ? rawBody.trim() : "");
+  const collectLinks = (value) => {
+    for (const match of value.matchAll(URL_PATTERN)) {
+      addUrl(urls, match[0].replace(/[.,!?;:]+$/, ""));
+      if (urls.size >= 30) break;
+    }
+  };
+  collectLinks(plainBody);
+  if (html && rawBody !== plainBody) collectLinks(rawBody);
+  const hasBodyLink = urls.size > 0;
+  const emptyDraft =
+    !cleanSubject &&
+    !plainBody &&
+    !hasBodyLink &&
+    !metadata.images &&
+    !attachments?.length;
+  collectLinks(cleanSubject);
 
   if (!cleanSubject) {
     factors.push({
       id: "empty_subject",
       group: "content",
-      severity: "warn",
-      delta: -12,
+      severity: emptyDraft ? "info" : "warn",
+      delta: emptyDraft ? 0 : -12,
       title: "Не указана тема письма",
-      detail:
-        "Письма без темы заметно чаще попадают в спам и реже открываются.",
+      detail: emptyDraft
+        ? "Добавьте тему письма для проверки."
+        : "Письма без темы заметно чаще попадают в спам и реже открываются.",
     });
   } else {
     if (cleanSubject.length < 3) {
@@ -322,8 +413,11 @@ export function analyzeMessageContent({
         detail: "Добавьте осмысленную тему от 3–5 слов.",
       });
     }
-    const subjLetters = letterStats(cleanSubject);
-    if (subjLetters.letters >= 8 && subjLetters.ratio > 0.65) {
+    // Short business abbreviations (ООО, НДС, CRM, SEO) are common in subjects.
+    const subjLetters = letterStats(
+      cleanSubject.replace(/(?<!\p{L})\p{Lu}{2,4}(?!\p{L})/gu, ""),
+    );
+    if (subjLetters.letters >= 12 && subjLetters.ratio > 0.75) {
       factors.push({
         id: "subject_caps",
         group: "content",
@@ -345,18 +439,21 @@ export function analyzeMessageContent({
     }
   }
 
-  const urls = extractUrls(`${cleanSubject}\n${rawBody}`);
-  if (!plainBody) {
+  if (!plainBody && !hasBodyLink) {
     factors.push({
       id: "empty_body",
       group: "content",
       severity: "info",
-      delta: -8,
+      delta: emptyDraft ? 0 : -8,
       title: "Текст письма пока пуст",
       detail: "Напишите текст — скоринг пересчитается автоматически.",
     });
   } else {
-    if (plainBody.length < 20 && urls.length > 0) {
+    const context = plainBody
+      .replace(URL_PATTERN, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (context.length < 20 && hasBodyLink) {
       factors.push({
         id: "link_only_body",
         group: "content",
@@ -367,7 +464,7 @@ export function analyzeMessageContent({
           "Короткие письма со ссылкой без пояснительного текста часто режутся фильтрами.",
       });
     }
-    const bodyLetters = letterStats(plainBody);
+    const bodyLetters = letterStats(context);
     if (bodyLetters.letters >= 40 && bodyLetters.ratio > 0.4) {
       factors.push({
         id: "body_caps",
@@ -425,22 +522,22 @@ export function analyzeMessageContent({
       detail: "Замените IP в ссылке на доменное имя с HTTPS.",
     });
   }
-  if (urls.length > 6) {
+  if (urls.size > 6) {
     factors.push({
       id: "too_many_links",
       group: "content",
       severity: "warn",
       delta: -16,
-      title: `Слишком много ссылок (${urls.length})`,
+      title: `Слишком много ссылок (${urls.size})`,
       detail: "Для персонального письма оптимально оставлять 1–2 ссылки.",
     });
-  } else if (urls.length > 3) {
+  } else if (urls.size > 3) {
     factors.push({
       id: "many_links",
       group: "content",
       severity: "warn",
       delta: -8,
-      title: `Много ссылок в письме (${urls.length})`,
+      title: `Много ссылок в письме (${urls.size})`,
       detail: "Попробуйте сократить количество ссылок до 1–2.",
     });
   }
@@ -522,10 +619,11 @@ export function analyzeMessageContent({
 
   return {
     factors,
+    imageCount: metadata.images,
     stats: {
       subjectLength: cleanSubject.length,
       bodyLength: plainBody.length,
-      linkCount: urls.length,
+      linkCount: urls.size,
       externalLinkDomains: externalLinkDomains.size,
       attachmentCount: safeAttachments.length,
     },
@@ -552,12 +650,12 @@ function queryRecipientHistory(store, address) {
 
   const lastBounce = db
     .prepare(
-      `SELECT subject, body, error, created
-      FROM messages
-      WHERE lower(recipient)=? AND (
-        (direction='in' AND kind='bounce') OR (direction='out' AND status='failed' AND error != '')
+      `SELECT m.subject, m.body, m.error, m.created, d.raw_excerpt, d.smtp_code, d.enhanced_status
+      FROM messages m LEFT JOIN delivery_diagnostics d ON d.local_message_id=m.id AND d.source='smtp_reject'
+      WHERE lower(m.recipient)=? AND (
+        (m.direction='in' AND m.kind='bounce') OR (m.direction='out' AND m.status='failed' AND m.error != '')
       )
-      ORDER BY created DESC LIMIT 1`,
+      ORDER BY m.created DESC LIMIT 1`,
     )
     .get(address);
 
@@ -600,16 +698,6 @@ function queryRecipientHistory(store, address) {
     }
   }
 
-  // Check if recipient opened or clicked any tracked email
-  const trackedEngagement = db
-    .prepare(
-      `SELECT count(*) AS cnt
-      FROM events e
-      JOIN messages m ON m.id = e.message_id
-      WHERE lower(m.recipient)=? AND e.kind IN ('open','click')`,
-    )
-    .get(address);
-
   return {
     suppressionReason: suppression?.reason || "",
     sentCount: Number(legacyStats?.sentCount || 0),
@@ -617,7 +705,6 @@ function queryRecipientHistory(store, address) {
     replyCount: Math.max(Number(legacyStats?.replyCount || 0), inboxReplies),
     bounceCount: Number(legacyStats?.bounceCount || 0) + (inboxBounce ? 1 : 0),
     lastFailure: lastBounce || inboxBounce || null,
-    engagementEvents: Number(trackedEngagement?.cnt || 0),
   };
 }
 
@@ -687,6 +774,14 @@ export function createDeliverabilityScorer({
   return async function evaluate(store, input = {}, now = Date.now()) {
     const factors = [];
     let hardCap = 98;
+    let capFactor;
+    function addLimit(cap, factor) {
+      if (cap < hardCap) {
+        hardCap = cap;
+        capFactor = factor;
+      }
+      factors.push(factor);
+    }
 
     const mailboxId = String(input.mailboxId || "").trim();
     const rawRecipients = [
@@ -700,7 +795,9 @@ export function createDeliverabilityScorer({
 
     const subject = String(input.subject || "");
     const body = String(input.body || "");
-    const format = input.format === "markdown" ? "markdown" : "plain";
+    const format = ["markdown", "html"].includes(input.format)
+      ? input.format
+      : "plain";
     const attachments = Array.isArray(input.attachments)
       ? input.attachments.slice(0, 20)
       : [];
@@ -765,8 +862,7 @@ export function createDeliverabilityScorer({
           !overview.verified ||
           overview.error
         ) {
-          hardCap = Math.min(hardCap, 15);
-          factors.push({
+          addLimit(15, {
             id: "sender_unhealthy",
             group: "sender",
             severity: "error",
@@ -778,9 +874,12 @@ export function createDeliverabilityScorer({
                 ? "Подключение SMTP/IMAP не проверено."
                 : "Ящик отключён."),
           });
-        } else if (["POLICY_BLOCK", "AUTH_REQUIRED"].includes(budget.reason)) {
-          hardCap = Math.min(hardCap, 15);
-          factors.push({
+        } else if (
+          ["POLICY_BLOCK", "SPAM_RBL_BLOCK", "AUTH_REQUIRED"].includes(
+            budget.reason,
+          )
+        ) {
+          addLimit(15, {
             id: "sender_policy_block",
             group: "sender",
             severity: "error",
@@ -788,13 +887,12 @@ export function createDeliverabilityScorer({
             title:
               budget.reason === "AUTH_REQUIRED"
                 ? "Требуется повторная авторизация SMTP"
-                : "Провайдер ограничил отправку (POLICY_BLOCK)",
+                : `Провайдер ограничил отправку (${budget.reason})`,
             detail:
               "Отправка с этого ящика приостановлена из-за ответа почтового сервера.",
           });
         } else if (budget.reason === "QUOTA") {
-          hardCap = Math.min(hardCap, 25);
-          factors.push({
+          addLimit(25, {
             id: "sender_quota",
             group: "sender",
             severity: "error",
@@ -809,8 +907,7 @@ export function createDeliverabilityScorer({
             severity: "warn",
             delta: -20,
             title: "Временное ограничение скорости у провайдера",
-            detail:
-              "Провайдер недавно вернул 421/450; лучше немного подождать.",
+            detail: "Сервер вернул временный отказ. Дождитесь окончания паузы.",
           });
         }
 
@@ -979,14 +1076,12 @@ export function createDeliverabilityScorer({
               : "В чёрном списке";
         detail = suppressionLabel(history.suppressionReason);
       } else if (history.lastFailure) {
+        const last = history.lastFailure;
+        // Prefer the actual SMTP reply over words or numbers in outgoing copy.
         const failure = classifyDeliveryFailure(
-          [
-            history.lastFailure.error,
-            history.lastFailure.subject,
-            history.lastFailure.body,
-          ]
-            .filter(Boolean)
-            .join("\n"),
+          last.raw_excerpt ||
+            [last.smtp_code, last.enhanced_status].filter(Boolean).join(" ") ||
+            [last.error, last.subject, last.body].filter(Boolean).join("\n"),
         );
         if (failure.hard) {
           status = failure.code;
@@ -1005,11 +1100,17 @@ export function createDeliverabilityScorer({
           detail =
             "Ранее фиксировался временный отказ (переполненный ящик или лимит).";
         }
-      } else if (mx.status === "missing") {
+      } else if (mx.status === "missing" || mx.status === "null_mx") {
         status = "no_mx";
         blacklistState = "blocked";
-        badge = "Домен не принимает почту (нет MX)";
-        detail = `У домена ${domain} нет MX-записей — письмо гарантированно вернётся с ошибкой.`;
+        badge =
+          mx.status === "null_mx"
+            ? "Домен не принимает почту (Null MX)"
+            : "Не найден почтовый сервер";
+        detail =
+          mx.status === "null_mx"
+            ? `Домен ${domain} явно отключил приём почты записью Null MX (0 .).`
+            : `У домена ${domain} не найдено доступного адреса для доставки по MX, A или AAAA.`;
       } else if (NOREPLY_PREFIXES.has(localPart)) {
         status = "noreply";
         blacklistState = "risk";
@@ -1021,26 +1122,25 @@ export function createDeliverabilityScorer({
         blacklistState = "risk";
         badge = "Одноразовая почта";
         detail = `Домен ${domain} относится к временным почтовым сервисам.`;
+      } else if (mx.status === "implicit") {
+        status = "implicit_mx";
+        badge = "Доставка возможна без MX";
+        detail = `У домена ${domain} нет MX, но есть запись A или AAAA. Доставка возможна, если сервер по этому адресу принимает почту.`;
+      } else if (mx.status === "unavailable") {
+        status = "dns_unavailable";
+        badge = "Проверка DNS не завершена";
+        detail =
+          "Временная ошибка DNS. Повторите проверку домена получателя позже.";
       } else if (history.replyCount > 0) {
         status = "engaged";
         blacklistState = "no_known_blocks";
         badge = "Ранее отвечал вам";
         detail = `В истории есть ${history.replyCount} входящ. писем от этого контакта — высокий шанс попадания во «Входящие».`;
-      } else if (
-        history.sentCount >= 3 &&
-        history.replyCount === 0 &&
-        history.engagementEvents === 0
-      ) {
+      } else if (history.sentCount >= 3) {
         status = "no_response";
-        blacklistState = "risk";
-        badge = `Нет отклика (${history.sentCount} писем)`;
+        badge = `Нет ответа (${history.sentCount} писем)`;
         detail =
-          "На прошлые письма не было ответов — возможен игнор или попадание в «Спам» (точный ЧС протоколом скрыт).";
-      } else if (mx.status === "unavailable") {
-        status = "dns_unavailable";
-        blacklistState = "no_known_blocks";
-        badge = "DNS домена не ответил";
-        detail = "Временный таймаут при проверке MX-записей домена получателя.";
+          "Ответов пока нет. По отсутствию ответов нельзя судить о доставке письма.";
       }
 
       recipients.push({
@@ -1077,8 +1177,7 @@ export function createDeliverabilityScorer({
     const engagedRecipients = recipients.filter((r) => r.engaged);
 
     if (invalidRecipients.length) {
-      hardCap = Math.min(hardCap, 15);
-      factors.push({
+      addLimit(15, {
         id: "recipient_invalid",
         group: "recipient",
         severity: "error",
@@ -1088,8 +1187,7 @@ export function createDeliverabilityScorer({
       });
     }
     if (blockedRecipients.length) {
-      hardCap = Math.min(hardCap, 8);
-      factors.push({
+      addLimit(8, {
         id: "recipient_blocked",
         group: "recipient",
         severity: "error",
@@ -1099,15 +1197,26 @@ export function createDeliverabilityScorer({
       });
     }
     if (noMxRecipients.length) {
-      hardCap = Math.min(hardCap, 5);
-      factors.push({
+      addLimit(5, {
         id: "recipient_no_mx",
         group: "recipient",
         severity: "error",
         delta: -75,
-        title: `У домена ${noMxRecipients[0].email.split("@")[1]} нет MX-записей`,
+        title: noMxRecipients[0].badge,
         detail: noMxRecipients[0].detail,
       });
+    }
+    for (const status of ["implicit_mx", "dns_unavailable"]) {
+      const recipient = recipients.find((r) => r.status === status);
+      if (recipient)
+        factors.push({
+          id: `recipient_${status}`,
+          group: "recipient",
+          severity: status === "implicit_mx" ? "warn" : "info",
+          delta: 0,
+          title: recipient.badge,
+          detail: recipient.detail,
+        });
     }
     if (noreplyRecipients.length) {
       factors.push({
@@ -1143,9 +1252,9 @@ export function createDeliverabilityScorer({
       factors.push({
         id: "recipient_no_response",
         group: "recipient",
-        severity: "warn",
-        delta: -10,
-        title: `Нет отклика после ${noResponseRecipients[0].sentCount} писем`,
+        severity: "info",
+        delta: 0,
+        title: noResponseRecipients[0].badge,
         detail: noResponseRecipients[0].detail,
       });
     }
@@ -1206,14 +1315,12 @@ export function createDeliverabilityScorer({
     } else if (
       invalidRecipients.length ||
       softBounceRecipients.length ||
-      noResponseRecipients.length ||
       disposableRecipients.length ||
       noreplyRecipients.length
     ) {
       const primary =
         invalidRecipients[0] ||
         softBounceRecipients[0] ||
-        noResponseRecipients[0] ||
         disposableRecipients[0] ||
         noreplyRecipients[0];
       blacklistCheck = {
@@ -1243,7 +1350,11 @@ export function createDeliverabilityScorer({
       Boolean(mailboxId) ||
       uniqueRecipients.length > 0 ||
       Boolean(subject.trim()) ||
-      Boolean(body.trim()) ||
+      Boolean(
+        contentAnalysis.stats.bodyLength ||
+        contentAnalysis.stats.linkCount ||
+        contentAnalysis.imageCount,
+      ) ||
       attachments.length > 0;
 
     if (!hasAnyInput) {
@@ -1268,6 +1379,8 @@ export function createDeliverabilityScorer({
       0,
     );
     const score = Math.max(0, Math.min(hardCap, base + totalDelta));
+    if (capFactor && base + totalDelta > hardCap)
+      capFactor.detail += ` По этой причине итоговая оценка ограничена ${hardCap}%.`;
     const level = score >= 75 ? "high" : score >= 45 ? "medium" : "low";
     const label =
       level === "high" ? "Высокая" : level === "medium" ? "Средняя" : "Низкая";
