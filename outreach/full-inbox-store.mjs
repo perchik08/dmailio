@@ -97,6 +97,12 @@ function attachments(values = [], outgoing = false) {
   });
 }
 
+const searchNeedle = (search) =>
+  String(search || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 1000);
+
 /** Additive full mailbox storage. Ordinary sends remain in Store.messages for shared quota accounting. */
 export class FullInboxStore {
   constructor(ownerStore) {
@@ -624,10 +630,7 @@ export class FullInboxStore {
   chats(filters = {}) {
     const counts = { answers: 0, other: 0 },
       results = [];
-    const needle = String(filters.search || "")
-      .trim()
-      .toLowerCase()
-      .slice(0, 1000);
+    const needle = searchNeedle(filters.search);
     const matches = needle
       ? new Set(
           this.db
@@ -777,6 +780,12 @@ export class FullInboxStore {
     };
   }
   sentItem(row) {
+    const mailbox = this.owner.mailbox(row.mailbox_id);
+    // Recompute on read so changing the limit immediately clears the warning.
+    const limit =
+      row.status === "scheduled" && mailbox
+        ? this.owner.dispatch.dailyLimit(mailbox)
+        : null;
     const extra = this.db
       .prepare(
         "SELECT attachment_count,sent_copy_error FROM full_inbox_outgoing WHERE message_id=?",
@@ -790,8 +799,8 @@ export class FullInboxStore {
     return {
       id: row.id,
       mailboxId: row.mailbox_id,
-      mailboxEmail: this.owner.mailbox(row.mailbox_id)?.email || "",
-      from: this.owner.mailbox(row.mailbox_id)?.email || "",
+      mailboxEmail: mailbox?.email || "",
+      from: mailbox?.email || "",
       subject: row.subject,
       created: row.created,
       folders: row.status === "scheduled" ? [] : ["Sent"],
@@ -805,7 +814,10 @@ export class FullInboxStore {
       direction: "out",
       status: row.status,
       attachments: extra?.attachment_count || 0,
-      error: row.error,
+      error:
+        limit !== null && row.quota_units > limit
+          ? `Число получателей (${row.quota_units}) превышает суточный лимит ящика (${limit}). Увеличьте лимит или верните письмо в черновики и сократите список получателей.`
+          : row.error,
       sentCopyError: extra?.sent_copy_error || null,
     };
   }
@@ -885,13 +897,14 @@ export class FullInboxStore {
         values.push(filters.kind);
       }
     }
-    if (filters.search) {
+    const needle = searchNeedle(filters.search);
+    if (needle) {
       clauses.push(
         sent
-          ? "instr(lower(subject || char(10) || body || char(10) || recipient),lower(?))>0"
-          : "instr(lower(search_text),lower(?))>0",
+          ? "instr(chat_lower(subject || char(10) || body || char(10) || recipient),?)>0"
+          : "instr(chat_lower(search_text),?)>0",
       );
-      values.push(String(filters.search).slice(0, 1000));
+      values.push(needle);
     }
     if (sent)
       clauses.push(
@@ -1201,21 +1214,22 @@ export class FullInboxStore {
   }
   claimScheduled(now) {
     return this.owner.transaction(() => {
-      // Only the oldest due letter from each mailbox can claim its next sending slot.
+      // Keep due order among letters that fit each mailbox's current budget.
+      const budgets = new Map();
       const due = this.db
         .prepare(
-          `SELECT id,mailbox_id,quota_units FROM (
-        SELECT id,mailbox_id,quota_units,created,row_number() OVER (PARTITION BY mailbox_id ORDER BY created,id) AS position
-        FROM messages WHERE status='scheduled' AND created<=?
-      ) WHERE position=1 ORDER BY created,id`,
+          `SELECT id,mailbox_id,quota_units FROM messages
+           WHERE status='scheduled' AND created<=? ORDER BY created,id`,
         )
-        .all(now);
+        .iterate(now);
       for (const row of due) {
-        if (
-          !this.owner.dispatch.budget(row.mailbox_id, now, 1, row.quota_units)
-            .available
-        )
-          continue;
+        if (!budgets.has(row.mailbox_id))
+          budgets.set(
+            row.mailbox_id,
+            this.owner.dispatch.budget(row.mailbox_id, now),
+          );
+        const budget = budgets.get(row.mailbox_id);
+        if (!budget.available || row.quota_units > budget.remaining) continue;
         const claimed = this.db
           .prepare(
             "UPDATE messages SET status='sending',created=? WHERE id=? AND status='scheduled'",

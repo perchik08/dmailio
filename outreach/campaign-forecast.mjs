@@ -40,36 +40,64 @@ export function remainingWorkdays(campaign, groups, budgetFor, now) {
   }
   const today = localTime(now);
   const first = nextWorkday(today.day + Number(today.minute >= end));
-  const firstWindow =
-    end - (first === today.day ? Math.max(today.minute, start) : start);
-  let daily = 0,
-    firstDay = 0;
+  function workdaysThrough(last) {
+    const span = last - first + 1;
+    let count = Math.floor(span / 7) * days.size;
+    for (let i = 0; i < span % 7; i++)
+      if (days.has((first + i + 4) % 7)) count++;
+    return count;
+  }
   const capacity = new Map();
+  let earliest = Infinity;
   for (const id of campaign.mailboxIds) {
     const budget = budgetFor(id);
     if (budget.nextAvailableAt === null || !budget.limit) continue;
+    const availableAt = Math.max(now, budget.nextAvailableAt ?? now);
+    const ready = localTime(availableAt);
+    const day = nextWorkday(ready.day + Number(ready.minute >= end));
+    const firstWindow =
+      end - (day === ready.day ? Math.max(ready.minute, start) : start);
     const interval = Math.max(schedule.interval, budget.intervalSeconds / 60);
     const full = Math.min(budget.limit, Math.ceil((end - start) / interval));
-    const initial =
-      first === today.day
-        ? Math.min(budget.remaining, Math.ceil(firstWindow / interval))
-        : full;
-    capacity.set(id, { full, initial });
-    daily += full;
-    firstDay += initial;
-  }
-  if (!daily) return null;
-  if (campaign.dailyLimit) {
-    daily = Math.min(daily, campaign.dailyLimit);
-    firstDay = Math.min(
-      firstDay,
-      first === today.day
-        ? Math.max(0, campaign.dailyLimit - campaign.recentSends)
-        : campaign.dailyLimit,
+    const initial = Math.min(
+      day === today.day ? budget.remaining : budget.limit,
+      Math.ceil(firstWindow / interval),
     );
+    capacity.set(id, {
+      full,
+      initial,
+      availableAt,
+      offset: workdaysThrough(day) - 1,
+    });
+    earliest = Math.min(earliest, availableAt);
   }
-  const workdaysFor = (volume, full, initial) =>
-    1 + Math.ceil(Math.max(0, volume - initial) / full);
+  if (!capacity.size) return null;
+
+  // Senders can resume on different workdays. Between those days capacity
+  // stays constant, so skip whole spans without simulating individual sends.
+  function workdaysFor(volume, senders) {
+    if (volume <= 0) return 0;
+    const starts = Map.groupBy(senders, (sender) => sender.offset);
+    const limit = campaign.dailyLimit || Infinity;
+    let daily = 0,
+      elapsed = 0;
+    for (const offset of [...starts.keys()].sort((a, b) => a - b)) {
+      const before = (offset - elapsed) * daily;
+      if (volume <= before) return elapsed + Math.ceil(volume / daily);
+      volume -= before;
+      let slots = daily;
+      for (const sender of starts.get(offset)) {
+        slots += sender.initial;
+        daily = Math.min(limit, daily + sender.full);
+      }
+      const recent =
+        first === today.day && offset === 0 ? campaign.recentSends || 0 : 0;
+      volume -= Math.min(slots, Math.max(0, limit - recent));
+      elapsed = offset + 1;
+      if (volume <= 0) return elapsed;
+    }
+    return elapsed + Math.ceil(volume / daily);
+  }
   let volume = 0,
     last = first;
   const assigned = new Map();
@@ -83,20 +111,19 @@ export function remainingWorkdays(campaign, groups, budgetFor, now) {
         (assigned.get(group.mailbox_id) || 0) + remaining,
       );
     }
-    const due = localTime(Math.max(now, group.latestDue));
+    const availableAt = capacity.get(group.mailbox_id)?.availableAt ?? earliest;
+    const due = localTime(Math.max(availableAt, group.latestDue));
     let date = nextWorkday(due.day + Number(due.minute >= end));
     for (const delay of campaign.delays.slice(group.step + 1))
       date = nextWorkday(date + delay);
     last = Math.max(last, date);
   }
-  const span = last - first + 1;
-  let delayDays = Math.floor(span / 7) * days.size;
-  for (let i = 0; i < span % 7; i++)
-    if (days.has((first + i + 4) % 7)) delayDays++;
-  let estimate = Math.max(delayDays, workdaysFor(volume, daily, firstDay));
+  let estimate = Math.max(
+    workdaysThrough(last),
+    workdaysFor(volume, capacity.values()),
+  );
   for (const [id, count] of assigned) {
-    const { full, initial } = capacity.get(id);
-    estimate = Math.max(estimate, workdaysFor(count, full, initial));
+    estimate = Math.max(estimate, workdaysFor(count, [capacity.get(id)]));
   }
   return estimate;
 }

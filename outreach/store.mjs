@@ -2013,19 +2013,24 @@ export class Store {
           original.scenario_source_role,
         );
       let bounceDiag = null;
+      let suppressed = false;
       if (kind === "bounce") {
         try {
           bounceDiag = analyzeDsnIncident({
             deliveryStatus: inbound.deliveryStatus || "",
             text: inbound.text || "",
             subject: inbound.subject || "",
-            recipient: original.recipient || "",
+            recipient: original.recipient.includes(",")
+              ? ""
+              : original.recipient,
             source: "dsn_bounce",
           });
           const mailbox = this.mailbox(mid);
           bounceDiag.enrichmentHints.domain =
             mailbox?.email?.split("@")[1]?.toLowerCase() || "";
           bounceDiag.enrichmentHints.dkimSelector = mailbox?.dkimSelector || "";
+          if (original.lead_id && bounceDiag.recommendedPolicy.suppressLead)
+            suppressed = this.suppressBounce(original, bounceDiag.recipient);
           this.diagnostics.record(
             {
               ...bounceDiag,
@@ -2052,25 +2057,42 @@ export class Store {
           this.db
             .prepare("UPDATE leads SET status='replied' WHERE id=?")
             .run(original.lead_id);
-        } else if (!bounceDiag || bounceDiag.recommendedPolicy.suppressLead) {
-          this.db
-            .prepare("UPDATE leads SET status='bounced' WHERE id=?")
-            .run(original.lead_id);
-          this.suppress(original.recipient, "bounce");
-        } else {
+        } else if (!suppressed) {
           // Policy/RBL/auth/soft/content rejection: keep recipient out of suppressions!
           this.db
             .prepare(
               "UPDATE leads SET status='failed',preparation_error=? WHERE id=?",
             )
             .run(
-              String(bounceDiag.summaryRu || "").slice(0, 500),
+              String(
+                bounceDiag?.summaryRu || "Не удалось определить причину отказа",
+              ).slice(0, 500),
               original.lead_id,
             );
         }
         this.completeCampaign(original.campaign_id);
       }
       return this.message(id);
+    });
+  }
+  suppressBounce(message, recipient) {
+    // A DSN or SMTP response may name an address outside our envelope.
+    if (
+      !recipient ||
+      !message.recipient
+        .split(",")
+        .some((addr) => addr.trim().toLowerCase() === recipient)
+    )
+      return false;
+    return this.transaction(() => {
+      if (message.lead_id)
+        this.db
+          .prepare(
+            "UPDATE leads SET status='bounced' WHERE id=? AND email=? AND status!='unsubscribed'",
+          )
+          .run(message.lead_id, recipient);
+      this.suppress(recipient, "bounce");
+      return true;
     });
   }
   suppress(addr, reason = "unsubscribe") {

@@ -117,7 +117,16 @@ export async function inspectSpfLookups(
     };
   }
   return {
-    status: lookups > MAX_SPF_LOOKUPS ? "permerror" : "ok",
+    status:
+      lookups > MAX_SPF_LOOKUPS
+        ? "permerror"
+        : unavailable
+          ? "incomplete"
+          : "ok",
+    ...(unavailable && {
+      detail:
+        "DNS не ответил при проверке вложенной записи SPF. Число запросов может быть больше.",
+    }),
     lookups,
     exceeded: lookups > MAX_SPF_LOOKUPS,
     record: rootRecord,
@@ -269,12 +278,14 @@ export function createDnsReputationService({
       const dbHit = diagnosticsStore?.getCache?.(key, now);
       if (dbHit) {
         if (mem.size >= MEMORY_CACHE_MAX) mem.delete(mem.keys().next().value);
-        mem.set(key, { value: dbHit, expiresAt: now + cacheTtlMs });
-        return dbHit;
+        mem.set(key, dbHit);
+        return dbHit.value;
       }
     }
     const value = await fn();
-    const ttl = value?.status === "unavailable" ? 2 * 60 * 1000 : cacheTtlMs;
+    const ttl = ["unavailable", "incomplete"].includes(value?.status)
+      ? 2 * 60 * 1000
+      : cacheTtlMs;
     if (mem.size >= MEMORY_CACHE_MAX) mem.delete(mem.keys().next().value);
     mem.set(key, { value, expiresAt: now + ttl });
     diagnosticsStore?.setCache?.(key, value, now, ttl);
