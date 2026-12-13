@@ -125,6 +125,23 @@ test("deliverability summary stays before its safely escaped details", () => {
   assert.match(expanded, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
 
+test("MX and DNS warnings take precedence over previous recipient replies", () => {
+  const recipients = [
+    { status: "implicit_mx", badge: "Доставка возможна без MX" },
+    { status: "dns_unavailable", badge: "Проверка DNS не завершена" },
+    { status: "engaged", badge: "Ранее отвечал вам" },
+  ].map((r) => ({
+    ...r,
+    email: `${r.status}@example.test`,
+    engaged: true,
+    blacklistState: "no_known_blocks",
+  }));
+  const html = renderDeliverabilityWidget({ recipients }, { expanded: true });
+  assert.match(html, /tag-warn">Доставка возможна без MX</);
+  assert.match(html, /tag-neutral">Проверка DNS не завершена</);
+  assert.match(html, /tag-good">Ранее отвечал вам</);
+});
+
 test("score errors offer a safe retry without submitting the message", () => {
   const html = renderDeliverabilityWidget(null, {
     error: 'Ошибка <img src="bad"> & повтор',

@@ -251,14 +251,56 @@ test("a mobile thread shows each delivery alert once and wraps the diagnostic ta
   ).toBe(true);
 });
 
-test("mailbox alerts open diagnostics directly, ignore stale loads and recover after errors", async ({
+test("mobile scheduled mail flags the affected row and shows the full quota warning", async ({
   page,
   baseURL,
 }) => {
-  const { id } = await createMailbox(page, baseURL, "alerts");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, baseURL);
+  const message = {
+    id: "quota",
+    created: Date.now(),
+    scheduledAt: Date.now() + 3600000,
+    mailboxEmail: "from@example.test",
+    to: ["one@example.test", "two@example.test"],
+    status: "scheduled",
+    subject: "Согласование встречи",
+    error:
+      'Число получателей (2) превышает суточный лимит ящика "Отдел <from@example.test>" (1).',
+  };
+  await page.route("**/api/mailbox/messages?*", (route) =>
+    route.fulfill({
+      json: { items: [message, { ...message, id: "other", error: "" }] },
+    }),
+  );
+  await page.route("**/api/mailbox/messages/quota", (route) =>
+    route.fulfill({ json: message }),
+  );
+  await page.goto("/#inbox");
+  await page.locator("[data-view-toggle]").click();
+  await page.locator('[data-view="scheduled"]').click();
+  const row = page.locator('[data-message="quota"]');
+  const warning = row.locator(".mail-list-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveText(message.error);
+  await expect(warning).toHaveAttribute("title", message.error);
+  await expect(
+    page.locator('[data-message="other"] .mail-list-warning'),
+  ).toHaveCount(0);
+  expect(
+    await warning.evaluate((el) => el.getBoundingClientRect().right),
+  ).toBeLessThanOrEqual(390);
+  await row.click();
+  const alert = page.locator(".scheduled-letter").getByRole("alert");
+  await expect(alert).toHaveText(message.error);
+  await expect(alert).toBeVisible();
+  await expect(page.locator("[data-cancel-schedule]")).toBeEnabled();
+});
+
+async function blockMailbox(page, id, reason) {
   const path = `**/api/mailboxes/${id}`;
   const blocked = {
-    dispatchPolicy: { blocked: true, reason: "SPAM_RBL_BLOCK" },
+    dispatchPolicy: { blocked: true, reason },
     diagnostics: { critical: 1 },
   };
   let details = 0;
@@ -278,6 +320,62 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
     Object.assign(data.mailbox, blocked);
     await route.fulfill({ response, json: data });
   });
+  await page.route(path + "/diagnostics?*", async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.policy = blocked.dispatchPolicy;
+    data.alerts.critical = 1;
+    await route.fulfill({ response, json: data });
+  });
+  return () => details;
+}
+
+for (const [reason, label, detail] of [
+  [
+    "AUTH_REQUIRED",
+    "На паузе: ошибка авторизации",
+    "Ошибка подключения SMTP/IMAP",
+  ],
+  ["POLICY_BLOCK", "На паузе: спам-блокировка", "Спам-блокировка (5.7.x)"],
+]) {
+  test(`mailbox pause actions match ${reason} in diagnostics and the banner`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { id } = await createMailbox(page, baseURL, reason.toLowerCase());
+    await blockMailbox(page, id, reason);
+    await page.goto("/");
+    await page.locator('[data-nav="mailboxes"]').click();
+    const pill = page.locator(`button.diag-pill[data-mailbox-detail="${id}"]`);
+    await expect(pill).toHaveText(label);
+    await pill.click();
+    const pane = page.locator("#mailbox-detail-content");
+    const status = pane.locator(".detail-metric").first();
+    await expect(status).toContainText(detail);
+    const auth = reason === "AUTH_REQUIRED";
+    await expect(page.locator("#diag-resolve")).toHaveCount(auth ? 0 : 1);
+    if (auth) await expect(status).toContainText("на вкладке «Настройки»");
+    await page.locator('[data-detail-tab="stats"]').click();
+    await expect(page.locator("#banner-resolve-diagnostics")).toHaveCount(
+      auth ? 0 : 1,
+    );
+    if (auth) {
+      const banner = page.locator(".diag-banner");
+      await expect(banner).toContainText(label);
+      await expect(banner).toContainText("на вкладке «Настройки»");
+      await page.locator('[data-detail-tab="settings"]').click();
+      await expect(page.locator("#connection-settings")).toBeVisible();
+    }
+  });
+}
+
+test("mailbox alerts open diagnostics directly, ignore stale loads and recover after errors", async ({
+  page,
+  baseURL,
+}) => {
+  const { id } = await createMailbox(page, baseURL, "alerts");
+  const path = `**/api/mailboxes/${id}`;
+  const detailLoads = await blockMailbox(page, id, "SPAM_RBL_BLOCK");
   const journal = path + "/diagnostics?*";
   await page.route(
     journal,
@@ -294,6 +392,7 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
   await sidebar.click();
   await page.locator('[data-nav="mailboxes"]').click();
   const pill = page.locator(`button.diag-pill[data-mailbox-detail="${id}"]`);
+  await expect(pill).toHaveText("На паузе: IP в чёрном списке");
   await pill.press("Enter");
   const tab = page.locator('[data-detail-tab="diagnostics"]');
   const pane = page.locator("#mailbox-detail-content");
@@ -306,6 +405,8 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
     "В журнале диагностики отказов и спам-инцидентов пока нет",
   );
   await expect(pane).not.toContainText("За последние 30 дней");
+  await expect(pane).toContainText("IP в чёрном списке (RBL)");
+  await expect(page.locator("#diag-resolve")).toBeVisible();
   const stats = page.locator('[data-detail-tab="stats"]');
   await stats.click();
   const pending = Promise.withResolvers();
@@ -352,7 +453,7 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
   await expect(
     page.getByRole("button", { name: "Я исправил, продолжить" }),
   ).toHaveCount(1);
-  expect(details).toBe(1);
+  expect(detailLoads()).toBe(1);
   const check = path + "/diagnostics/recheck";
   const button = page.locator("#diag-recheck");
   const result = page.locator("#diag-recheck-result");
@@ -395,4 +496,40 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
     "DNSBL: проверка неполная",
   ]);
   await expect(button).toBeEnabled();
+});
+
+test("SPF recheck shows details and counts only for evaluated records", async ({
+  page,
+  baseURL,
+}) => {
+  const { id } = await createMailbox(page, baseURL, "spf-check");
+  await page.goto("/");
+  await page.locator('[data-nav="mailboxes"]').click();
+  await page
+    .locator(`button.mailbox-name[data-mailbox-detail="${id}"]`)
+    .click();
+  await page.locator('[data-detail-tab="diagnostics"]').click();
+  const check = `**/api/mailboxes/${id}/diagnostics/recheck`;
+  const result = page.locator("#diag-recheck-result");
+  const detail =
+    "Нет ответа на запрос <include>. Число запросов может быть больше.";
+  for (const [spf, label] of [
+    [
+      { status: "incomplete", lookups: 4, detail },
+      "проверка неполная · DNS-запросы 4/10",
+    ],
+    [{ status: "missing", lookups: 0 }, "не найден"],
+    [{ status: "unavailable", lookups: 0 }, "недоступно"],
+    [
+      { status: "permerror", lookups: 11, exceeded: true },
+      "превышен лимит · DNS-запросы 11/10",
+    ],
+  ]) {
+    await page.route(check, (r) => r.fulfill({ json: { spf } }), { times: 1 });
+    await page.locator("#diag-recheck").click();
+    await expect(result.locator(".diag-chip")).toHaveText(`SPF: ${label}`);
+    if (spf.detail)
+      await expect(result.locator(".diag-recheck-box + p")).toHaveText(detail);
+    else await expect(result.locator("p")).toHaveCount(0);
+  }
 });

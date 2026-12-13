@@ -3032,27 +3032,45 @@ function dialog(content) {
   click("close-dialog", () => el.close());
   el.addEventListener("close", () => el.remove());
 }
+
+function mailboxBlockInfo(policy) {
+  if (!policy?.blocked) return null;
+  if (policy.reason === "AUTH_REQUIRED")
+    return {
+      label: "На паузе: ошибка авторизации",
+      detail:
+        "Ошибка подключения SMTP/IMAP. Проверьте учётные данные на вкладке «Настройки».",
+      requiresAuth: true,
+    };
+  if (policy.reason === "SPAM_RBL_BLOCK")
+    return {
+      label: "На паузе: IP в чёрном списке",
+      detail: "IP в чёрном списке (RBL)",
+    };
+  return {
+    label: "На паузе: спам-блокировка",
+    detail: "Спам-блокировка (5.7.x)",
+  };
+}
+
 function mailboxDirectoryMarkup(connectedMailboxes, warmupRows, averageWarmup) {
   return `<div class="top"><div><h1>Почты</h1><p class="hint">Подключения, прогрев и техническое состояние ящиков</p></div><button id="add-mailbox" class="primary icon-button">${icon("plus")}Подключить почту</button></div>${
     connectedMailboxes.length
       ? `<div class="mailbox-summary" aria-label="Сводка по почтам"><div><span>Всего ящиков</span><strong>${connectedMailboxes.length}</strong></div><div><span>Прогрев включён</span><strong>${warmupRows}</strong></div><div><span>Средний прогрев</span><strong>${averageWarmup}%</strong></div></div><div class="alert warmup-note"><strong>Автопрогрев</strong> рассчитан на 14 активных дней: Dmailio сам плавно увеличивает объём с 2 до 10 писем в день. Процент учитывает активные дни, выполнение плана, успешную отправку и получение писем. Это ориентир готовности, а не гарантия попадания во входящие.</div><section class="mailbox-panel"><div class="mailbox-toolbar"><label class="mailbox-search">Поиск<input id="mailbox-search" type="search" placeholder="Имя или адрес почты"></label><div class="bulk-actions"><span id="selected-count" class="selection-count">Ничего не выбрано</span><button id="bulk-start" class="primary" disabled>Включить прогрев</button><button id="bulk-pause" disabled>Поставить на паузу</button></div></div><div class="table-scroll"><table class="mailbox-table"><thead><tr><th class="select-cell"><input id="select-all-mailboxes" type="checkbox" aria-label="Выбрать все почты"></th><th class="switch-cell">Прогрев</th><th>Ящик</th><th class="num">Прогрето</th><th class="num">Отправлено</th><th class="num">Ответы</th><th class="num">Здоровье</th><th>Действия</th></tr></thead><tbody>${connectedMailboxes
           .map((m) => {
-            const blocked = Boolean(m.dispatchPolicy?.blocked);
+            const block = mailboxBlockInfo(m.dispatchPolicy);
             const paused =
-              !blocked &&
-              Number(m.dispatchPolicy?.pausedUntil || 0) > Date.now();
+              !block && Number(m.dispatchPolicy?.pausedUntil || 0) > Date.now();
             const critCount = Number(m.diagnostics?.critical || 0);
-            const alertLabel = blocked
-              ? m.dispatchPolicy.reason === "SPAM_RBL_BLOCK"
-                ? "На паузе: IP в чёрном списке"
-                : "На паузе: спам-блокировка"
+            const alertLabel = block
+              ? block.label
               : critCount > 0
                 ? `Проблема доставляемости (${critCount})`
                 : paused
                   ? "Временная пауза (лимит)"
                   : "";
             const alertPill = alertLabel
-              ? `<button type="button" data-mailbox-detail="${m.id}" class="diag-pill ${blocked || critCount > 0 ? "critical" : "warning"}" title="Открыть разбор доставляемости">${escape(alertLabel)}</button>`
+              ? `<button type="button" data-mailbox-detail="${m.id}" class="diag-pill ${block || critCount > 0 ? "critical" : "warning"}" title="Открыть разбор доставляемости">${escape(alertLabel)}</button>`
               : "";
             return `<tr data-mailbox-row data-search="${escape(`${m.email} ${m.name} ${m.surname}`.toLowerCase())}"><td class="select-cell"><input data-select-mailbox="${m.id}" type="checkbox" aria-label="Выбрать ${escape(m.email)}" ${selectedMailboxes.has(m.id) ? "checked" : ""}></td><td class="switch-cell"><label class="switch" title="${!m.verified ? "Сначала проверьте почту" : !m.enabled ? "Ящик отключён" : "Включить или приостановить прогрев"}"><input data-warmup-toggle="${m.id}" type="checkbox" ${m.warmup?.enabled ? "checked" : ""} ${!m.verified || !m.enabled ? "disabled" : ""}><span></span><b class="sr-only">Прогрев ${escape(m.email)}</b></label></td><td><button class="mailbox-name" data-mailbox-detail="${m.id}"><strong>${escape(m.email)}</strong><small>${escape([m.name, m.surname].filter(Boolean).join(" ") || "Без имени отправителя")}</small></button>${alertPill}</td><td class="num"><button class="warmup-score" data-mailbox-detail="${m.id}" aria-label="${escape(m.email)} прогрет на ${m.warmupProgress.score} процентов"><span class="warmup-score-head"><strong>${m.warmupProgress.score}%</strong><b>${escape(m.warmupProgress.label)}</b></span><span class="progress"><span style="width:${m.warmupProgress.score}%"></span></span><small>${m.warmupStatus === "warming" ? `день ${m.warmupProgress.day} из 14 · ${m.currentWarmupLimit} ${mailWord(m.currentWarmupLimit)}/день` : escape(labels[m.warmupStatus] || m.warmupStatus)}</small>${m.error ? `<small class="error-note">${escape(m.error)}</small>` : ""}</button></td><td class="num"><strong class="stat-number">${m.warmupStats.sent}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.sent24h}</small></td><td class="num"><strong class="stat-number">${m.warmupStats.replies}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.replies24h}</small></td><td class="num"><button class="health-score ${m.health.score >= 85 ? "healthy" : m.health.score >= 60 ? "warning" : "critical"}" data-mailbox-detail="${m.id}" aria-label="Техническое здоровье ${escape(m.email)}: ${m.health.score} из 100">${m.health.score}<span>/100</span></button></td><td><div class="row-actions"><button data-signature-mailbox="${m.id}" class="icon-button" title="Подпись" aria-label="Подпись">${icon("signature")}</button><button data-mailbox-settings="${m.id}" class="icon-button" title="Настройки" aria-label="Настройки">${icon("gear")}</button><button data-verify="${m.id}" class="icon-button" title="${m.verified ? "Перепроверить" : "Проверить"}" aria-label="${m.verified ? "Перепроверить" : "Проверить"}">${icon("circle-check")}</button><button data-disconnect-mailbox="${m.id}" class="icon-button mailbox-disconnect" title="Удалить" aria-label="Удалить">${icon("trash")}</button></div></td></tr>`;
           })
@@ -3314,13 +3332,28 @@ const diagCategoryLabels = {
 
 let visibleMailboxDetail;
 function mailboxDetailMarkup(m, pane = "") {
+  const block = mailboxBlockInfo(m.dispatchPolicy);
   const diagAlertCount = Math.max(
     Number(m.diagnostics?.critical || 0),
-    m.dispatchPolicy?.blocked ? 1 : 0,
+    block ? 1 : 0,
   );
+  const bannerTitle = block?.requiresAuth
+    ? block.label
+    : block
+      ? "Отправка с ящика приостановлена из-за спам-блокировки"
+      : "Обнаружены критические проблемы доставляемости";
+  const bannerText = block?.requiresAuth
+    ? block.detail
+    : m.diagnostics?.latestCritical?.summaryRu ||
+      "Почтовые серверы отклоняют письма с этого ящика. Проверьте вкладку «Доставляемость».";
   const topBanner =
     diagAlertCount > 0
-      ? `<div class="diag-banner critical" ${mailboxDetailTab === "diagnostics" ? "hidden" : ""}><div><strong>${escape(m.dispatchPolicy?.blocked ? "Отправка с ящика приостановлена из-за спам-блокировки" : "Обнаружены критические проблемы доставляемости")}</strong><p>${escape(m.diagnostics?.latestCritical?.summaryRu || "Почтовые серверы отклоняют письма с этого ящика. Проверьте вкладку «Доставляемость».")}</p></div><div class="actions"><button id="banner-open-diagnostics">Открыть разбор</button><button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button></div></div>`
+      ? `<div class="diag-banner critical" ${mailboxDetailTab === "diagnostics" ? "hidden" : ""}>
+          <div><strong>${escape(bannerTitle)}</strong><p>${escape(bannerText)}</p></div>
+          <div class="actions"><button id="banner-open-diagnostics">Открыть разбор</button>
+            ${block?.requiresAuth ? "" : '<button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>'}
+          </div>
+        </div>`
       : "";
   return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p></div><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div>${topBanner}<div class="tabs detail-tabs">${[
     ["stats", "Статистика прогрева"],
@@ -3461,7 +3494,10 @@ function diagnosticCheckSummary({ spf, dkim, ptr, dnsbl }) {
     "SPF",
     spf,
     "",
-    Number.isFinite(spf?.lookups) ? `DNS-запросы ${spf.lookups}/10` : "",
+    ["ok", "permerror", "incomplete"].includes(spf?.status) &&
+      Number.isFinite(spf.lookups)
+      ? `DNS-запросы ${spf.lookups}/10`
+      : "",
   );
   add("DKIM", dkim, dkim?.selector);
   add("PTR", ptr, ptr?.ip, ptr?.hostnames?.join(", "));
@@ -3503,16 +3539,24 @@ async function renderMailboxDiagnostics(detail, content, revision) {
     since && Number.isFinite(since.getTime())
       ? `<p class="hint">Диагностика ведётся с ${since.toLocaleDateString("ru-RU")}.</p>`
       : "";
-  const blocked = Boolean(data.policy?.blocked);
-  const paused = !blocked && Number(data.policy?.pausedUntil || 0) > Date.now();
-  const statusLabel = blocked
+  const block = mailboxBlockInfo(data.policy);
+  const paused = !block && Number(data.policy?.pausedUntil || 0) > Date.now();
+  const statusLabel = block
     ? "На паузе (блокировка)"
     : paused
       ? "Временная пауза"
       : "Активен";
-  const statusClass = blocked ? "critical" : paused ? "warning" : "healthy";
+  const statusClass = block ? "critical" : paused ? "warning" : "healthy";
+  const statusDetail = block
+    ? block.detail
+    : paused
+      ? `До ${date(data.policy.pausedUntil)}`
+      : "Ограничений нет";
+  const canResolve =
+    !block?.requiresAuth &&
+    (Boolean(block) || paused || data.alerts.critical > 0);
   content.innerHTML = `<div class="detail-metrics">
-    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(blocked ? (data.policy.reason === "SPAM_RBL_BLOCK" ? "IP в чёрном списке (RBL)" : "Спам-блокировка (5.7.x)") : paused ? `До ${date(data.policy.pausedUntil)}` : "Ограничений нет")}</small></div>
+    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(statusDetail)}</small></div>
     <div class="detail-metric"><span>Спам-отказы (7 дн.)</span><strong>${data.alerts.spamRejects7d}</strong><small>5.7.x / RBL / DNS</small></div>
     <div class="detail-metric"><span>Попадания в «Спам» (7 дн.)</span><strong>${data.alerts.spamPlacements7d}</strong><small>По заголовкам в папке Junk</small></div>
     <div class="detail-metric"><span>Битые адреса (7 дн.)</span><strong>${data.alerts.hardBounces7d}</strong><small>Добавлены в стоп-лист</small></div>
@@ -3522,7 +3566,7 @@ async function renderMailboxDiagnostics(detail, content, revision) {
       <div><h2>Управление и проверка репутации</h2><p class="hint">Проверяет лимит SPF-запросов (RFC 7208), DKIM-селектор, PTR-запись и кэш чёрных списков</p></div>
       <div class="actions">
         <button id="diag-recheck">Перепроверить DNS / IP</button>
-        ${blocked || paused || data.alerts.critical > 0 ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
+        ${canResolve ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
       </div>
     </div>
     <div id="diag-recheck-result" role="status"></div>
@@ -3612,7 +3656,8 @@ async function renderMailboxDiagnostics(detail, content, revision) {
       const res = await api(`/mailboxes/${m.id}/diagnostics/recheck`, {});
       if (!isCurrent()) return;
       const parts = diagnosticCheckSummary(res);
-      out.innerHTML = `<div class="diag-recheck-box">${parts.length ? parts.map((p) => `<span class="diag-chip">${escape(p)}</span>`).join("") : '<span class="hint">Нет данных для проверки</span>'}</div>`;
+      out.innerHTML = `<div class="diag-recheck-box">${parts.length ? parts.map((p) => `<span class="diag-chip">${escape(p)}</span>`).join("") : '<span class="hint">Нет данных для проверки</span>'}</div>
+        ${res.spf?.detail ? `<p class="hint">${escape(res.spf.detail)}</p>` : ""}`;
     } catch (err) {
       if (isCurrent())
         out.innerHTML = `<p class="error-note" role="alert">Не удалось проверить DNS / IP. ${escape(err.status ? err.message : "Проверьте подключение к сети и повторите попытку.")}</p>`;

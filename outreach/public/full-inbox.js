@@ -287,6 +287,13 @@ function bindCompose(form, { api, notice, recipients, locked, scheduledAt }) {
 
 const MAX_ATTACHMENTS = 8 * 1024 * 1024;
 
+function recipientTone(r) {
+  if (r.blacklistState === "blocked") return "error";
+  if (r.status === "dns_unavailable") return "neutral";
+  if (r.status === "implicit_mx" || r.blacklistState === "risk") return "warn";
+  return r.engaged ? "good" : "neutral";
+}
+
 export function renderDeliverabilityWidget(
   result,
   { expanded = false, loading = false, error = "", escape } = {},
@@ -367,14 +374,7 @@ export function renderDeliverabilityWidget(
                 recipients.length
                   ? `<ul class="compose-score-recipients">${recipients
                       .map((r) => {
-                        const rTone =
-                          r.blacklistState === "blocked"
-                            ? "error"
-                            : r.blacklistState === "risk"
-                              ? "warn"
-                              : r.engaged
-                                ? "good"
-                                : "neutral";
+                        const rTone = recipientTone(r);
                         return `<li><div><span class="compose-score-email">${e(r.email)}</span>${r.provider ? `<small>${e(r.provider)}</small>` : ""}</div><span class="compose-score-tag tag-${rTone}">${e(r.badge)}</span></li>`;
                       })
                       .join("")}</ul>`
@@ -654,6 +654,7 @@ function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
     ${files.length ? `<span class="mail-list-files" title="${e(files.join(", "))}">${fileClip}<span>${e(files[0])}</span>${files.length > 1 ? `<b>+${files.length - 1}</b>` : ""}</span>` : ""}
     ${chat && m.status !== "new" ? `<small class="chat-row-status"><i class="chat-dot tone-${e(m.status)}"></i>${e(statuses[m.status] || m.status)}</small>` : ""}
     ${metadata ? `<small class="mail-list-meta" title="${e(metadata)}">${e(metadata)}</small>` : ""}
+    ${m.status === "scheduled" && m.error ? `<small class="mail-list-warning" title="${e(m.error)}">${e(m.error)}</small>` : ""}
   </button>`;
 }
 
@@ -1074,7 +1075,13 @@ export async function mountFullInbox({
             )
             .join("")}</p>
           <p><strong>Запланировано на ${e(date(m.scheduledAt))}</strong></p>
-          ${m.scheduledAt <= Date.now() ? "<p>Ожидает обработки. Отправка учитывает подключение и лимит ящика.</p>" : ""}
+          ${
+            m.error
+              ? `<p class="alert" role="alert">${e(m.error)}</p>`
+              : m.scheduledAt <= Date.now()
+                ? "<p>Ожидает обработки. Отправка учитывает подключение и лимит ящика.</p>"
+                : ""
+          }
           <div data-preview></div><div class="full-mail-files">${(m.attachments || []).map((f) => `<a href="/api/mailbox/attachments/${encodeURIComponent(f.id)}" download>${e(f.name)}</a>`).join(" ")}</div>
           <button type="button" data-cancel-schedule>Отменить и вернуть в черновики</button></article>`;
         renderMessageBody(detail.querySelector("[data-preview]"), m);
