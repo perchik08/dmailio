@@ -112,6 +112,7 @@
 }
 .full-mail-compose {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin-top: 16px;
   scroll-margin-top: 20px;
@@ -381,8 +382,11 @@
   min-height: 154px;
   padding: 14px;
 }
-.full-inbox .full-mail-compose :is(.ql-editor, textarea[name="body"]):focus {
-  outline: none;
+.full-inbox
+  .full-mail-compose
+  :is(.ql-editor, textarea[name="body"]):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
   caret-color: currentColor;
 }
 .reply-body .compose-tools {
@@ -414,8 +418,59 @@
   margin: 0;
   padding: 0 4px;
 }
-.reply-body .compose-toolbar .ql-header {
+.reply-body .compose-toolbar .ql-picker.ql-header {
   width: 104px;
+}
+.reply-body .compose-toolbar .ql-picker.ql-size {
+  width: 58px;
+}
+/* Keep the Quill controls in place and put the open choices on their own row. */
+.reply-body .compose-toolbar.ql-toolbar .ql-formats:has(.ql-picker),
+.reply-body .compose-toolbar.ql-toolbar .ql-picker {
+  display: contents;
+}
+.reply-body .compose-toolbar .ql-picker .ql-picker-label {
+  width: inherit;
+  height: 24px;
+  flex: none;
+}
+.reply-body .compose-toolbar .ql-picker.ql-expanded .ql-picker-label {
+  color: #39348e;
+  background: #eeedff;
+  border-color: transparent;
+}
+.reply-body .compose-toolbar .ql-picker-label:focus-visible,
+.reply-body .compose-toolbar .ql-picker-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.reply-body .compose-toolbar .ql-picker .ql-picker-options {
+  position: static;
+  order: 1;
+  flex: 0 0 100%;
+  min-width: 0;
+  box-shadow: none;
+  transition: none;
+}
+.reply-body .compose-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.reply-body
+  .compose-toolbar
+  .ql-picker:not(.ql-color-picker, .ql-icon-picker)
+  .ql-picker-item {
+  padding-inline: 6px;
+}
+.reply-body .compose-toolbar .ql-color-picker .ql-picker-item {
+  width: 22px;
+  height: 22px;
 }
 .reply-body
   .ql-toolbar.ql-snow
@@ -440,9 +495,6 @@
   .ql-size
   .ql-picker-label:not([data-label])::before {
   content: "14";
-}
-.reply-body .ql-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-options {
-  z-index: 4;
 }
 .mail-schedule {
   display: flex;
@@ -846,8 +898,16 @@ screen-skeleton[layout="inbox"] [data-count] {
   font-variant-numeric: tabular-nums;
 }
 .chat-filters .mailbox-scope {
-  grid-column: 1 / -1;
+  min-width: 0;
   margin: 0;
+}
+.chat-filters [data-new] {
+  width: 100%;
+  margin-top: 12px;
+  padding-inline: 8px;
+}
+.chat-disclosure {
+  display: none;
 }
 .chat-folders.inbox-navigation {
   display: grid;
@@ -867,16 +927,6 @@ screen-skeleton[layout="inbox"] [data-count] {
 .chat-tools h2 {
   margin: 0;
   font-size: 16px;
-}
-@media (max-width: 800px) {
-  .inbox-navigation .inbox-view-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .chat-folders.inbox-navigation {
-    margin: 0;
-  }
 }
 .chat-switch .chat-refresh {
   margin-left: auto;
@@ -1318,39 +1368,107 @@ screen-skeleton[layout="inbox"] [data-count] {
   }
   .chat-filters {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: end;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
-    padding: 12px;
+    padding: 12px 12px 8px;
     border: 0;
   }
-  .chat-filters h1 {
-    grid-column: 1/-1;
+  .chat-filters > :not(.chat-disclosure),
+  .chat-filters [data-new] {
+    grid-column: 1 / -1;
+    min-width: 0;
     margin: 0;
   }
+  .chat-scope {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .chat-filters h1,
+  .chat-filters label {
+    margin: 0;
+  }
+  .chat-filters .mailbox-scope {
+    flex: 1;
+  }
+  .mailbox-scope > span,
+  .chat-filters [data-warnings]:empty,
+  [data-view-toggle][aria-expanded="false"] ~ .inbox-navigation,
+  [data-filters-toggle][aria-expanded="false"] ~ #inbox-secondary,
+  .chat-tools h2 {
+    display: none;
+  }
+  .chat-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    font-size: 14px;
+    text-align: left;
+  }
+  .chat-disclosure::after {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: -3px 2px 0 auto;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  .chat-disclosure[aria-expanded="true"]::after {
+    transform: rotate(225deg);
+    margin-top: 3px;
+  }
+  .chat-disclosure[aria-expanded="true"],
+  .chat-disclosure:has([data-filter-count]:not(:empty)) {
+    background: #eeedff;
+    color: #39348e;
+    border-color: #cdd1ff;
+  }
+  .chat-disclosure [data-filter-count]:empty {
+    display: none;
+  }
+  .chat-filters:has([data-filters-toggle][hidden]) [data-view-toggle] {
+    grid-column: 1 / -1;
+  }
+  .chat-filters .inbox-view-group,
   .chat-status-filters,
-  .chat-folders {
-    grid-column: 1/-1;
+  .chat-filters [data-extra-filters] {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
   }
   .chat-status-filters h2 {
     width: 100%;
+    margin: 4px 0 0;
   }
-  .chat-status-filters button {
-    font-size: 12px;
-    padding: 4px;
+  .chat-filters [data-extra-filters] label {
+    flex: 1 1 120px;
+    min-width: 0;
+    margin-top: 8px;
   }
-  .chat-folders {
-    margin: 0;
-    padding: 6px 0 0;
+  .chat-filters :is(select, input[type="search"]),
+  .chat-tools input {
+    min-height: 44px;
+    font-size: 16px;
   }
-  .chat-filters label {
-    margin: 0;
+  .chat-filters :is(button, .chat-choice summary, .chat-choice label) {
+    min-height: 44px;
   }
-  .chat-filters [data-extra-filters] {
-    grid-column: 1/-1;
+  .chat-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 0 12px 10px;
+    gap: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .chat-switch {
+    order: 1;
+  }
+  .chat-switch .chat-refresh {
+    width: 44px;
+    min-height: 44px;
+    border: 1px solid var(--line);
   }
   .chat-reading {
     display: none;
@@ -1451,82 +1569,56 @@ screen-skeleton[layout="inbox"] [data-count] {
 .chat-workspace .full-mail-turn .full-mail-body {
   resize: none;
 }
-@media (max-width: 800px) {
-  .chat-filters :is([data-chat-choices], [data-archive-choices]) {
-    grid-column: 1/-1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    align-items: start;
-  }
-}
 
-/* Compose deliverability & blacklist corner widget */
-.compose-body-field {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.compose-body-field > label {
-  display: block;
-  margin: 0;
-}
-.compose-body-wrap {
-  position: relative;
-  min-width: 0;
-}
-.compose-body-wrap textarea {
-  display: block;
-  width: 100%;
-  min-height: 240px;
-  padding-bottom: 68px;
-  margin: 0;
-  resize: vertical;
-}
+/* Keep delivery feedback below both Quill and the plain text editor. */
 .compose-score-dock {
-  position: absolute;
-  right: 16px;
-  bottom: 12px;
-  z-index: 4;
-  max-width: min(370px, calc(100% - 28px));
-  pointer-events: auto;
+  min-width: 0;
+  margin: 8px 14px 0;
+  overflow-wrap: anywhere;
 }
 .compose-score-card {
-  background: rgba(255, 255, 255, 0.97);
-  backdrop-filter: blur(6px);
-  border: 1px solid var(--border, #dfe2ed);
+  background: white;
+  border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(27, 34, 58, 0.11);
-  overflow: hidden;
   font-size: 12px;
   color: #20242b;
 }
 .compose-score-card.tone-high {
   border-color: #b7e4ca;
 }
-.compose-score-card.tone-medium {
+.compose-score-card.tone-medium,
+.compose-score-card.tone-warn {
   border-color: #f0d39a;
 }
 .compose-score-card.tone-low {
   border-color: #f1bcc0;
 }
-.compose-score-card.is-expanded {
-  width: min(370px, calc(100vw - 64px));
+.compose-score-card.tone-warn {
+  background: #fffbf2;
+  color: #754600;
+}
+.tone-warn [data-score-retry] {
+  min-height: 44px;
+  padding: 6px 10px;
+  border-color: #f0d39a;
+  font-size: var(--type-meta);
+}
+.tone-warn .compose-score-summary small {
+  color: inherit;
 }
 .compose-score-bar {
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-width: 224px;
+  min-height: 44px;
   padding: 7px 10px;
   border: 0;
   background: transparent;
   text-align: left;
-  cursor: pointer;
   color: inherit;
 }
-.compose-score-bar:hover {
+button.compose-score-bar:hover:not(:disabled) {
   background: #f7f8fc;
 }
 .compose-score-pill {
@@ -1547,7 +1639,8 @@ screen-skeleton[layout="inbox"] [data-count] {
   background: #e6f6ed;
   color: #1c7847;
 }
-.compose-score-card.tone-medium .compose-score-pill {
+.compose-score-card.tone-medium .compose-score-pill,
+.compose-score-card.tone-warn .compose-score-pill {
   background: #fdf3dc;
   color: #9a5d00;
 }
@@ -1565,20 +1658,14 @@ screen-skeleton[layout="inbox"] [data-count] {
   flex: 1;
 }
 .compose-score-summary strong {
-  font-size: 12px;
+  font-size: var(--type-meta);
   font-weight: 600;
   line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .compose-score-summary small {
-  font-size: 11px;
+  font-size: var(--type-sm);
   line-height: 1.25;
   color: #59647b;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .compose-score-summary small.status-low {
   color: #b52b31;
@@ -1594,16 +1681,18 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 .compose-score-chevron {
   flex: none;
-  font-size: 12px;
-  color: #6b7489;
-  padding-left: 2px;
+  color: var(--muted);
+}
+.compose-score-bar[aria-expanded="true"] .compose-score-chevron {
+  transform: rotate(180deg);
 }
 .compose-score-details {
   max-height: 280px;
   overflow-y: auto;
   padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--border, #e5e8f0);
+  border-top: 1px solid var(--border);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   scrollbar-width: thin;
   scrollbar-color: #c2c7d6 transparent;
@@ -1619,7 +1708,6 @@ screen-skeleton[layout="inbox"] [data-count] {
   height: 100%;
   border-radius: 999px;
   background: #6b7280;
-  transition: width 180ms ease;
 }
 .compose-score-card.tone-high .compose-score-meter > span {
   background: #239257;
@@ -1636,6 +1724,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 .compose-score-section > header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -1664,6 +1753,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 .compose-score-tag {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   padding: 2px 6px;
   border-radius: 5px;
@@ -1671,7 +1761,7 @@ screen-skeleton[layout="inbox"] [data-count] {
   font-weight: 500;
   background: #eef0f6;
   color: #444f63;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .compose-score-tag.tag-good,
 .compose-score-tag.tag-high {
@@ -1698,6 +1788,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 }
 .compose-score-recipients li {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
@@ -1713,9 +1804,7 @@ screen-skeleton[layout="inbox"] [data-count] {
 .compose-score-email {
   font-size: 12px;
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .compose-score-recipients small {
   font-size: 11px;
@@ -1775,16 +1864,8 @@ screen-skeleton[layout="inbox"] [data-count] {
   color: #1c7847;
 }
 @media (max-width: 600px) {
-  .compose-body-wrap textarea {
-    padding-bottom: 12px;
-  }
   .compose-score-dock {
-    position: static;
-    max-width: none;
-    margin-top: 8px;
-  }
-  .compose-score-card.is-expanded {
-    width: auto;
+    margin-inline: 8px;
   }
 }
 .inbox-diag {
@@ -1817,6 +1898,8 @@ screen-skeleton[layout="inbox"] [data-count] {
   margin-bottom: 8px;
 }
 .inbox-diag-tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 7px;
   border-radius: 6px;
   font-size: 11px;

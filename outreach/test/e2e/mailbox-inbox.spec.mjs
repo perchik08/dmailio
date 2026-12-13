@@ -57,6 +57,13 @@ test.describe("unread message counts", () => {
           await page.setViewportSize({ width, height: 844 });
           await expect(divider).toBeHidden();
           expect(await listWidth()).toBeLessThan(470);
+          const first = await list
+            .locator("[data-message]")
+            .first()
+            .boundingBox();
+          expect(first.y).toBeLessThan(360);
+          const compose = await page.locator("[data-new]").boundingBox();
+          expect(compose.width).toBeGreaterThanOrEqual(width - 24);
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBe(width);
@@ -82,7 +89,7 @@ test.describe("unread message counts", () => {
           expect(
             Math.max(...positions) - Math.min(...positions),
             edge + " edge",
-          ).toBeLessThanOrEqual(1);
+          ).toBe(0);
         }
         await expect(list.locator("button[data-message] time")).toHaveText(
           examples.map(([, label]) => label),
@@ -169,7 +176,17 @@ test("a scheduled inbox message survives reload and cancellation restores its dr
     .getByLabel("Тема", { exact: true })
     .fill("Inbox scheduling fixture");
   await form.locator(".ql-editor").fill("Проверка планирования");
+  const sendTime = form.locator("[data-send-time]");
+  await expect(sendTime).toBeDisabled();
+  await form.locator("[data-save]").click();
+  await expect(page.locator("#notice")).toContainText("Черновик сохранён");
+  await expect(form.locator("[data-save]")).toBeEnabled();
+  await expect(sendTime).toBeDisabled();
   await form.getByRole("button", { name: "Отложить отправку" }).click();
+  await expect(sendTime).toBeEnabled();
+  await form.locator("[data-now]").click();
+  await expect(sendTime).toBeDisabled();
+  await form.locator("[data-clock]").click();
   await form.getByRole("button", { name: "Завтра в 09:00" }).click();
   const submission = page.waitForResponse(
     (r) =>
