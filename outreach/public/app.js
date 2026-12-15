@@ -3053,6 +3053,16 @@ function mailboxBlockInfo(policy) {
   };
 }
 
+async function resolveMailboxDiagnostics(id) {
+  const { diagnostics } = await api(`/mailboxes/${id}/diagnostics/resolve`, {});
+  await refresh();
+  const { blocked, pausedUntil } = diagnostics.policy;
+  let message = "Предупреждения сняты.";
+  if (!blocked && pausedUntil > Date.now())
+    message += ` Отправка возобновится ${date(pausedUntil)}.`;
+  notice(message);
+}
+
 function mailboxDirectoryMarkup(connectedMailboxes, warmupRows, averageWarmup) {
   return `<div class="top"><div><h1>Почты</h1><p class="hint">Подключения, прогрев и техническое состояние ящиков</p></div><button id="add-mailbox" class="primary icon-button">${icon("plus")}Подключить почту</button></div>${
     connectedMailboxes.length
@@ -3401,11 +3411,7 @@ async function renderMailboxDetail() {
     root.querySelector('[data-detail-tab="diagnostics"]').focus();
     return selectTab("diagnostics");
   });
-  click("banner-resolve-diagnostics", async () => {
-    await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
-    await refresh();
-    notice("Пауза и критические предупреждения сняты");
-  });
+  click("banner-resolve-diagnostics", () => resolveMailboxDiagnostics(m.id));
   click("detail-warmup-toggle", async () => {
     const enabled = !m.warmup.enabled;
     if (
@@ -3534,10 +3540,10 @@ async function renderMailboxDiagnostics(detail, content, revision) {
     content.removeAttribute("aria-busy");
   }
   if (!isCurrent()) return;
-  const since = data.trackingSince && new Date(data.trackingSince);
+  const firstIncident = data.trackingSince && new Date(data.trackingSince);
   const trackingNote =
-    since && Number.isFinite(since.getTime())
-      ? `<p class="hint">Диагностика ведётся с ${since.toLocaleDateString("ru-RU")}.</p>`
+    firstIncident && Number.isFinite(firstIncident.getTime())
+      ? `<p class="hint">Первый зарегистрированный инцидент: ${firstIncident.toLocaleDateString("ru-RU")}.</p>`
       : "";
   const block = mailboxBlockInfo(data.policy);
   const paused = !block && Number(data.policy?.pausedUntil || 0) > Date.now();
@@ -3642,11 +3648,7 @@ async function renderMailboxDiagnostics(detail, content, revision) {
     }
   </section>`;
 
-  click("diag-resolve", async () => {
-    await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
-    await refresh();
-    notice("Пауза и предупреждения сняты");
-  });
+  click("diag-resolve", () => resolveMailboxDiagnostics(m.id));
   click("diag-recheck", async (event) => {
     const button = event.currentTarget;
     const out = content.querySelector("#diag-recheck-result");

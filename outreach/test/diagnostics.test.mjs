@@ -196,6 +196,22 @@ test("trackingSince is the mailbox's first recorded incident, regardless of limi
   assert.equal(data.trackingSince, first);
 });
 
+test("resolving diagnostics clears warnings and preserves the provider deadline", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  const now = Date.now();
+  s.diagnostics.record({ mailboxId: m.id, severity: "critical" }, now);
+  s.dispatch.fail(m.id, { responseCode: 451 }, now);
+  const before = s.diagnostics.forMailbox(m.id, { now });
+  assert.equal(before.alerts.critical, 1);
+  assert.equal(before.policy.reason, "RATE_LIMIT");
+  assert.ok(before.policy.pausedUntil > now);
+  const after = s.diagnostics.resolveMailboxAlerts(m.id, now + 1000);
+  assert.equal(after.alerts.critical, 0);
+  assert.deepEqual(after.policy, before.policy);
+});
+
 test("resolving diagnostic blocks never verifies a connection or clears AUTH_REQUIRED", (t) => {
   const s = new Store(":memory:", KEY);
   t.after(() => s.close());

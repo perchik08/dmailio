@@ -369,6 +369,52 @@ for (const [reason, label, detail] of [
   });
 }
 
+test("both diagnostic actions report the provider deadline returned by resolve", async ({
+  page,
+  baseURL,
+}) => {
+  const { id } = await createMailbox(page, baseURL, "provider-pause");
+  await blockMailbox(page, id, "POLICY_BLOCK");
+  let pausedUntil = Date.now() + 15 * 60000;
+  await page.route(
+    `**/api/mailboxes/${id}/diagnostics/resolve`,
+    async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.diagnostics.policy = {
+        blocked: false,
+        reason: "RATE_LIMIT",
+        pausedUntil,
+      };
+      await route.fulfill({ response, json: data });
+    },
+  );
+  await page.goto("/");
+  await page.locator('[data-nav="mailboxes"]').click();
+  await page
+    .locator(`button.mailbox-name[data-mailbox-detail="${id}"]`)
+    .click();
+  for (const [tab, button] of [
+    ["stats", "#banner-resolve-diagnostics"],
+    ["diagnostics", "#diag-resolve"],
+  ]) {
+    pausedUntil += 60000;
+    const deadline = await page.evaluate(
+      (t) => new Date(t).toLocaleString("ru-RU"),
+      pausedUntil,
+    );
+    await page.locator(`[data-detail-tab="${tab}"]`).click();
+    const resolved = page.waitForResponse((r) =>
+      r.url().endsWith(`/mailboxes/${id}/diagnostics/resolve`),
+    );
+    await page.locator(button).click();
+    await resolved;
+    await expect(page.locator("#notice")).toHaveText(
+      `Предупреждения сняты. Отправка возобновится ${deadline}.`,
+    );
+  }
+});
+
 test("mailbox alerts open diagnostics directly, ignore stale loads and recover after errors", async ({
   page,
   baseURL,
@@ -443,12 +489,16 @@ test("mailbox alerts open diagnostics directly, ignore stale loads and recover a
       { times: 1 },
     );
     await tab.click();
-    await expect(pane).toContainText("Диагностика ведётся с 01.12.2026");
+    await expect(pane).toContainText(
+      "Первый зарегистрированный инцидент: 01.12.2026.",
+    );
   } finally {
     pending.resolve();
   }
   await oldResult;
-  await expect(pane).toContainText("Диагностика ведётся с 01.12.2026");
+  await expect(pane).toContainText(
+    "Первый зарегистрированный инцидент: 01.12.2026.",
+  );
   await expect(page.locator(".diag-banner")).toBeHidden();
   await expect(
     page.getByRole("button", { name: "Я исправил, продолжить" }),
