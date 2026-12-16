@@ -104,6 +104,15 @@ const searchNeedle = (search) =>
     .slice(0, 1000);
 
 /** Additive full mailbox storage. Ordinary sends remain in Store.messages for shared quota accounting. */
+export const chatStatuses = [
+  "new",
+  "interested",
+  "call",
+  "later",
+  "not_interested",
+  "closed",
+  "auto",
+];
 export class FullInboxStore {
   constructor(ownerStore) {
     this.owner = ownerStore;
@@ -525,8 +534,8 @@ export class FullInboxStore {
       SELECT m.id,m.mailbox_id,m.created,m.recipient,m.subject,'out',1,m.kind,m.campaign_id,m.lead_id,NULL,m.message_id,
         json_extract(o.metadata,'$.references'),json_extract(o.metadata,'$.inReplyTo'),m.parent,json_extract(o.metadata,'$.replyToId'),NULL
         FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out' AND m.status NOT IN ('scheduled','schedule_cancelled'))
-      SELECT mail.*,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
-      LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
+      SELECT mail.*,n.updated note_updated,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
+      LEFT JOIN conversation_notes n ON n.conversation_key=mail.id LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
       )
       .all();
     const owners = new Map(),
@@ -656,6 +665,7 @@ export class FullInboxStore {
         : thread;
       if (!rows.some((r) => r.direction === "in")) continue;
       const chat = this.chatSummary(rows);
+      chat.hasNote = thread.some((r) => r.note_updated != null);
       if (!chat.read) counts[chat.bucket]++;
       if (
         (boxes.length && !rows.some((r) => boxes.includes(r.mailbox_id))) ||
@@ -728,6 +738,29 @@ export class FullInboxStore {
       ...previews.get(item.previewMessageId || item.id),
     }));
   }
+  saveNote(id, value) {
+    requireValue(
+      typeof value === "string" && value.trim().length <= 4000,
+      "Заметка должна быть строкой до 4000 символов",
+    );
+    const note = value.trim();
+    return this.owner.transaction(() => {
+      const rows = this.chatIndex().byId.get(id);
+      if (!rows) return null;
+      // Any message can open a thread. Consolidate notes when threads merge.
+      this.db
+        .prepare(
+          "DELETE FROM conversation_notes WHERE conversation_key IN (SELECT value FROM json_each(?))",
+        )
+        .run(json(rows.map((r) => r.id)));
+      const updated = note ? Date.now() : null;
+      if (note)
+        this.db
+          .prepare("INSERT INTO conversation_notes VALUES(?,?,?)")
+          .run(id, note, updated);
+      return { ok: true, note, updated };
+    });
+  }
   changeChat(id, action, status) {
     const rows = this.chatIndex().byId.get(id);
     requireValue(rows, "Переписка не найдена");
@@ -737,10 +770,7 @@ export class FullInboxStore {
       return { blocked: true };
     }
     requireValue(
-      action === "status" &&
-        ["new", "interested", "not_interested", "closed", "auto"].includes(
-          status,
-        ),
+      action === "status" && chatStatuses.includes(status),
       "Неизвестный статус диалога",
     );
     this.owner.transaction(() => {
@@ -751,8 +781,25 @@ export class FullInboxStore {
         .run(id, status, Date.now());
       const lead = rows.find((r) => r.lead_id);
       if (lead) this.owner.label(lead.lead_id, status);
+      if (chat.status !== status && ["interested", "call"].includes(status))
+        this.owner.notify("warm_lead", {
+          mailboxId: rows.find((r) => r.id === id).mailbox_id,
+          conversationKey: id,
+          email: chat.contact,
+          subject: chat.subject,
+          campaignId: chat.campaignId,
+          status,
+        });
     });
     return { status };
+  }
+  noteFields(thread) {
+    const saved = this.db
+      .prepare(
+        "SELECT note,updated FROM conversation_notes WHERE conversation_key IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1",
+      )
+      .get(json(thread.map((r) => r.id)));
+    return { note: saved?.note ?? "", noteUpdated: saved?.updated ?? null };
   }
   conversation(id, mailboxId = "") {
     const thread = this.chatIndex().byId.get(id);
@@ -765,6 +812,7 @@ export class FullInboxStore {
     const chat = this.chatSummary(rows);
     const blocked = !!this.owner.checkSuppression(chat.contact.toLowerCase());
     return {
+      ...this.noteFields(thread),
       selectedId: id,
       mailboxId: selected.mailbox_id,
       chat: { ...chat, blocked },

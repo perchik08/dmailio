@@ -302,6 +302,32 @@ export function createApp({
         );
         return send({ ok: true });
       }
+      if (path === "/api/snippets" && method === "GET")
+        return send({ items: store.snippets() });
+      const snippet = path.match(/^\/api\/snippets\/([^/]+)$/);
+      if (
+        (path === "/api/snippets" && method === "POST") ||
+        (snippet && method === "PUT")
+      ) {
+        const item = store.saveSnippet(data, snippet?.[1]);
+        return item
+          ? send({ ok: true, item })
+          : send({ error: "Шаблон не найден" }, 404);
+      }
+      if (snippet && method === "DELETE")
+        return send({ ok: true, removed: store.removeSnippet(snippet[1]) });
+      const alerts = store.notifications;
+      if (path === "/api/notifications") {
+        if (method === "GET")
+          return send({ config: alerts.config(), log: alerts.log() });
+        if (method === "PUT")
+          return send({ ok: true, config: alerts.save(data) });
+      }
+      if (path === "/api/notifications/test" && method === "POST")
+        return send({
+          ...(await alerts.test(data?.channel)),
+          log: alerts.log(),
+        });
       if (path === "/api/state" && method === "GET")
         return send({
           mailboxes: store.mailboxOverview(),

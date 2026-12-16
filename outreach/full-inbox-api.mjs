@@ -15,7 +15,10 @@ export async function handleFullInbox({
 }) {
   if (!path.startsWith("/api/mailbox/")) return false;
   const inbox = store.fullInbox;
-  if (path === "/api/mailbox/chats" && method === "GET") {
+  if (
+    ["/api/mailbox/chats", "/api/mailbox/conversations"].includes(path) &&
+    method === "GET"
+  ) {
     send(inbox.chats(Object.fromEntries(url.searchParams)));
     return true;
   }
@@ -23,9 +26,15 @@ export async function handleFullInbox({
     send(inbox.list(Object.fromEntries(url.searchParams)));
     return true;
   }
-  const conversation = path.match(
-    /^\/api\/mailbox\/messages\/([^/]+)\/conversation$/,
-  );
+  const note = path.match(/^\/api\/mailbox\/conversations\/([^/]+)\/note$/);
+  if (note && method === "PUT") {
+    const saved = inbox.saveNote(decodeURIComponent(note[1]), data?.note);
+    send(saved || { error: "Переписка не найдена" }, saved ? 200 : 404);
+    return true;
+  }
+  const conversation =
+    path.match(/^\/api\/mailbox\/conversations\/([^/]+)$/) ||
+    path.match(/^\/api\/mailbox\/messages\/([^/]+)\/conversation$/);
   if (conversation && method === "GET") {
     const result = inbox.conversation(
       decodeURIComponent(conversation[1]),
