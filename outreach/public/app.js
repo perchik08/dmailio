@@ -5351,7 +5351,9 @@ function renderSuppressions() {
     } else if (page) reload(0, query.offset + Number(page) * query.limit);
     else if (
       remove &&
-      confirm(`Удалить ${remove} из стоп-листа и снова разрешить отправку?`)
+      confirm(
+        "Удалить запись из стоп-листа? Правило блокировки будет снято (уже отписанные контакты и блокировки по домену не изменятся).",
+      )
     ) {
       b.disabled = true;
       try {
@@ -5415,6 +5417,7 @@ function checkBadge(label, tone) {
       medium: "waiting",
       low: "failed",
       critical: "failed",
+      error: "failed",
       warn: "waiting",
     }[tone] || "";
   return `<span class="badge ${color}">${escape(label)}</span>`;
@@ -5429,10 +5432,11 @@ function healthReport({
   const labels = {
     suppressed: "В стоп-листе",
     role: "Ролевой адрес",
-    noMx: "Нет MX",
-    nullMx: "Null MX",
-    implicitMx: "Без MX (есть A)",
-    dnsUnavailable: "DNS недоступен",
+    no_mx: "Нет MX",
+    null_mx: "Null MX",
+    implicit_mx: "Без MX (есть A)",
+    dns_unavailable: "DNS недоступен",
+    invalid: "Некорректный адрес",
   };
   const summary = [
     checkBadge(

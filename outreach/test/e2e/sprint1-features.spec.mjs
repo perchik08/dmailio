@@ -91,8 +91,15 @@ for (const width of [1440, 390]) {
       await page.locator(".stop-list input").fill("company");
       await page.locator('[data-key="scope"][value="domain"]').click();
       await filtered;
-      page.once("dialog", (d) => d.accept());
+      let confirmation;
+      page.once("dialog", (d) => {
+        confirmation = d.message();
+        return d.accept();
+      });
       await page.locator("[data-remove]").click();
+      expect(confirmation).toContain(
+        "уже отписанные контакты и блокировки по домену не изменятся",
+      );
       await expect(page.locator(".stop-results")).toContainText(
         "Нет совпадений",
       );
@@ -162,26 +169,60 @@ for (const width of [1440, 390]) {
         const dns = r.request().url().endsWith("=1");
         return r.fulfill({
           json: {
-            total: 1,
+            total: 6,
             checkedDns: dns,
-            checkedDomains: Number(dns),
+            checkedDomains: dns ? 5 : 0,
             truncatedDomains: false,
             counts: {
-              healthy: 0,
-              suppressed: 0,
+              healthy: dns ? 0 : 3,
+              suppressed: 1,
               role: 1,
               noMx: Number(dns),
-              nullMx: 0,
-              implicitMx: 0,
-              dnsUnavailable: 0,
+              nullMx: Number(dns),
+              implicitMx: Number(dns),
+              dnsUnavailable: Number(dns),
             },
             issues: [
               {
                 email,
-                flags: dns ? ["role", "noMx"] : ["role"],
-                severity: "warn",
+                flags: dns ? ["role", "no_mx"] : ["role"],
+                severity: dns ? "critical" : "warn",
                 detail: "Общий ящик",
               },
+              {
+                email: "blocked@example.test",
+                flags: ["suppressed"],
+                severity: "critical",
+                detail: "Адрес заблокирован",
+              },
+              {
+                email: "invalid-email",
+                flags: ["invalid"],
+                severity: "critical",
+                detail: "Некорректный email",
+              },
+              ...(dns
+                ? [
+                    {
+                      email: "contact@null.test",
+                      flags: ["null_mx"],
+                      severity: "critical",
+                      detail: "Домен не принимает почту",
+                    },
+                    {
+                      email: "contact@implicit.test",
+                      flags: ["implicit_mx"],
+                      severity: "warn",
+                      detail: "Используется адрес домена",
+                    },
+                    {
+                      email: "contact@offline.test",
+                      flags: ["dns_unavailable"],
+                      severity: "info",
+                      detail: "Повторите проверку позже",
+                    },
+                  ]
+                : []),
             ],
           },
         });
@@ -212,7 +253,14 @@ for (const width of [1440, 390]) {
                 ],
               },
             ],
-            factors: [],
+            factors: [
+              {
+                label: "Null MX",
+                severity: "error",
+                detail: "Домен не принимает почту",
+                delta: -75,
+              },
+            ],
           },
         });
       });
@@ -221,8 +269,17 @@ for (const width of [1440, 390]) {
       const panel = page.locator(".campaign-audit");
       await expect(panel).toContainText("Ролевые: 1");
       await panel.getByText("Проверить MX доменов").click();
-      await expect(panel).toContainText("Нет MX / Null MX: 1");
+      await expect(panel).toContainText("Нет MX / Null MX: 2");
       await panel.locator("summary").click();
+      await expect(panel.locator("details .badge")).toHaveText([
+        "Ролевой адрес",
+        "Нет MX",
+        "В стоп-листе",
+        "Некорректный адрес",
+        "Null MX",
+        "Без MX (есть A)",
+        "DNS недоступен",
+      ]);
       await expect(panel).toContainText("Общий ящик");
       await inspect(page, "leads");
       await page.locator('[data-tab="sequence"]').click();
@@ -234,12 +291,17 @@ for (const width of [1440, 390]) {
       await expect(
         panel.getByText("Много ссылок", { exact: false }).last(),
       ).toBeVisible();
+      await expect(panel.getByText("Null MX (-75)", { exact: true })).toHaveCSS(
+        "color",
+        "rgb(174, 64, 73)",
+      );
       await inspect(page, "score");
       await page.locator('[data-tab="settings"]').click();
       const cap = page.locator("#domainCap");
       await expect(cap).toHaveValue("0");
       await cap.fill("3");
       await page.locator("#cap-help").scrollIntoViewIfNeeded();
+      await expect(page.locator("#cap-help")).toHaveCSS("font-size", "12px");
       await inspect(page, "settings");
       await page.route("**/api/campaigns", (r) =>
         r.fulfill({ json: r.request().postDataJSON() }),

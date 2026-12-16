@@ -2990,6 +2990,13 @@ td.num .warmup-score-head b {
   border-radius: 12px;
   box-shadow: none;
 }
+#cap-help {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: var(--type-sm);
+  font-weight: 400;
+}
 .outreach-workspace #campaign-content .hint,
 .outreach-workspace :is(#mailbox-detail-content, .sk-mailbox-pane) .hint {
   max-width: 75ch;
