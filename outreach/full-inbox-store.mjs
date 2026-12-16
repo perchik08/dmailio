@@ -763,9 +763,7 @@ export class FullInboxStore {
     const selected = rows.find((r) => r.id === id);
     if (!selected) return null;
     const chat = this.chatSummary(rows);
-    const blocked = !!this.db
-      .prepare("SELECT 1 FROM suppressions WHERE email=?")
-      .get(chat.contact.toLowerCase());
+    const blocked = !!this.owner.checkSuppression(chat.contact.toLowerCase());
     return {
       selectedId: id,
       mailboxId: selected.mailbox_id,
@@ -1138,6 +1136,10 @@ export class FullInboxStore {
           reservationFresh: false,
         };
       const value = this.validateInput(input, true);
+      for (const addr of [...value.to, ...value.cc, ...value.bcc]) {
+        const block = this.owner.checkSuppression(addr);
+        requireValue(!block, "Получатель в стоп-листе: " + block?.entry);
+      }
       const scheduledAt = input.scheduledAt;
       const scheduled = scheduledAt != null;
       if (scheduled)
@@ -1218,11 +1220,23 @@ export class FullInboxStore {
       const budgets = new Map();
       const due = this.db
         .prepare(
-          `SELECT id,mailbox_id,quota_units FROM messages
+          `SELECT id,mailbox_id,quota_units,recipient FROM messages
            WHERE status='scheduled' AND created<=? ORDER BY created,id`,
         )
         .iterate(now);
       for (const row of due) {
+        if (
+          row.recipient
+            .split(",")
+            .some((addr) => this.owner.checkSuppression(addr))
+        ) {
+          this.db
+            .prepare(
+              "UPDATE messages SET status='schedule_cancelled',error='Получатель в стоп-листе' WHERE id=? AND status='scheduled'",
+            )
+            .run(row.id);
+          continue;
+        }
         if (!budgets.has(row.mailbox_id))
           budgets.set(
             row.mailbox_id,

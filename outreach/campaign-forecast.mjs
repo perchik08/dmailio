@@ -100,10 +100,16 @@ export function remainingWorkdays(campaign, groups, budgetFor, now) {
   }
   let volume = 0,
     last = first;
-  const assigned = new Map();
+  const assigned = new Map(),
+    domains = new Map();
   for (const group of groups) {
     const remaining = (campaign.delays.length - group.step) * group.contacts;
     volume += remaining;
+    if (schedule.domainCap && group.domain)
+      domains.set(
+        group.domain,
+        (domains.get(group.domain) || 0) + remaining - (group.sending || 0),
+      );
     if (campaign.mailboxIds.includes(group.mailbox_id)) {
       if (!capacity.has(group.mailbox_id)) return null;
       assigned.set(
@@ -124,6 +130,16 @@ export function remainingWorkdays(campaign, groups, budgetFor, now) {
   );
   for (const [id, count] of assigned) {
     estimate = Math.max(estimate, workdaysFor(count, [capacity.get(id)]));
+  }
+  for (const [domain, count] of domains) {
+    const used =
+      first === today.day
+        ? Math.min(schedule.domainCap, campaign.domainUsage?.get(domain) || 0)
+        : 0;
+    estimate = Math.max(
+      estimate,
+      Math.ceil((count + used) / schedule.domainCap),
+    );
   }
   return estimate;
 }

@@ -1,3 +1,5 @@
+import * as suppressions from "./suppressions.mjs";
+import { campaignScore, leadsHealth } from "./campaign-checks.mjs";
 import { createServer } from "node:http";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
@@ -534,6 +536,44 @@ export function createApp({
         }
         return send({ ...tableInfo, preview });
       }
+      if (path === "/api/suppressions") {
+        if (method === "GET")
+          return send(suppressions.list(store, url.searchParams));
+        if (method === "POST") return send(suppressions.add(store, data));
+      }
+      if (path === "/api/suppressions/export.csv" && method === "GET") {
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="suppressions.csv"',
+        );
+        return send(suppressions.csv(store), 200, "text/csv; charset=utf-8");
+      }
+      const removal = path.match(/^\/api\/suppressions\/([^/]+)$/);
+      if (removal && method === "DELETE") {
+        const key = suppressions.normalizeEntry(decodeURIComponent(removal[1]));
+        return send({
+          ok: true,
+          removed: !!store.db
+            .prepare("DELETE FROM suppressions WHERE email=?")
+            .run(key).changes,
+        });
+      }
+      const checks = path.match(
+        /^\/api\/campaigns\/([^/]+)\/(deliverability|leads-health)$/,
+      );
+      if (checks?.[2] === "deliverability" && method === "POST")
+        return send(
+          await campaignScore(store, checks[1], data, scoreDeliverability),
+        );
+      if (checks?.[2] === "leads-health" && method === "GET")
+        return send(
+          await leadsHealth(
+            store,
+            checks[1],
+            url.searchParams.get("checkDns") === "1",
+            scoreDeliverability,
+          ),
+        );
       if (path === "/api/template.csv" && method === "GET") {
         res.setHeader(
           "Content-Disposition",

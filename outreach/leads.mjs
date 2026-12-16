@@ -17,7 +17,8 @@ export const leadActions = {
   auto: "Автоответ",
 };
 
-function filterLeads(db, campaignId, input) {
+function filterLeads(store, campaignId, input) {
+  const { db } = store;
   const campaign = db
     .prepare("SELECT * FROM campaigns WHERE id=?")
     .get(campaignId);
@@ -85,10 +86,11 @@ function filterLeads(db, campaignId, input) {
   const keys = new Set(["email", "sender", "step"]);
   const rows = db
     .prepare(
-      `SELECT l.*,b.email sender,b.error mailbox_error,s.reason suppression FROM leads l LEFT JOIN mailboxes b ON b.id=l.mailbox_id LEFT JOIN suppressions s ON s.email=l.email WHERE l.campaign_id=? ORDER BY l.rowid`,
+      `SELECT l.*,b.email sender,b.error mailbox_error FROM leads l LEFT JOIN mailboxes b ON b.id=l.mailbox_id WHERE l.campaign_id=? ORDER BY l.rowid`,
     )
     .all(campaignId)
     .map((l) => {
+      l.suppression = store.checkSuppression(l.email)?.reason ?? null;
       l.fields = JSON.parse(l.fields);
       Object.keys(l.fields).forEach((k) => keys.add(k));
       const f = facts.get(l.id) || {};
@@ -204,12 +206,16 @@ function selectionSnapshot(filtered) {
   };
 }
 
-export function leadSelection(db, campaignId, filters) {
-  return selectionSnapshot(filterLeads(db, campaignId, filters).filtered);
+export function leadSelection(store, campaignId, filters) {
+  return selectionSnapshot(filterLeads(store, campaignId, filters).filtered);
 }
 
-export function queryLeads(db, campaignId, input = {}) {
-  const { filtered, active, ...summary } = filterLeads(db, campaignId, input);
+export function queryLeads(store, campaignId, input = {}) {
+  const { filtered, active, ...summary } = filterLeads(
+    store,
+    campaignId,
+    input,
+  );
   const size = Math.min(
     100,
     Math.max(1, Math.floor(Number(input.pageSize) || 50)),
