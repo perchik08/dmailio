@@ -637,9 +637,7 @@ export function analyzeMessageContent({
 
 function queryRecipientHistory(store, address) {
   const db = store.db;
-  const suppression = db
-    .prepare("SELECT reason FROM suppressions WHERE email=?")
-    .get(address);
+  const suppression = store.checkSuppression(address);
 
   const legacyStats = db
     .prepare(
@@ -704,6 +702,7 @@ function queryRecipientHistory(store, address) {
   }
 
   return {
+    suppression,
     suppressionReason: suppression?.reason || "",
     sentCount: Number(legacyStats?.sentCount || 0),
     failedCount: Number(legacyStats?.failedCount || 0),
@@ -764,11 +763,11 @@ export function createDeliverabilityScorer({
     return result;
   }
 
-  async function getRecipientMx(domain, now) {
+  async function getRecipientMx(domain, now, timeoutMs = 3500) {
     const key = String(domain || "").toLowerCase();
     const cached = recipientMxCache.get(key, now);
     if (cached) return cached;
-    const result = await resolveMxWithTimeout(key, mxResolver, 3500);
+    const result = await resolveMxWithTimeout(key, mxResolver, timeoutMs);
     // Do not cache transient DNS unavailability for long
     if (result.status !== "unavailable") {
       recipientMxCache.set(key, result, now);
@@ -776,7 +775,7 @@ export function createDeliverabilityScorer({
     return result;
   }
 
-  return async function evaluate(store, input = {}, now = Date.now()) {
+  async function evaluate(store, input = {}, now = Date.now()) {
     const factors = [];
     let hardCap = 98;
     let capFactor;
@@ -1079,7 +1078,10 @@ export function createDeliverabilityScorer({
             : history.suppressionReason === "bounce"
               ? "Недоставка (стоп-лист)"
               : "В чёрном списке";
-        detail = suppressionLabel(history.suppressionReason);
+        detail =
+          history.suppression.scope === "domain"
+            ? "Домен " + history.suppression.entry + " в стоп-листе"
+            : suppressionLabel(history.suppressionReason);
       } else if (history.lastFailure) {
         const last = history.lastFailure;
         // Prefer the actual SMTP reply over words or numbers in outgoing copy.
@@ -1410,5 +1412,6 @@ export function createDeliverabilityScorer({
       stats: contentAnalysis.stats,
       checkedAt: now,
     };
-  };
+  }
+  return Object.assign(evaluate, { getRecipientMx });
 }

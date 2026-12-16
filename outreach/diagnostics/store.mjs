@@ -122,9 +122,7 @@ export class DiagnosticsStore {
     const suppressedLead =
       input.category === "hard_bounce" &&
       input.recipient &&
-      this.db
-        .prepare("SELECT 1 FROM suppressions WHERE email=?")
-        .get(input.recipient);
+      this.owner.checkSuppression(input.recipient);
     const hints = input.enrichmentHints || {};
     const needsEnrichment =
       input.enrichmentState ||

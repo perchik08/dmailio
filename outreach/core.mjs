@@ -8,6 +8,7 @@ export const defaultSchedule = {
   end: "18:00",
   timezone: "Europe/Moscow",
   interval: 12,
+  domainCap: 0,
 };
 export function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -215,7 +216,12 @@ export function validateSchedule(s) {
     "Интервал: 1–1440 минут",
   );
   new Intl.DateTimeFormat("en", { timeZone: s.timezone }).format();
-  return s;
+  const { domainCap = 0 } = s;
+  requireValue(
+    Number.isInteger(domainCap) && domainCap >= 0 && domainCap <= 1000,
+    "Лимит на домен: целое число от 0 до 1000",
+  );
+  return { ...s, domainCap };
 }
 export function inWindow(date, s) {
   const parts = Object.fromEntries(

@@ -1,3 +1,4 @@
+import { item, normalizeEntry } from "./suppressions.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
@@ -101,6 +102,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS leads(id TEXT PRIMARY KEY,campaign_id TEXT NOT NULL REFERENCES campaigns(id),email TEXT NOT NULL,fields TEXT NOT NULL,mailbox_id TEXT REFERENCES mailboxes(id),step INTEGER DEFAULT 0,status TEXT DEFAULT 'pending',due INTEGER DEFAULT 0, UNIQUE(campaign_id,email));
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),campaign_id TEXT REFERENCES campaigns(id),lead_id TEXT REFERENCES leads(id),step INTEGER,kind TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,recipient TEXT NOT NULL,subject TEXT NOT NULL,body TEXT NOT NULL,parent TEXT,created INTEGER NOT NULL,sent INTEGER,error TEXT DEFAULT '',remote_id TEXT,token TEXT UNIQUE NOT NULL, UNIQUE(mailbox_id,remote_id),UNIQUE(mailbox_id,direction,message_id));
       CREATE UNIQUE INDEX IF NOT EXISTS automatic_step ON messages(lead_id,step) WHERE kind='campaign' AND direction='out';
+      CREATE INDEX IF NOT EXISTS leads_by_domain ON leads(substr(email,instr(email,'@'))) WHERE status IN ('pending','sending');
       CREATE INDEX IF NOT EXISTS due_leads ON leads(status,due);
       CREATE INDEX IF NOT EXISTS leads_by_address ON leads(email COLLATE NOCASE,campaign_id);
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
@@ -153,6 +155,21 @@ export class Store {
       this.db.exec(
         "ALTER TABLE leads ADD COLUMN preparation_error TEXT NOT NULL DEFAULT ''",
       );
+    const suppressionColumns = this.db
+      .prepare("PRAGMA table_info(suppressions)")
+      .all()
+      .map((c) => c.name);
+    if (!suppressionColumns.includes("created"))
+      this.db.exec(
+        "ALTER TABLE suppressions ADD COLUMN created INTEGER NOT NULL DEFAULT 0",
+      );
+    if (!suppressionColumns.includes("note"))
+      this.db.exec(
+        "ALTER TABLE suppressions ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+      );
+    this.lookupSuppression = this.db.prepare(
+      "SELECT * FROM suppressions WHERE email=?",
+    );
     this.fullInbox = new FullInboxStore(this);
     this.dispatch = new Dispatch(this);
     this.connections = new MailboxConnections(this);
@@ -811,9 +828,10 @@ export class Store {
       this.db
         .prepare(
           `SELECT l.campaign_id,l.step,l.mailbox_id,
-      count(*) contacts,max(l.due) latestDue FROM leads l JOIN campaigns c ON c.id=l.campaign_id
+      CASE WHEN json_extract(c.config,'$.schedule.domainCap')>0 THEN substr(l.email,instr(l.email,'@')+1) END domain,
+      sum(l.status='sending') sending,count(*) contacts,max(l.due) latestDue FROM leads l JOIN campaigns c ON c.id=l.campaign_id
       WHERE c.status='active' AND l.status IN ('pending','sending')
-      GROUP BY l.campaign_id,l.step,l.mailbox_id`,
+      GROUP BY l.campaign_id,l.step,l.mailbox_id,domain`,
         )
         .all(),
       (group) => group.campaign_id,
@@ -871,6 +889,10 @@ export class Store {
           {
             ...stats,
             schedule: JSON.parse(schedule),
+            domainUsage:
+              stats.status === "active"
+                ? this.domainUsage(stats.id, JSON.parse(schedule), now)
+                : null,
             mailboxIds: JSON.parse(mailboxIds),
             dailyLimit,
             recentSends,
@@ -884,7 +906,7 @@ export class Store {
     );
   }
   leadPage(id, filters) {
-    return queryLeads(this.db, id, filters);
+    return queryLeads(this, id, filters);
   }
   updateLeadIdentity(campaignId, leadId, { changes, previous }) {
     const keys = Object.keys(changes || {});
@@ -1037,10 +1059,15 @@ export class Store {
         added += Number(
           this.db
             .prepare(
-              "INSERT OR IGNORE INTO leads(id,campaign_id,email,fields) VALUES(?,?,?,?)",
+              "INSERT OR IGNORE INTO leads(id,campaign_id,email,fields,status) VALUES(?,?,?,?,?)",
             )
-            .run(randomUUID(), id, addr, json({ ...c.fields, email: addr }))
-            .changes,
+            .run(
+              randomUUID(),
+              id,
+              addr,
+              json({ ...c.fields, email: addr }),
+              this.checkSuppression(addr) ? "unsubscribed" : "pending",
+            ).changes,
         );
       }
       return { added, duplicates: contacts.length - added };
@@ -1067,7 +1094,7 @@ export class Store {
           "Обновите отбор получателей перед сохранением",
         );
         const { ids, version } = leadSelection(
-          this.db,
+          this,
           campaignId,
           selection.filters,
         );
@@ -1509,13 +1536,15 @@ export class Store {
         c.mailboxIds.length && c.leads.length,
         "Нужны ящики и контакты",
       );
+      const eligible = c.leads.filter((l) => !this.checkSuppression(l.email));
+      requireValue(eligible.length, "Все получатели в стоп-листе");
       for (const mid of c.mailboxIds) {
         const m = this.mailbox(mid);
         requireValue(
           m.verified && m.enabled,
           "Проверьте подключения всех ящиков",
         );
-        for (const l of c.leads)
+        for (const l of eligible)
           for (let i = 0; i < c.steps.length; i++)
             this.compose(c, l, m, i, true);
       }
@@ -1527,6 +1556,32 @@ export class Store {
     return this.dispatch.budget(mid, now, interval).available;
   }
 
+  domainUsage(id, schedule, now) {
+    if (!schedule.domainCap) return new Map();
+    const day = new Intl.DateTimeFormat("en-CA", {
+      timeZone: schedule.timezone,
+    });
+    // Find local midnight once, including days with a UTC offset change.
+    const today = day.format(now);
+    let low = now - 48 * 3600000,
+      high = now;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (day.format(mid) === today) high = mid;
+      else low = mid;
+    }
+    return new Map(
+      this.db
+        .prepare(
+          `SELECT lower(substr(recipient,instr(recipient,'@')+1)) domain,count(*) n
+      FROM messages WHERE campaign_id=? AND direction='out' AND kind='campaign'
+      AND status IN ('sent','sending','unknown') AND created BETWEEN ? AND ?
+      GROUP BY domain`,
+        )
+        .all(id, high, now)
+        .map((row) => [row.domain.toLowerCase(), row.n]),
+    );
+  }
   reserve(now, healthy) {
     return this.transaction(() => {
       const rows = this.db
@@ -1543,11 +1598,7 @@ export class Store {
         .all(now);
       const campaigns = new Map();
       for (const l of rows) {
-        if (
-          this.db
-            .prepare("SELECT 1 FROM suppressions WHERE email=?")
-            .get(l.email)
-        ) {
+        if (this.checkSuppression(l.email)) {
           this.db
             .prepare("UPDATE leads SET status='unsubscribed' WHERE id=?")
             .run(l.id);
@@ -1558,6 +1609,7 @@ export class Store {
             .prepare("SELECT * FROM campaigns WHERE id=?")
             .get(l.campaign_id);
           const c = { ...r, ...JSON.parse(r.config) };
+          c.domainUsage = this.domainUsage(c.id, c.schedule, now);
           c.inWindow = inWindow(new Date(now), c.schedule);
           c.withinDailyLimit =
             !c.dailyLimit ||
@@ -1580,6 +1632,12 @@ export class Store {
         }
         const c = campaigns.get(l.campaign_id);
         if (!c.inWindow || !c.withinDailyLimit) continue;
+        if (
+          c.schedule.domainCap &&
+          c.domainUsage.get(l.email.split("@")[1].toLowerCase()) >=
+            c.schedule.domainCap
+        )
+          continue;
         // Keep a contact's sender while selected; removing it switches future messages.
         const mids =
           l.mailbox_id && c.mailboxIds.includes(l.mailbox_id)
@@ -2095,15 +2153,32 @@ export class Store {
       return true;
     });
   }
-  suppress(addr, reason = "unsubscribe") {
-    this.db
-      .prepare("INSERT OR IGNORE INTO suppressions VALUES(?,?)")
-      .run(email(addr), reason);
-    this.db
-      .prepare(
-        "UPDATE leads SET status='unsubscribed' WHERE email=? AND status IN ('pending','sending')",
-      )
-      .run(email(addr));
+  checkSuppression(addr) {
+    const key = String(addr).trim().toLowerCase();
+    const row =
+      this.lookupSuppression.get(key) ||
+      this.lookupSuppression.get("@" + key.split("@").at(-1));
+    return row ? item(row) : null;
+  }
+  suppress(addr, reason = "unsubscribe", note = "") {
+    const entry = normalizeEntry(addr);
+    const explicit = reason === "manual" || arguments.length >= 3;
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO suppressions(email,reason,created,note) VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET reason=excluded.reason,note=excluded.note,created=CASE WHEN created>0 THEN created ELSE excluded.created END WHERE ? OR suppressions.created=0",
+        )
+        .run(entry, reason, Date.now(), note, Number(explicit));
+      const match = entry.startsWith("@")
+        ? "substr(email,instr(email,'@'))=?"
+        : "email=? COLLATE NOCASE";
+      this.db
+        .prepare(
+          "UPDATE leads SET status='unsubscribed' WHERE status IN ('pending','sending') AND " +
+            match,
+        )
+        .run(entry);
+    });
   }
   unsubscribe(token) {
     const m = this.db
@@ -2149,9 +2224,7 @@ export class Store {
       const l = this.db.prepare("SELECT * FROM leads WHERE id=?").get(leadId);
       requireValue(l && l.mailbox_id, "Диалог не найден");
       requireValue(
-        !this.db
-          .prepare("SELECT 1 FROM suppressions WHERE email=?")
-          .get(l.email),
+        !this.checkSuppression(l.email),
         "Адрес отписан или заблокирован",
       );
       requireValue(
