@@ -130,6 +130,19 @@ test("legacy suppressions survive two opens and manual updates preserve creation
   }
 });
 
+test("duplicate single suppression POST preserves reason, note and creation time", async (t) => {
+  const { store, json } = await api(t);
+  for (const entry of ["a@x.test", "@other.test"]) {
+    store.suppress(entry, "unsubscribe", "original");
+    const original = store.checkSuppression(entry);
+    const result = await json("suppressions", { entry, reason: "manual" });
+    assert.equal(result.skipped, 1);
+    assert.equal(result.added, 0);
+    assert.deepEqual(store.checkSuppression(entry), original);
+    assert.deepEqual(result.items, []);
+  }
+});
+
 test("suppression API normalizes batches, filters Cyrillic notes, exports safe CSV and deletes", async (t) => {
   const { request, json } = await api(t);
   const path = "suppressions";

@@ -103,8 +103,9 @@ export function add(store, { entry, entries, reason = "manual", note = "" }) {
       const existing = store.checkSuppression(key)?.entry === key;
       if (existing) {
         skipped++;
-        if (entry === undefined) continue;
-      } else added++;
+        continue;
+      }
+      added++;
       store.suppress(key, reason, note);
       items.push(store.checkSuppression(key));
     }
