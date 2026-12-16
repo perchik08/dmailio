@@ -115,10 +115,10 @@ for (const width of [1440, 390]) {
         subject: "Встреча",
         status: "new",
       };
-      await page.route("**/api/mailbox/chats?*", (r) =>
+      await page.route("**/api/mailbox/conversations?*", (r) =>
         r.fulfill({ json: { items: [message] } }),
       );
-      await page.route("**/api/mailbox/messages/contact/conversation", (r) =>
+      await page.route("**/api/mailbox/conversations/contact", (r) =>
         r.fulfill({ json: { items: [message], replyDrafts: [] } }),
       );
       const domain = width === 390;

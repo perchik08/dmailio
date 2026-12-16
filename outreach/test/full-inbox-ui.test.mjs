@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   externalContact,
+  mailListRow,
   parseRecipients,
   renderDeliverabilityWidget,
   replyRecipients,
@@ -181,4 +182,24 @@ test("stop menu ignores own and malformed addresses and resolves outgoing recipi
     ),
     "other@example.test",
   );
+});
+
+test("sales statuses and note marker preserve a separate unread column", () => {
+  for (const [status, label] of [
+    ["call", "Созвон"],
+    ["later", "Позже"],
+  ]) {
+    const render = (hasNote) =>
+      mailListRow(
+        { id: "1", status, hasNote, unreadCount: 10, created: 1 },
+        { chat: true, escape: String },
+      );
+    assert.match(render(true), new RegExp("tone-" + status + '"></i>' + label));
+    assert.match(render(true), /aria-label="Есть заметка"/);
+    assert.equal(
+      render(true).replace(/<svg class="note-marker".*?<\/svg>/, ""),
+      render(false),
+    );
+    assert.match(render(true), /class="chat-unread-count"[^>]*>10<\/span>/);
+  }
 });
