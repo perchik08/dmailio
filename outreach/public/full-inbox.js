@@ -90,6 +90,8 @@ function renderCompose(draft, senderOptions, escape) {
       <button type="button" data-clock title="Отложить отправку" aria-label="Отложить отправку" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></button>
       <input type="file" multiple data-files hidden>
       <button type="button" data-attach title="Прикрепить файл" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 7-7a2 2 0 0 0-3-3l-8 8a5 5 0 0 0 7 7l9-9M8 14l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+      <button type="button" data-snippets-btn popovertarget="snippet-picker">Шаблоны</button>
+      <div popover id="snippet-picker"></div>
       ${draft.replyToId ? '<small class="hint" role="status" data-draft-status></small>' : ""}
       <button type="button" data-save ${draft.replyToId ? "hidden" : ""}>${draft.replyToId ? "Повторить сохранение" : "Сохранить черновик"}</button><button type="button" data-delete ${draft.draftId ? "" : "hidden"}>Удалить черновик</button>
     </footer></form>`;
@@ -605,6 +607,8 @@ function bindPaneWidths(workspace) {
 const statuses = {
   new: "Лид",
   interested: "Интересно",
+  call: "Созвон",
+  later: "Позже",
   closed: "Закрыто",
   not_interested: "Не интересно",
   auto: "Автоответ",
@@ -623,7 +627,11 @@ const folderViews = {
 
 const fileClip =
   '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2"/></svg>';
-function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
+const noteMarker = `<svg class="note-marker" role="img" aria-label="Есть заметка" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2h12v8l-4 4H2zM10 14v-4h4M5 6h6M5 9h3"/></svg>`;
+export function mailListRow(
+  m,
+  { chat, selected, labels, campaigns, escape: e },
+) {
   const address =
     m.participant || m.from || m.to?.join(", ") || m.contact || "";
   const name =
@@ -663,7 +671,7 @@ function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
         .filter(Boolean)
         .join(" · ");
   return `<button type="button" class="thread-button chat-card mail-list-row ${unread ? "full-mail-unread" : ""}" data-message="${e(m.id)}" aria-current="${selected}">
-    <span class="mail-list-sender" title="${e(address)}">${e(name || "Без адреса")}</span>
+    <span class="mail-list-sender" title="${e(address)}">${chat && m.hasNote ? noteMarker : ""}${e(name || "Без адреса")}</span>
     <time class="mail-list-date" title="${e(date.toLocaleString("ru-RU"))}">${e(stamp)}</time>
     <span class="mail-list-copy"><strong>${m.starred ? "★ " : ""}${e(m.subject || "Без темы")}</strong>${snippet ? `<span class="mail-list-snippet">${ownReply ? "Вы: " : ""}${e(snippet)}</span>` : ""}</span>
     ${m.unreadCount ? `<span class="chat-unread-count" aria-label="Непрочитанных сообщений: ${e(m.unreadCount)}">${e(m.unreadCount)}</span>` : ""}
@@ -693,7 +701,7 @@ function inboxFrame(e, opts, mailboxes, campaigns, view) {
       </nav>
       <div id="inbox-secondary">
       <section class="chat-status-filters" aria-label="Фильтр по статусу"><h2>Статус</h2>
-      ${["interested", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
+      ${["interested", "call", "later", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
       <div data-chat-choices>${chatFilter(
         "chatCampaign",
         "Кампания",
@@ -766,6 +774,255 @@ export function renderInboxSkeleton(host) {
   }
 }
 
+function bindSnippets(form, editor, api, e, notice) {
+  const trigger = form.querySelector("[data-snippets-btn]");
+  const picker = form.querySelector("#snippet-picker");
+  const score = form.querySelector("[data-deliverability]");
+  let revision = 0;
+  picker.onkeydown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      picker.hidePopover();
+      trigger.focus({ preventScroll: true });
+    } else if (
+      event.key === "Enter" &&
+      event.target.matches("input") &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+      picker.querySelector("[data-insert-snippet]")?.click();
+    }
+  };
+  picker.ontoggle = async (event) => {
+    const request = ++revision;
+    if (event.newState === "closed") return;
+    picker.innerHTML = '<p role="status">Загружаем шаблоны…</p>';
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      const above = score.getBoundingClientRect().top - 8;
+      const below = innerHeight - rect.bottom - 8;
+      const up = above >= Math.min(330, below);
+      Object.assign(picker.style, {
+        left:
+          Math.max(
+            8,
+            Math.min(innerWidth - picker.offsetWidth - 8, rect.left),
+          ) + "px",
+        top: up ? "auto" : rect.bottom + 6 + "px",
+        bottom: up ? innerHeight - above + "px" : "auto",
+        maxHeight: Math.max(100, (up ? above : below) - 10) + "px",
+      });
+    };
+    place();
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    window.addEventListener("resize", place, options);
+    document.addEventListener("scroll", place, { ...options, capture: true });
+    picker.addEventListener("beforetoggle", () => controller.abort(), {
+      once: true,
+    });
+    try {
+      const { items } = await api("/snippets");
+      if (
+        request !== revision ||
+        !form.isConnected ||
+        !picker.matches(":popover-open")
+      )
+        return;
+      picker.innerHTML = `<input type="search" aria-label="Поиск шаблонов" placeholder="Название, метка или текст">
+        <div class="snippet-items"></div>
+        <button type="button" data-manage>${items.length ? "Управление шаблонами" : "+ Создать первый шаблон"}</button>`;
+      const search = picker.querySelector("input");
+      const list = picker.querySelector(".snippet-items");
+      search.oninput = () => {
+        const query = search.value.trim().toLowerCase();
+        const matches = items.filter((item) =>
+          [item.title, item.shortcut, item.body]
+            .join(" ")
+            .toLowerCase()
+            .includes(query),
+        );
+        list.innerHTML =
+          matches
+            .map(
+              (item, i) =>
+                `<button type="button" data-insert-snippet="${i}"><strong>${e(item.title)}</strong><small>${e(item.body.slice(0, 120))}</small></button>`,
+            )
+            .join("") ||
+          `<p class="hint">${items.length ? "Шаблоны не найдены" : "Пока нет шаблонов"}</p>`;
+        list.onclick = (event) => {
+          const button = event.target.closest("[data-insert-snippet]");
+          if (!button || trigger.disabled) return;
+          picker.hidePopover();
+          editor.insertText(matches[button.dataset.insertSnippet].body);
+          editor.focus();
+        };
+      };
+      search.oninput();
+      search.focus({ preventScroll: true });
+      picker.querySelector("[data-manage]").onclick = () => {
+        picker.hidePopover();
+        trigger.focus({ preventScroll: true });
+        manageSnippets(form, items, api, e);
+      };
+    } catch (error) {
+      if (request === revision && form.isConnected) {
+        picker.hidePopover();
+        notice(error.message, "error");
+      }
+    }
+  };
+}
+
+function manageSnippets(compose, items, api, e) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "snippet-dialog";
+  dialog.setAttribute("aria-labelledby", "snippet-heading");
+  dialog.setAttribute("closedby", "any");
+  dialog.innerHTML = `<header><h2 id="snippet-heading">Управление шаблонами</h2><button type="button" aria-label="Закрыть">×</button></header>
+  <div class="snippet-items"></div>
+  <form>
+    <h3>Новый шаблон</h3>
+    <label>Название<input name="title" required autofocus></label>
+    <label>Короткая метка (необязательно)<input name="shortcut"></label>
+    <label>Текст шаблона<textarea name="body" required rows="4"></textarea></label>
+    <p role="status"></p>
+    <button class="primary">Сохранить</button> <button type="button" hidden>Отмена</button>
+  </form>`;
+  compose.after(dialog);
+  const form = dialog.querySelector("form");
+  const list = dialog.querySelector(".snippet-items");
+  const cancel = form.querySelector('[type="button"]');
+  const status = form.querySelector('[role="status"]');
+  const fields = form.elements;
+  let editing = null;
+  function edit(item) {
+    editing = item;
+    status.textContent = "";
+    form.querySelector("h3").textContent = item
+      ? "Изменить шаблон"
+      : "Новый шаблон";
+    cancel.hidden = !item;
+    for (const key of ["title", "shortcut", "body"])
+      fields[key].value = item?.[key] ?? "";
+    fields.title.focus();
+  }
+  function draw() {
+    list.innerHTML = items
+      .map(
+        (item, i) =>
+          `<div data-index="${i}"><strong>${e(item.title)}</strong><button type="button">Изменить</button><button type="button" class="danger">Удалить</button></div>`,
+      )
+      .join("");
+  }
+  async function submit(action) {
+    if (dialog.inert) return;
+    dialog.inert = true;
+    status.textContent = "Сохраняем…";
+    try {
+      const message = await action();
+      draw();
+      dialog.inert = false;
+      edit(null);
+      status.textContent = message;
+    } catch (error) {
+      dialog.inert = false;
+      status.textContent = error.message;
+    }
+  }
+  const path = (item) => "/snippets/" + encodeURIComponent(item.id);
+  list.onclick = (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const item = items[button.parentElement.dataset.index];
+    if (!button.matches(".danger")) return edit(item);
+    if (confirm(`Удалить шаблон «${item.title}»?`))
+      submit(async () => {
+        const result = await api(path(item), undefined, "DELETE");
+        if (!result.removed) throw new Error("Не удалось удалить шаблон");
+        items.splice(items.indexOf(item), 1);
+        return "Шаблон удалён";
+      });
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const data = {
+      title: fields.title.value.trim(),
+      shortcut: fields.shortcut.value.trim(),
+      body: fields.body.value,
+    };
+    if (!data.title || !data.body.trim()) {
+      status.textContent = "Введите название и текст шаблона";
+      return;
+    }
+    submit(async () => {
+      const { item } = editing
+        ? await api(path(editing), data, "PUT")
+        : await api("/snippets", data);
+      if (editing) items.splice(items.indexOf(editing), 1, item);
+      else items.unshift(item);
+      return "Шаблон сохранён";
+    });
+  };
+  cancel.onclick = () => edit(null);
+  dialog.querySelector("header button").onclick = () => dialog.close();
+  dialog.onkeydown = (event) => {
+    if (event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      dialog.close();
+    }
+  };
+  dialog.onclose = () => dialog.remove();
+  draw();
+  dialog.showModal();
+}
+
+function bindNote(host, conversation, path, api, notice, escape, updated) {
+  let note = conversation.note ?? conversation.chat?.note ?? "";
+  function show(focus = false) {
+    host.innerHTML = `${note ? `<span>${escape(note)}</span>` : ""}<button type="button">${note ? "Изменить" : "+ Добавить заметку"}</button>`;
+    const button = host.querySelector("button");
+    button.onclick = edit;
+    if (focus) button.focus();
+  }
+  function edit() {
+    host.innerHTML = `<form><textarea rows="2" aria-label="Заметка по переписке">${escape(note)}</textarea><button class="primary">Сохранить</button><button type="button">Отмена</button></form>`;
+    const form = host.querySelector("form");
+    const area = form.querySelector("textarea");
+    area.focus();
+    form.querySelector('[type="button"]').onclick = () => show(true);
+    form.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!area.disabled) show(true);
+      }
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (area.disabled) return;
+      for (const control of form.elements) control.disabled = true;
+      try {
+        const result = await api(
+          path + "/note",
+          { note: area.value.trim() },
+          "PUT",
+        );
+        if (!result.ok) throw new Error("Не удалось сохранить заметку");
+        note = result.note;
+        updated(Boolean(note));
+        if (host.isConnected) {
+          show(true);
+          notice(note ? "Заметка сохранена" : "Заметка удалена");
+        }
+      } catch (error) {
+        for (const control of form.elements) control.disabled = false;
+        if (host.isConnected) notice(error.message, "error");
+      }
+    };
+  }
+  show();
+}
+
 export async function mountFullInbox({
   api,
   root,
@@ -790,6 +1047,18 @@ export async function mountFullInbox({
     page: 1,
     pageSize: 50,
   };
+  let legacyChats = false;
+  async function loadChats(query) {
+    if (!legacyChats) {
+      try {
+        return await api("/mailbox/conversations?" + query);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        legacyChats = true;
+      }
+    }
+    return api("/mailbox/chats?" + query);
+  }
   let folders = [],
     loadVersion = 0,
     detailVersion = 0,
@@ -911,9 +1180,9 @@ export async function mountFullInbox({
       find("[data-refresh]").setAttribute("aria-busy", "true");
     }
     try {
-      const result = await api(
-        (isChat() ? "/mailbox/chats?" : "/mailbox/messages?") + query,
-      );
+      const result = isChat()
+        ? await loadChats(query)
+        : await api("/mailbox/messages?" + query);
       if (version !== loadVersion || !root.isConnected) return;
       const snapshot = JSON.stringify(result);
       if (!changing && displayedQuery === query && snapshot === previousChats)
@@ -1039,6 +1308,9 @@ export async function mountFullInbox({
   let selectedMessageId = null;
   async function showMessage(id, autoMarkRead = true, draft = null) {
     const version = ++detailVersion;
+    const threadPath = "/mailbox/conversations/" + encodeURIComponent(id);
+    const legacyPath =
+      "/mailbox/messages/" + encodeURIComponent(id) + "/conversation";
     if (composeInline && compose) {
       if (compose.locked) {
         notice("Дождитесь завершения отправки или сохранения.");
@@ -1121,7 +1393,7 @@ export async function mountFullInbox({
         return;
       }
       conversation = await api(
-        `/mailbox/messages/${encodeURIComponent(id)}/conversation${state.mailboxId && !draft ? "?mailboxId=" + encodeURIComponent(state.mailboxId) : ""}`,
+        `${legacyChats ? legacyPath : threadPath}${state.mailboxId && !draft ? "?mailboxId=" + encodeURIComponent(state.mailboxId) : ""}`,
       );
       // Older servers expose drafts through the standalone collection.
       if (!conversation.replyDrafts) {
@@ -1186,9 +1458,26 @@ export async function mountFullInbox({
     detail.querySelector(".thread-measuring")?.remove();
     detail.insertAdjacentHTML(
       "beforeend",
-      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label>${suppression}<details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button></div></details></header><details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
+      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label>${suppression}<details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button></div></details></header><section class="chat-note"></section><details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
     );
     const thread = detail.lastElementChild;
+    if (!legacyChats)
+      bindNote(
+        thread.querySelector(".chat-note"),
+        conversation,
+        threadPath,
+        api,
+        notice,
+        e,
+        (present) => {
+          const sender = list.querySelector(
+            `[data-message="${CSS.escape(chat?.id || id)}"] .mail-list-sender`,
+          );
+          sender?.querySelector(".note-marker")?.remove();
+          if (present && isChat())
+            sender?.insertAdjacentHTML("afterbegin", noteMarker);
+        },
+      );
     thread.querySelector("[data-list-back]").onclick = () => {
       find(".chat-workspace").classList.remove("chat-open");
       find(".full-mail-list").scrollIntoView({ block: "start" });
@@ -1451,17 +1740,23 @@ export async function mountFullInbox({
           : box.bottom - pane.bottom;
       editor?.focus({ preventScroll: true });
     }
-    const threadPath =
-      "/mailbox/messages/" + encodeURIComponent(id) + "/conversation";
     const select = detail.querySelector("[data-chat-label]");
     select.onchange = run(async () => {
       select.disabled = true;
       try {
-        await api(threadPath, { action: "status", status: select.value });
-        chat.status = select.value;
+        const data = { action: "status", status: select.value };
+        // The first conversations API also accepted POST directly on the thread.
+        if (legacyChats) await api(legacyPath, data);
+        else
+          await api(threadPath + "/action", data).catch((error) => {
+            if (error.status !== 404 || error.message !== "Метод не найден")
+              throw error;
+            return api(threadPath, data);
+          });
+        if (chat) chat.status = select.value;
         if (root.isConnected && version === detailVersion) await reload();
       } catch (err) {
-        select.value = chat.status;
+        select.value = chat?.status || "new";
         throw err;
       } finally {
         select.disabled = false;
@@ -1624,6 +1919,7 @@ export async function mountFullInbox({
       locked: () => editing.locked,
       scheduledAt: editing.scheduledAt,
     });
+    bindSnippets(form, reply.editor, api, e, notice);
     const read = () => {
       for (const name of ["mailboxId", "subject", "body", "format"])
         editing[name] = form.elements[name].value;

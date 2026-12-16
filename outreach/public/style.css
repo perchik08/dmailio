@@ -5570,3 +5570,147 @@ button.diag-pill:hover {
     content: "Дата добавления — ";
   }
 }
+
+.ui-icon-bell {
+  --icon: url("/icons/bell.svg");
+}
+.notifications {
+  max-width: 1100px;
+  overflow-wrap: anywhere;
+}
+.notifications .panel {
+  margin: 0 0 16px;
+  min-width: 0;
+}
+.notify-channels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 0 16px;
+}
+.notify-channels .panel {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+}
+.notifications label {
+  width: 100%;
+  font-size: 14px;
+  margin: 12px 0 0;
+}
+.notifications h2 {
+  margin: 0 0 4px;
+}
+.notifications input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  margin: 5px 0 0;
+}
+.notifications input::placeholder {
+  color: #59647b;
+}
+.notifications .check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.notifications input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.notifications input[role="switch"] {
+  appearance: none;
+  border: 0;
+  border-radius: 20px;
+  width: 36px;
+  height: 21px;
+  background: #737a90;
+  cursor: pointer;
+  padding: 3px;
+}
+.notifications input[role="switch"]::before {
+  content: "";
+  display: block;
+  background: white;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+}
+.notifications input[role="switch"]:checked {
+  background: var(--accent);
+}
+.notifications input[role="switch"]:checked::before {
+  transform: translateX(15px);
+}
+.notifications [aria-pressed] {
+  font-size: 13px;
+  border: none;
+  padding: 4px 0;
+  color: #a53342;
+}
+.notify-test,
+.notify-save {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 20px;
+  margin-top: auto;
+}
+.notifications output {
+  font-size: 13px;
+  color: var(--muted);
+}
+.notifications [data-ok="true"] {
+  color: #157144;
+}
+.notifications [data-ok="false"] {
+  color: #b32939;
+}
+.notifications table {
+  table-layout: fixed;
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.notifications :is(th, td) {
+  white-space: normal;
+  padding: 10px 6px;
+}
+@media (max-width: 760px) {
+  .notifications input::placeholder {
+    font-size: 13px;
+  }
+  .notifications table,
+  .notifications tbody {
+    display: block;
+    min-width: 0;
+  }
+  .notifications thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    overflow: hidden;
+  }
+  .notifications tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 10px;
+    border-top: 1px solid var(--line);
+    padding: 12px 0;
+  }
+  .notifications td {
+    border: 0;
+    padding: 0;
+  }
+  .notifications td:nth-child(even) {
+    text-align: right;
+  }
+  .notifications td:last-child {
+    grid-column: 1/-1;
+    color: var(--muted);
+  }
+  .notifications .panel {
+    padding: 16px;
+  }
+}

@@ -58,8 +58,9 @@ test("mobile inbox keeps filters optional, counted and usable with the keyboard"
   const request = page.waitForRequest((r) => {
     const url = new URL(r.url());
     return (
-      url.pathname === "/api/mailbox/chats" &&
-      url.searchParams.get("search") === "клиент"
+      ["/api/mailbox/conversations", "/api/mailbox/chats"].includes(
+        url.pathname,
+      ) && url.searchParams.get("search") === "клиент"
     );
   });
   await search.fill("клиент");
@@ -224,10 +225,10 @@ test("a mobile thread shows each delivery alert once and wraps the diagnostic ta
       severity: "warning",
     },
   };
-  await page.route("**/api/mailbox/chats?*", (r) =>
+  await page.route("**/api/mailbox/conversations?*", (r) =>
     r.fulfill({ json: { items: [{ ...message, status: "new" }] } }),
   );
-  await page.route("**/api/mailbox/messages/failed-message/conversation", (r) =>
+  await page.route("**/api/mailbox/conversations/failed-message", (r) =>
     r.fulfill({ json: { items: [message], replyDrafts: [] } }),
   );
   await page.goto("/#inbox");

@@ -26,7 +26,7 @@ test.describe("unread message counts", () => {
       created: Date.parse(timestamp),
       unreadCount,
     }));
-    await page.route("**/api/mailbox/chats?*", (route) =>
+    await page.route("**/api/mailbox/conversations?*", (route) =>
       route.fulfill({
         json: {
           items,
