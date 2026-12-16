@@ -109,6 +109,11 @@ export class Dispatch {
         "UPDATE mailbox_dispatch_policy SET reason=?,blocked=?,paused_until=? WHERE mailbox_id=?",
       )
       .run(reason, blocked, pause, id);
+    if (blocked) this.alert(id, reason, now);
+  }
+  alert(mailboxId, reason, now) {
+    if (["AUTH_REQUIRED", "SPAM_RBL_BLOCK", "POLICY_BLOCK"].includes(reason))
+      this.store.notify("mailbox_alert", { mailboxId, reason }, now);
   }
   recordAsyncPolicyEvent(id, event, now = Date.now()) {
     if (!event || !event.pauseMailbox || event.pauseMailbox === "none") return;
@@ -121,6 +126,7 @@ export class Dispatch {
           "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
         )
         .run(event.policyReason || "SPAM_RBL_BLOCK", id);
+      this.alert(id, event.policyReason || "SPAM_RBL_BLOCK", now);
       return;
     }
     if (event.pauseMailbox === "threshold") {
@@ -133,6 +139,7 @@ export class Dispatch {
             "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
           )
           .run(event.policyReason || "POLICY_BLOCK", id);
+        this.alert(id, event.policyReason || "POLICY_BLOCK", now);
       }
       return;
     }

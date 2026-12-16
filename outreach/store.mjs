@@ -5,7 +5,8 @@ import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
 import { remainingWorkdays } from "./campaign-forecast.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
-import { FullInboxStore } from "./full-inbox-store.mjs";
+import { Notifications } from "./notifications.mjs";
+import { FullInboxStore, chatStatuses } from "./full-inbox-store.mjs";
 import { CampaignDelivery } from "./campaign-delivery.mjs";
 import { DiagnosticsStore } from "./diagnostics/store.mjs";
 import {
@@ -106,6 +107,10 @@ export class Store {
       CREATE INDEX IF NOT EXISTS due_leads ON leads(status,due);
       CREATE INDEX IF NOT EXISTS leads_by_address ON leads(email COLLATE NOCASE,campaign_id);
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_notes(conversation_key TEXT PRIMARY KEY,note TEXT NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS reply_snippets(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,shortcut TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS notification_settings(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS notification_log(id INTEGER PRIMARY KEY AUTOINCREMENT,channel TEXT NOT NULL,event TEXT NOT NULL,ok INTEGER NOT NULL,detail TEXT NOT NULL,created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),kind TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(message_id,kind));
       CREATE TABLE IF NOT EXISTS tracked_links(token TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),url TEXT NOT NULL,UNIQUE(message_id,url));
@@ -170,6 +175,7 @@ export class Store {
     this.lookupSuppression = this.db.prepare(
       "SELECT * FROM suppressions WHERE email=?",
     );
+    this.notifications = new Notifications({ store: this });
     this.fullInbox = new FullInboxStore(this);
     this.dispatch = new Dispatch(this);
     this.connections = new MailboxConnections(this);
@@ -182,14 +188,63 @@ export class Store {
   transaction(fn) {
     if (this.db.isTransaction) return fn();
     this.db.exec("BEGIN IMMEDIATE");
+    this.pendingNotifications = [];
+    let out;
     try {
-      const out = fn();
+      out = fn();
       this.db.exec("COMMIT");
-      return out;
     } catch (e) {
+      this.pendingNotifications = null;
       this.db.exec("ROLLBACK");
       throw e;
     }
+    const pending = this.pendingNotifications;
+    this.pendingNotifications = null;
+    for (const args of pending) this.notify(...args);
+    return out;
+  }
+  // Nested ingestion and diagnostic writes can still roll back.
+  notify(...args) {
+    if (this.pendingNotifications) this.pendingNotifications.push(args);
+    else void this.notifications.emit(...args).catch(() => {});
+  }
+  snippets() {
+    return this.db
+      .prepare("SELECT * FROM reply_snippets ORDER BY updated DESC,title ASC")
+      .all();
+  }
+  saveSnippet(input, id) {
+    const field = (value, max, label, required = true) => {
+      requireValue(
+        typeof value === "string" &&
+          (!required || value.trim()) &&
+          value.trim().length <= max,
+        label,
+      );
+      return value.trim();
+    };
+    const title = field(input?.title, 120, "Название от 1 до 120 символов");
+    const body = field(input?.body, 10000, "Текст от 1 до 10000 символов");
+    const shortcut = field(
+      input?.shortcut === undefined ? "" : input.shortcut,
+      40,
+      "Сокращение до 40 символов",
+      false,
+    );
+    const now = Date.now();
+    return id === undefined
+      ? this.db
+          .prepare("INSERT INTO reply_snippets VALUES(?,?,?,?,?,?) RETURNING *")
+          .get(randomUUID(), title, body, shortcut, now, now)
+      : this.db
+          .prepare(
+            "UPDATE reply_snippets SET title=?,body=?,shortcut=?,updated=? WHERE id=? RETURNING *",
+          )
+          .get(title, body, shortcut, now, id);
+  }
+  removeSnippet(id) {
+    return !!this.db.prepare("DELETE FROM reply_snippets WHERE id=?").run(id)
+      .changes;
   }
   seal(value) {
     const iv = randomBytes(12);
@@ -2070,6 +2125,24 @@ export class Store {
           original.scenario_pair,
           original.scenario_source_role,
         );
+      const received = this.message(id);
+      if (!received) return null;
+      if (
+        kind === "reply" &&
+        (original.lead_id || original.campaign_id) &&
+        !inbound.backfill &&
+        !options.backfill
+      ) {
+        this.notify("new_reply", {
+          mailboxId: mid,
+          campaignId: original.campaign_id,
+          leadId: original.lead_id,
+          email: from,
+          subject: inbound.subject,
+          snippet: (inbound.text || "").slice(0, 300),
+          messageId: id,
+        });
+      }
       let bounceDiag = null;
       let suppressed = false;
       if (kind === "bounce") {
@@ -2130,7 +2203,7 @@ export class Store {
         }
         this.completeCampaign(original.campaign_id);
       }
-      return this.message(id);
+      return received;
     });
   }
   suppressBounce(message, recipient) {
@@ -2203,12 +2276,7 @@ export class Store {
       .map(({ token, ...m }) => m);
   }
   label(id, status) {
-    requireValue(
-      ["new", "interested", "closed", "not_interested", "auto"].includes(
-        status,
-      ),
-      "Статус диалога",
-    );
+    requireValue(chatStatuses.includes(status), "Статус диалога");
     this.db
       .prepare(
         "INSERT INTO thread_status VALUES(?,?) ON CONFLICT(lead_id) DO UPDATE SET status=excluded.status",
