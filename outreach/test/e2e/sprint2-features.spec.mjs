@@ -62,18 +62,26 @@ for (const width of [1440, 390]) {
           },
         }),
       );
-      await page.route("**/api/mailbox/conversations/lead", (r) =>
-        r.fulfill({
-          json: {
-            items: [item],
-            chat: { ...item, status },
-            replyDrafts: [],
-            note,
-            noteUpdated: null,
-          },
-        }),
-      );
-      await page.route("**/api/mailbox/conversations/lead/action", (r) => {
+      const statusRequests = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (
+          request.method() === "POST" &&
+          path.startsWith("/api/mailbox/conversations/")
+        )
+          statusRequests.push(path);
+      });
+      await page.route("**/api/mailbox/conversations/lead", (r) => {
+        if (r.request().method() === "GET")
+          return r.fulfill({
+            json: {
+              items: [item],
+              chat: { ...item, status },
+              replyDrafts: [],
+              note,
+              noteUpdated: null,
+            },
+          });
         expect(r.request().method()).toBe("POST");
         const data = r.request().postDataJSON();
         expect(data.action).toBe("status");
@@ -115,6 +123,10 @@ for (const width of [1440, 390]) {
         await expect.poll(() => status).toBe(key);
         await expect(select).toBeEnabled();
       }
+      expect(statusRequests).toEqual([
+        "/api/mailbox/conversations/lead",
+        "/api/mailbox/conversations/lead",
+      ]);
       const bar = page.locator(".chat-note");
       for (const value of ["Созвон в пятницу", "В 15:00", ""]) {
         await bar.getByRole("button").click();
@@ -131,6 +143,14 @@ for (const width of [1440, 390]) {
       await expect(
         page.locator(".full-mail-inline-reply [data-snippets-btn]"),
       ).toBeVisible();
+      await page.route("**/api/notifications", (r) =>
+        r.fulfill({ json: { config: { events: {} }, log: [] } }),
+      );
+      await expect(page.locator("#notice")).toHaveText("Заметка удалена");
+      if (width === 390) await page.locator(".outreach-menu").click();
+      await page.locator('[data-nav="notifications"]').click();
+      await expect(page.locator(".notifications form")).toBeVisible();
+      await expect(page.locator("#notice")).toBeEmpty({ timeout: 1000 });
     });
 
     test("snippet CRUD, insertion at caret and deliverability", async ({
@@ -250,7 +270,7 @@ for (const width of [1440, 390]) {
         expect(r.request().method()).toBe("POST");
         const { channel } = r.request().postDataJSON();
         const ok = channel === "telegram",
-          detail = ok ? "Сообщение принято" : "HTTP 503";
+          detail = ok ? "Сообщение принято" : "Ошибка отправки (HTTP 503)";
         log.unshift({
           id: log.length,
           channel,
@@ -292,6 +312,9 @@ for (const width of [1440, 390]) {
           channel === "telegram" ? "Доставлено" : "HTTP 503",
         );
       }
+      await expect(
+        host.locator('[data-test-channel="webhook"] + output'),
+      ).toHaveText("Ошибка отправки (HTTP 503)");
       await expect(host.locator("tbody tr")).toHaveCount(2);
       await inspect(page, "notifications");
       await host.getByText("Очистить токен").click();

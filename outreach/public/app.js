@@ -182,6 +182,10 @@ async function api(path, data, method = data === undefined ? "GET" : "POST") {
 let noticeTimer;
 const campaignActionsPending = new Set();
 let campaignBulkBusy = false;
+function clearNotice() {
+  clearTimeout(noticeTimer);
+  document.querySelector("#notice").textContent = "";
+}
 function notice(text, kind = "info") {
   const el = document.querySelector("#notice");
   clearTimeout(noticeTimer);
@@ -190,9 +194,7 @@ function notice(text, kind = "info") {
   el.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
   el.setAttribute("aria-atomic", "true");
   el.textContent = text;
-  noticeTimer = setTimeout(() => {
-    el.textContent = "";
-  }, 6000);
+  noticeTimer = setTimeout(clearNotice, 6000);
 }
 function action(fn) {
   return async (e) => {
@@ -461,6 +463,7 @@ async function navigateSection(destination, back = false) {
   const inbox = root.querySelector("#full-mail-root");
   if (inbox?.prepareInboxExit && !(await inbox.prepareInboxExit())) return;
   if (current?.status === "draft") await draftEditor?.flush();
+  clearNotice();
   if (back) sectionTrail.pop();
   else if (destination !== page) sectionTrail.push(page);
   detailTrail.length = 0;
@@ -766,6 +769,7 @@ window.addEventListener(
       );
       return;
     }
+    clearNotice();
     return refresh({ transition: true });
   }),
 );
@@ -4124,6 +4128,7 @@ function mailboxDialog(
   });
 }
 async function openInboxCampaign(id, messageId = null) {
+  clearNotice();
   campaignOriginMessage = messageId;
   if (location.hash === "#inbox")
     history.pushState(null, "", location.pathname + location.search);
@@ -5210,6 +5215,7 @@ async function backWithinApp() {
       if (current.status === "draft") await draftEditor?.flush();
       current = null;
       if (campaignOriginMessage) {
+        clearNotice();
         history.replaceState(
           null,
           "",
@@ -5455,12 +5461,9 @@ async function renderNotifications(revision) {
           });
           if (!active()) return;
           output.dataset.ok = String(result.ok);
-          output.textContent = [
-            result.ok ? "Доставлено" : "Ошибка",
-            result.detail,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          output.textContent = result.ok
+            ? ["Доставлено", result.detail].filter(Boolean).join(" · ")
+            : result.detail?.trim() || "Ошибка отправки";
           log = result.log;
           host.querySelector("[data-log]").innerHTML = notificationLog(log);
         });

@@ -1744,15 +1744,10 @@ export async function mountFullInbox({
     select.onchange = run(async () => {
       select.disabled = true;
       try {
-        const data = { action: "status", status: select.value };
-        // The first conversations API also accepted POST directly on the thread.
-        if (legacyChats) await api(legacyPath, data);
-        else
-          await api(threadPath + "/action", data).catch((error) => {
-            if (error.status !== 404 || error.message !== "Метод не найден")
-              throw error;
-            return api(threadPath, data);
-          });
+        await api(legacyChats ? legacyPath : threadPath, {
+          action: "status",
+          status: select.value,
+        });
         if (chat) chat.status = select.value;
         if (root.isConnected && version === detailVersion) await reload();
       } catch (err) {
