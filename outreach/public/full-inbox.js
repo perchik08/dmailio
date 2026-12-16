@@ -410,6 +410,22 @@ export function renderDeliverabilityWidget(
   </div>`;
 }
 
+export function externalContact(message, contact, mailboxes) {
+  const own = new Set(mailboxes.map((m) => m.email?.toLowerCase()));
+  const candidates = [
+    contact,
+    message.direction === "out" ? message.to : message.from,
+  ].flat();
+  for (const value of candidates) {
+    const address = String(value || "")
+      .trim()
+      .toLowerCase();
+    const email = address.match(/<([^>]+)>/)?.[1] || address;
+    if (/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(email) && !own.has(email))
+      return email;
+  }
+  return "";
+}
 export function parseRecipients(value) {
   return [
     ...new Set(
@@ -1161,11 +1177,16 @@ export async function mountFullInbox({
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
     const chat = conversation.chat;
+    const contact = externalContact(m, chat?.contact, mailboxes);
+    const domain = contact.slice(contact.lastIndexOf("@"));
+    const suppression = contact
+      ? `<button class="stop-trigger" popovertarget="stop-menu" ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В стоп-листе" : "В стоп-лист"}</button><div popover id="stop-menu"><button value="${e(contact)}">Заблокировать адрес (${e(contact)})</button><button value="${e(domain)}">Заблокировать весь домен (${e(domain)})</button></div>`
+      : "";
     const campaign = campaigns.find((c) => c.id === chat?.campaignId);
     detail.querySelector(".thread-measuring")?.remove();
     detail.insertAdjacentHTML(
       "beforeend",
-      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label><details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button><button data-block ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В чёрном списке" : "Добавить в чёрный список"}</button></div></details></header><details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
+      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label>${suppression}<details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button></div></details></header><details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
     );
     const thread = detail.lastElementChild;
     thread.querySelector("[data-list-back]").onclick = () => {
@@ -1446,20 +1467,37 @@ export async function mountFullInbox({
         select.disabled = false;
       }
     });
-    const block = detail.querySelector("[data-block]");
-    block.onclick = run(async () => {
-      if (
-        !confirm(
-          `Добавить ${chat.contact} в чёрный список? Кампании прекратят отправку на этот адрес.`,
-        )
-      )
-        return;
-      await api(threadPath, { action: "block" });
-      block.disabled = true;
-      block.textContent = "В чёрном списке";
-      block.closest("details").open = false;
-      notice("Адрес добавлен в чёрный список");
-    });
+
+    const menu = detail.querySelector("#stop-menu");
+    if (menu) {
+      const trigger = detail.querySelector(".stop-trigger");
+      menu.onbeforetoggle = (event) => {
+        if (event.newState !== "open") return;
+        const rect = trigger.getBoundingClientRect();
+        menu.style.top =
+          Math.min(rect.bottom + 6, window.innerHeight / 2) + "px";
+        menu.style.right = Math.max(12, window.innerWidth - rect.right) + "px";
+      };
+      menu.onclick = run(async (event) => {
+        const entry = event.target.closest("button")?.value;
+        if (!entry) return;
+        menu.hidePopover();
+        trigger.disabled = true;
+        try {
+          const result = await api("/suppressions", {
+            entry,
+            reason: "manual",
+          });
+          if (!result.ok || result.invalid.length)
+            throw new Error("Не удалось добавить " + entry);
+          trigger.textContent = "В стоп-листе";
+          notice(entry + " в стоп-листе", "success");
+        } catch (err) {
+          trigger.disabled = false;
+          throw err;
+        }
+      });
+    }
     const unreadButton = detail.querySelector("[data-chat-unread]");
     const latestIncoming = turns.filter((t) => t.direction === "in").at(-1);
     unreadButton.disabled = !latestIncoming;

@@ -1952,3 +1952,26 @@ button.compose-score-bar:hover:not(:disabled) {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.chat-header .stop-trigger {
+  white-space: nowrap;
+  padding: 6px 8px;
+  font-size: var(--type-sm);
+}
+#stop-menu {
+  margin: 0;
+  left: auto;
+  bottom: auto;
+  width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 45vh;
+}
+#stop-menu button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  border: 0;
+}

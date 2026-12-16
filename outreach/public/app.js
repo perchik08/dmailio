@@ -144,6 +144,7 @@ function beginDraft() {
       : null;
 }
 function captureDraft() {
+  if (root.querySelector("#domainCap:invalid")) return;
   if (current?.status !== "draft" || current.id !== draftEditor?.id) return;
   readEditor();
   draftEditor.capture(current);
@@ -157,10 +158,10 @@ window.addEventListener("online", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && current?.status === "draft") draftEditor?.flush();
 });
-async function api(path, data) {
+async function api(path, data, method = data === undefined ? "GET" : "POST") {
   if (data !== undefined) progressRevision++;
   const r = await fetch("/api" + path, {
-    method: data === undefined ? "GET" : "POST",
+    method,
     headers: data === undefined ? {} : { "Content-Type": "application/json" },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -423,7 +424,8 @@ function skeleton(layout) {
 function loadingRoute() {
   const hash = location.hash;
   if (hash.startsWith("#lists")) return "lead-list";
-  if (hash === "#inbox" || hash === "#analytics") return hash.slice(1);
+  if (hash === "#inbox" || hash === "#analytics" || hash === "#suppressions")
+    return hash.slice(1);
   if (current)
     return current.status === "draft"
       ? "campaign-detail-draft"
@@ -467,7 +469,7 @@ async function navigateSection(destination, back = false) {
     ? `#marketing/${page.slice("marketing-".length)}`
     : page === "lead-lists"
       ? "#lists"
-      : ["inbox", "analytics"].includes(page)
+      : ["inbox", "analytics", "suppressions"].includes(page)
         ? "#" + page
         : "";
   history.pushState(null, "", location.pathname + location.search + hash);
@@ -485,6 +487,7 @@ function createWorkspace(outreach) {
   root.innerHTML = `<div class="shell ${outreach ? "outreach-workspace" : ""}"><aside class="sidebar">${outreach ? `<div class="sidebar-heading"><div class="logo" aria-label="dmailio">d<span>mailio</span></div><button class="sidebar-toggle" type="button" aria-controls="workspace-nav"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/><path class="sidebar-chevron" d="m16.5 9-3 3 3 3"/></svg></button></div>` : '<div class="logo">dmailio</div>'}${outreach ? '<button class="outreach-menu" type="button" aria-expanded="false" aria-controls="workspace-nav">Меню</button>' : '<div class="subtle">Аутрич для вашей команды</div>'}<nav id="workspace-nav">${[
     ["campaigns", "Кампании", "bullhorn"],
     ["lead-lists", "Списки", "file-table"],
+    ["suppressions", "Стоп-лист", "ban"],
     ["inbox", "Инбокс", "inbox"],
     ["analytics", "Аналитика", "chart-bar"],
     ["mailboxes", "Почты", "envelope"],
@@ -662,6 +665,10 @@ async function refresh({ transition = false } = {}) {
     if (revision !== screenRevision) return;
     state = next;
     workspaceLoaded = true;
+    if (location.hash === "#suppressions") {
+      page = "suppressions";
+      current = null;
+    } else if (page === "suppressions") page = "campaigns";
     if (location.hash === "#analytics") {
       page = "analytics";
       current = null;
@@ -724,6 +731,7 @@ async function refresh({ transition = false } = {}) {
       importSession = null;
     }
     if (current) return renderCampaign();
+    if (page === "suppressions") renderSuppressions();
     if (page === "campaigns") campaigns();
     if (page === "lead-lists") renderLeadLists();
     if (page === "mailboxes") {
@@ -1339,7 +1347,11 @@ function readEditor() {
     current.mailboxIds = [
       ...document.querySelectorAll("[name=sender]:checked"),
     ].map((e) => e.value);
+    const cap = document.querySelector("#domainCap");
+    if (!cap.reportValidity())
+      throw new Error("Введите целое число от 0 до 1000");
     current.schedule = {
+      domainCap: Number(cap.value),
       start: document.querySelector("#schedule-start").value,
       end: document.querySelector("#schedule-end").value,
       timezone: document.querySelector("#timezone").value,
@@ -2523,6 +2535,8 @@ function renderCampaignTab(motion) {
     const importForm = `<p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable ? `<div id="campaign-import-controls">${importControls(true)}</div>` : ""}`;
     const showImportPanel = !hasRecipients || !editable;
     box.innerHTML = `${showImportPanel ? `<section class="panel campaign-import"><h2>Импорт контактов</h2>${importForm}</section>` : ""}<div class="panel" id="lead-browser"></div>`;
+    if (hasRecipients && current.id)
+      mountCampaignCheck(box.querySelector("#lead-browser"), true);
     mountLeads(
       box.querySelector("#lead-browser"),
       current,
@@ -2571,6 +2585,7 @@ function renderCampaignTab(motion) {
           .join("")}</div></details>`
       : "";
     box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
+    if (current.id) mountCampaignCheck(box.querySelector(".steps"), false);
     const bodyEditor = mountEditor(document.querySelector("#body"), {
       api,
       notify: notice,
@@ -2717,7 +2732,7 @@ function renderCampaignTab(motion) {
   }
   if (activeTab === "settings") {
     const s = current.schedule;
-    box.innerHTML = `<fieldset ${settingsEditable ? "" : "disabled"}><div class="panel"><p class="hint">Изменения после сохранения применяются к следующим отправкам. Кампания продолжает работать. Уже отправленные письма не меняются.</p><label>Название<input id="campaign-name" value="${escape(current.name)}"></label><h2>Отправители</h2>${state.mailboxes.length ? state.mailboxes.map((m) => `<label class="check"><input name="sender" type="checkbox" value="${m.id}" ${current.mailboxIds.includes(m.id) ? "checked" : ""}>${escape(m.email)} · ${m.verified ? "подключён" : "не проверен"}</label>`).join("") : '<p class="hint">Сначала добавьте почту в разделе «Почты».</p>'}</div><div class="panel"><h2>Расписание</h2><div class="row">${["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"].map((d, i) => `<label class="check"><input type="checkbox" name="weekday" value="${i}" ${s.days.includes(i) ? "checked" : ""}>${d}</label>`).join("")}</div><div class="grid"><label>Начиная с<input id="schedule-start" type="time" value="${s.start}"></label><label>Заканчивая в<input id="schedule-end" type="time" value="${s.end}"></label><label>Часовой пояс<input id="timezone" value="${escape(s.timezone)}"></label><label>Лимит писем кампании за 24 часа (0 — без дополнительного лимита)<input id="daily-limit" type="number" min="0" max="1000000" value="${current.dailyLimit ?? 0}"></label><label>Минимум минут между отправками с ящика<input id="interval" type="number" min="1" value="${s.interval}"></label></div><label class="check"><input id="track" type="checkbox" ${current.trackOpens ? "checked" : ""}>Отслеживать открытия</label><label class="check"><input id="track-clicks" type="checkbox" ${current.trackClicks ? "checked" : ""}>Отслеживать переходы по ссылкам</label><p class="hint">Открытие — сигнал загрузки пикселя, а не гарантия прочтения. Лимит ящика общий для всех кампаний, ручных ответов и прогрева, за последние 24 часа.</p></div></fieldset>`;
+    box.innerHTML = `<fieldset ${settingsEditable ? "" : "disabled"}><div class="panel"><p class="hint">Изменения после сохранения применяются к следующим отправкам. Кампания продолжает работать. Уже отправленные письма не меняются.</p><label>Название<input id="campaign-name" value="${escape(current.name)}"></label><h2>Отправители</h2>${state.mailboxes.length ? state.mailboxes.map((m) => `<label class="check"><input name="sender" type="checkbox" value="${m.id}" ${current.mailboxIds.includes(m.id) ? "checked" : ""}>${escape(m.email)} · ${m.verified ? "подключён" : "не проверен"}</label>`).join("") : '<p class="hint">Сначала добавьте почту в разделе «Почты».</p>'}</div><div class="panel"><h2>Расписание</h2><div class="row">${["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"].map((d, i) => `<label class="check"><input type="checkbox" name="weekday" value="${i}" ${s.days.includes(i) ? "checked" : ""}>${d}</label>`).join("")}</div><div class="grid"><label>Начиная с<input id="schedule-start" type="time" value="${s.start}"></label><label>Заканчивая в<input id="schedule-end" type="time" value="${s.end}"></label><label>Часовой пояс<input id="timezone" value="${escape(s.timezone)}"></label><label>Лимит писем кампании за 24 часа (0 — без дополнительного лимита)<input id="daily-limit" type="number" min="0" max="1000000" value="${current.dailyLimit ?? 0}"></label><label>Лимит на один домен получателя в сутки<input id="domainCap" type="number" min="0" max="1000" value="${escape(s.domainCap ?? 0)}" aria-describedby="cap-help"><span id="cap-help" class="hint">0 — без ограничения. Рекомендуется 2–3 письма в день на одну компанию, чтобы не попадать в корпоративный спам.</span></label><label>Минимум минут между отправками с ящика<input id="interval" type="number" min="1" value="${s.interval}"></label></div><label class="check"><input id="track" type="checkbox" ${current.trackOpens ? "checked" : ""}>Отслеживать открытия</label><label class="check"><input id="track-clicks" type="checkbox" ${current.trackClicks ? "checked" : ""}>Отслеживать переходы по ссылкам</label><p class="hint">Открытие — сигнал загрузки пикселя, а не гарантия прочтения. Лимит ящика общий для всех кампаний, ручных ответов и прогрева, за последние 24 часа.</p></div></fieldset>`;
   }
   if (activeTab === "results") {
     box.innerHTML = current.id
@@ -5232,6 +5247,7 @@ window.addEventListener(
   action(async (event) => {
     if (
       event.key !== "Escape" ||
+      root.querySelector("#stop-menu:popover-open") ||
       event.defaultPrevented ||
       event.isComposing ||
       event.altKey ||
@@ -5270,3 +5286,267 @@ window.addEventListener(
     await escapeNavigation;
   }),
 );
+
+function renderSuppressions() {
+  const reasons = {
+    bounce: "Отказ доставки",
+    unsubscribe: "Отписка",
+    manual: "Вручную",
+  };
+  const filters = (key, labels) =>
+    `<div class="stop-filters" role="group" aria-label="${key === "scope" ? "Тип" : "Причина"}">${Object.entries(
+      labels,
+    )
+      .map(
+        ([value, label]) =>
+          `<button data-key="${key}" value="${value}" aria-pressed="${value === "all"}">${label} <span class="badge"></span></button>`,
+      )
+      .join("")}</div>`;
+  shell(`<div class="top"><div><h1>Стоп-лист</h1><div class="hint">Заблокированные адреса и домены исключаются из всех кампаний</div></div><a href="/api/suppressions/export.csv" download>Скачать CSV</a></div>
+<form class="panel stop-add"><label>Адреса или домены, по одному в строке<textarea required rows="2" placeholder="user@company.ru&#10;@competitor.ru"></textarea></label><label>Заметка (необязательно)<input placeholder="Просил не писать"></label><button class="primary">Добавить в стоп-лист</button><output role="alert"></output></form>
+<section class="panel stop-list"><input type="search" placeholder="Поиск по адресу, домену или заметке" aria-label="Поиск по адресу, домену или заметке">${filters("scope", { all: "Все", email: "Адреса", domain: "Домены" })}${filters("reason", { all: "Все причины", ...reasons })}<div class="stop-results" aria-live="polite"></div></section>`);
+  const form = root.querySelector(".stop-add"),
+    list = root.querySelector(".stop-list"),
+    results = list.querySelector(".stop-results"),
+    search = list.querySelector("input");
+  let revision = 0,
+    timer;
+  const query = { scope: "", reason: "", limit: 50, offset: 0 };
+  function reload(delay = 0, offset = 0) {
+    clearTimeout(timer);
+    const token = ++revision;
+    query.offset = offset;
+    results.textContent = "Загружаем стоп-лист…";
+    timer = setTimeout(async () => {
+      if (!list.isConnected) return;
+      try {
+        const { items, total, counts } = await api(
+          "/suppressions?" +
+            new URLSearchParams({ ...query, q: search.value.trim() }),
+        );
+        if (token !== revision || !list.isConnected) return;
+        if (!items.length && offset)
+          return reload(0, Math.max(0, offset - query.limit));
+        for (const b of list.querySelectorAll("[data-key]"))
+          b.querySelector("span").textContent = counts[b.value];
+        results.innerHTML = items.length
+          ? `<table><thead><tr><th>Адрес или домен</th><th>Причина</th><th>Заметка</th><th>Дата добавления</th><th></th></tr></thead><tbody>${items.map((i) => `<tr><td>${escape(i.entry)} ${i.scope === "domain" ? '<span class="badge">Домен</span>' : ""}</td><td><span class="badge ${i.reason === "bounce" ? "failed" : ""}">${escape(reasons[i.reason] || i.reason)}</span></td><td>${escape(i.note || "")}</td><td>${i.created > 0 ? new Date(i.created).toLocaleDateString("ru-RU") : ""}</td><td><button data-remove="${escape(i.entry)}">Удалить</button></td></tr>`).join("")}</tbody></table>${total > query.limit ? `<div class="row"><button data-page="-1" ${offset ? "" : "disabled"}>Назад</button>${offset + 1}–${offset + items.length} из ${total}<button data-page="1" ${offset + items.length >= total ? "disabled" : ""}>Далее</button></div>` : ""}`
+          : `<p class="hint">${search.value || query.reason || query.scope ? "Нет совпадений. Измените поиск или фильтры." : "Стоп-лист пуст. Добавьте адрес или домен выше."}</p>`;
+      } catch (err) {
+        if (token === revision)
+          loadingFailure(results, err, () => reload(0, offset));
+      }
+    }, delay);
+  }
+  search.oninput = () => reload(250);
+  list.onclick = action(async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const { key, remove, page } = b.dataset;
+    if (key) {
+      query[key] = b.value === "all" ? "" : b.value;
+      for (const option of list.querySelectorAll("[data-key=" + key + "]"))
+        option.setAttribute("aria-pressed", String(b === option));
+      reload();
+    } else if (page) reload(0, query.offset + Number(page) * query.limit);
+    else if (
+      remove &&
+      confirm(`Удалить ${remove} из стоп-листа и снова разрешить отправку?`)
+    ) {
+      b.disabled = true;
+      try {
+        const result = await api(
+          "/suppressions/" + encodeURIComponent(remove),
+          undefined,
+          "DELETE",
+        );
+        if (list.isConnected) {
+          notice(result.removed ? "Запись удалена" : "Запись уже отсутствует");
+          reload(0, query.offset);
+        }
+      } finally {
+        b.disabled = false;
+      }
+    }
+  });
+  form.onsubmit = action(async (e) => {
+    e.preventDefault();
+    const [field, note, submit] = form.elements,
+      output = form.querySelector("output");
+    const entries = field.value
+      .split(/[\n,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    output.textContent = "";
+    if (!entries.length) {
+      output.textContent = "Введите адрес или домен с @";
+      field.focus();
+      return;
+    }
+    field.disabled = note.disabled = submit.disabled = true;
+    try {
+      const { added, skipped, invalid } = await api("/suppressions", {
+        entries,
+        note: note.value.trim(),
+        reason: "manual",
+      });
+      if (!form.isConnected) return;
+      field.value = invalid.join("\n");
+      if (invalid.length)
+        output.textContent =
+          "Проверьте адреса и домены (@company.ru): " + invalid.join(", ");
+      else note.value = "";
+      notice(
+        `Добавлено: ${added}. Пропущено: ${skipped}`,
+        added ? "success" : "info",
+      );
+      reload();
+    } finally {
+      field.disabled = note.disabled = submit.disabled = false;
+    }
+  });
+  reload();
+}
+
+function checkBadge(label, tone) {
+  const color =
+    {
+      high: "sent",
+      medium: "waiting",
+      low: "failed",
+      critical: "failed",
+      warn: "waiting",
+    }[tone] || "";
+  return `<span class="badge ${color}">${escape(label)}</span>`;
+}
+function healthReport({
+  counts: c,
+  issues,
+  checkedDns,
+  checkedDomains,
+  truncatedDomains,
+}) {
+  const labels = {
+    suppressed: "В стоп-листе",
+    role: "Ролевой адрес",
+    noMx: "Нет MX",
+    nullMx: "Null MX",
+    implicitMx: "Без MX (есть A)",
+    dnsUnavailable: "DNS недоступен",
+  };
+  const summary = [
+    checkBadge(
+      "В стоп-листе: " + c.suppressed,
+      c.suppressed ? "critical" : "idle",
+    ),
+    checkBadge("Ролевые: " + c.role, c.role ? "warn" : "idle"),
+  ];
+  if (checkedDns) {
+    summary.push(
+      checkBadge("Нет MX / Null MX: " + (c.noMx + c.nullMx), "idle"),
+      checkBadge("Без MX (есть A): " + c.implicitMx, "idle"),
+    );
+    if (c.dnsUnavailable)
+      summary.push(checkBadge("DNS недоступен: " + c.dnsUnavailable, "warn"));
+    summary.push(
+      "Проверено доменов: " +
+        checkedDomains +
+        (truncatedDomains ? " (частичная проверка)" : ""),
+    );
+  }
+  return [
+    summary.join(" "),
+    issues
+      .map(
+        (i) =>
+          `<p><strong>${escape(i.email)}</strong> ${i.flags.map((f) => checkBadge(labels[f] || f, i.severity)).join(" ")} ${escape(i.detail)}</p>`,
+      )
+      .join(""),
+  ];
+}
+function sequenceReport(data) {
+  const factors = (items) =>
+    items
+      .map(
+        (f) =>
+          `<p>${checkBadge(f.label + (f.delta ? ` (${f.delta > 0 ? "+" : ""}${f.delta})` : ""), f.severity)} ${escape(f.detail)}</p>`,
+      )
+      .join("");
+  const score = (i) =>
+    checkBadge(i.score == null ? "Нет оценки" : i.score + "%", i.level);
+  const senders = data.senders
+    .map(
+      (m) =>
+        `<p>${escape(m.email)} ${checkBadge(m.ok ? "Готов" : "Требует внимания", m.ok ? "high" : "critical")} ${escape(m.issues.join(", "))}</p>`,
+    )
+    .join("");
+  return [
+    score(data) + " " + escape(data.summary),
+    senders +
+      factors(data.factors) +
+      data.steps
+        .map(
+          (s, i) =>
+            `<p><strong>Шаг ${i + 1}</strong> ${score(s)} ${escape(s.subject)}</p>${factors(s.factors)}`,
+        )
+        .join(""),
+  ];
+}
+function mountCampaignCheck(anchor, health) {
+  const campaign = current;
+  const panel = document.createElement("section");
+  panel.className = "panel campaign-audit";
+  panel.innerHTML = `<div class="row"><strong>${health ? "Качество базы перед запуском" : "Доставляемость цепочки"}</strong><span role="status"></span><button type="button"></button></div><details hidden><summary>Подробнее</summary><div></div></details>`;
+  anchor.before(panel);
+  const status = panel.querySelector("[role=status]"),
+    button = panel.querySelector("button"),
+    details = panel.querySelector("details");
+  let revision = 0,
+    timer;
+  function check(mx = false, delay = 0) {
+    clearTimeout(timer);
+    const token = ++revision;
+    button.disabled = true;
+    button.textContent = mx
+      ? "Проверяем MX…"
+      : health
+        ? "Проверить MX доменов"
+        : "Проверяем…";
+    status.textContent = health && !mx ? "Загрузка…" : "";
+    details.hidden = true;
+    const valid = () =>
+      panel.isConnected && token === revision && current?.id === campaign.id;
+    timer = setTimeout(async () => {
+      if (!valid()) return;
+      try {
+        const base = "/campaigns/" + encodeURIComponent(campaign.id);
+        const data = health
+          ? await api(base + "/leads-health?checkDns=" + Number(mx))
+          : await api(base + "/deliverability", {
+              steps: current.steps,
+              mailboxes: current.mailboxIds,
+            });
+        if (!valid()) return;
+        const [summary, body] = health
+          ? healthReport(data)
+          : sequenceReport(data);
+        status.innerHTML = summary;
+        details.querySelector("div").innerHTML = body;
+        details.hidden = !body;
+        button.textContent = health ? "Проверить MX доменов" : "Обновить";
+        button.onclick = () => check(health);
+      } catch (err) {
+        if (!valid()) return;
+        status.textContent = "Проверка недоступна. " + err.message;
+        button.textContent = "Повторить";
+        button.onclick = () => check(mx);
+      } finally {
+        if (valid()) button.disabled = false;
+      }
+    }, delay);
+  }
+  if (!health) {
+    anchor.addEventListener("input", () => check(false, 600));
+  }
+  check();
+}

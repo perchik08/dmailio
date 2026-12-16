@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  externalContact,
   parseRecipients,
   renderDeliverabilityWidget,
   replyRecipients,
@@ -156,4 +157,28 @@ test("score errors offer a safe retry without submitting the message", () => {
   const loading = renderDeliverabilityWidget(null, { loading: true });
   assert.match(loading, /Проверяем письмо…/);
   assert.doesNotMatch(loading, /data-score-retry/);
+});
+
+test("stop menu ignores own and malformed addresses and resolves outgoing recipients", () => {
+  const boxes = [{ email: "Me@example.test" }];
+  assert.equal(
+    externalContact({ from: "Me <me@example.test>" }, "invalid", boxes),
+    "",
+  );
+  assert.equal(
+    externalContact(
+      { direction: "out", to: ["me@example.test", "Name <USER@company.ru>"] },
+      null,
+      boxes,
+    ),
+    "user@company.ru",
+  );
+  assert.equal(
+    externalContact(
+      { from: "person@example.test" },
+      "other@example.test",
+      boxes,
+    ),
+    "other@example.test",
+  );
 });
