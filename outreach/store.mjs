@@ -40,6 +40,7 @@ import {
   abStats,
   activeVariants,
   normalizeVariants,
+  previewVariant,
   withVariant,
 } from "./campaign-variants.mjs";
 const json = JSON.stringify;
@@ -1392,7 +1393,7 @@ export class Store {
         step,
         false,
         variables,
-        c.steps[step]?.variants?.find((v) => v.id === variantId),
+        previewVariant(c.steps[step], variantId),
       );
     } catch (error) {
       if (c.status === "draft" && isCustomVariableName(error.missingVariable))
@@ -1403,7 +1404,7 @@ export class Store {
       mail.personalVariables = [...variables].filter(isCustomVariableName);
     return mail;
   }
-  subjectOverview(id, { mailboxId, step, offset = 0 }) {
+  subjectOverview(id, { mailboxId, step, offset = 0, variantId }) {
     const campaign = this.campaignConfig(id);
     requireValue(campaign.status === "draft", "Сводка доступна в черновике");
     requireValue(
@@ -1414,6 +1415,7 @@ export class Store {
       Number.isSafeInteger(offset) && offset >= 0,
       "Некорректная страница",
     );
+    const variant = previewVariant(campaign.steps[step], variantId);
     const sender = this.mailbox(mailboxId);
     const size = 10;
     const { total } = this.db
@@ -1437,6 +1439,9 @@ export class Store {
           { ...row, fields: JSON.parse(row.fields) },
           sender,
           step,
+          false,
+          undefined,
+          variant,
         );
         const snippet = mail.plainText.replace(/\s+/gu, " ").trim();
         return {

@@ -218,17 +218,18 @@ export async function campaignScore(store, id, input, scorer) {
         if (variant) {
           const list = reports[index]?.variants ?? [];
           const existing = list.find((v) => v.id === variant.id);
-          const { score, level } = report;
+          const { subject, score, level } = report;
           if (!existing)
             list.push({
               id: variant.id,
               label: variant.label,
+              subject,
               score,
               level,
               factors,
             });
           else if (existing.score > score)
-            Object.assign(existing, { score, level, factors });
+            Object.assign(existing, { subject, score, level, factors });
           report.variants = list;
         }
         if (!reports[index] || reports[index].score > report.score)

@@ -5,6 +5,15 @@ export function activeVariants(step) {
   return step?.variants?.filter((v) => v.enabled !== false) ?? [];
 }
 
+export function previewVariant(step, variantId) {
+  if (variantId == null || (typeof variantId === "string" && !variantId.trim()))
+    return activeVariants(step)[0];
+  const variant = step?.variants?.find((v) => v.id === variantId);
+  if (!variant)
+    throw Object.assign(new Error("Вариант не найден"), { status: 404 });
+  return variant;
+}
+
 export function withVariant(step, { subject, body, format }) {
   return { ...step, subject, body, format };
 }
@@ -108,11 +117,12 @@ export function abStats(db, campaign) {
         isWinner: false,
       };
     });
-    if (variants.filter((v) => v.sent >= 5).length >= 2)
-      for (const v of variants)
+    const candidates = variants.filter((v) => v.sent >= 5);
+    if (candidates.length >= 2)
+      for (const v of candidates)
         v.isWinner =
           v.replies > 0 &&
-          variants.every(
+          candidates.every(
             (other) => other === v || v.replyRate > other.replyRate,
           );
     steps.push({ step, variants });

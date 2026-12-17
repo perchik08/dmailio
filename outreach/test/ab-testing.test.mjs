@@ -250,6 +250,10 @@ test("preview and scoring select variant content through authenticated routes", 
   const score = await json(path + "deliverability", {});
   assert.equal(score.senders.length, 1);
   const report = score.steps[0];
+  assert.deepEqual(
+    report.variants.map((v) => v.subject),
+    ["Тема A", "Тема B"],
+  );
   assert.equal(report.score, report.variants[1].score);
   assert.ok(
     report.factors.some(
@@ -307,19 +311,36 @@ test("PATCH toggles draft, live and paused steps and protects the last active va
   assert.equal(send().variant_id, "B");
 });
 
-test("GET ab-stats deduplicates engagement and replies, handles bounces, sample threshold and ties", async (t) => {
+test("preview and subject overview share variant selection and reject missing ids", async (t) => {
   const ctx = await api(t);
-  const { store, path, json } = ctx;
-  const stats = () => json(path + "ab-stats");
-  assert.deepEqual(await stats(), { steps: [] });
-  save(ctx, step("A", "B"));
-  const send = activate(ctx, 11);
-  const mails = Array.from({ length: 9 }, () => send());
-  const event = (m, kind) =>
-    store.db
-      .prepare("INSERT INTO events VALUES(?,?,?,?)")
-      .run(crypto.randomUUID(), m.id, kind, m.created);
-  const feedback = (m, kind, parent = m.message_id) =>
+  const s = step("A", "B", "C");
+  s.variants[0].enabled = false;
+  s.variants[2].subject = "Тема C {{name}}";
+  s.variants[2].body = "Начало C {{name}}";
+  save(ctx, s);
+  ctx.add("lead@x.test");
+  for (const route of ["preview", "subject-overview"]) {
+    const data = { step: 0, mailboxId: ctx.mb.id };
+    const load = async (variantId) => {
+      const result = await ctx.json(ctx.path + route, { ...data, variantId });
+      return result.rows?.[0] ?? result;
+    };
+    for (const id of [undefined, "", " "])
+      assert.equal((await load(id)).subject, "Тема B");
+    const selected = await load("C");
+    assert.equal(selected.subject, "Тема C Имя0");
+    assert.equal(selected.snippet ?? selected.body, "Начало C Имя0");
+    const bad = await ctx.request(ctx.path + route, {
+      ...data,
+      variantId: "D",
+    });
+    assert.equal(bad.status, 404);
+    assert.deepEqual(await bad.json(), { error: "Вариант не найден" });
+  }
+});
+
+function feedbackFor(store) {
+  return (m, kind, parent = m.message_id) =>
     store.db
       .prepare(
         `INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,step,kind,direction,status,recipient,subject,body,parent,created,token) VALUES(?,?,?,?,?,?,?,'in','received',?,'','',?,?,?)`,
@@ -337,6 +358,43 @@ test("GET ab-stats deduplicates engagement and replies, handles bounces, sample 
         m.created + 1000,
         crypto.randomUUID(),
       );
+}
+
+test("only qualified candidates compete for winner when C has one reply from one send", (t) => {
+  const ctx = setup(t);
+  const { store, id } = ctx;
+  const s = step("A", "B", "C");
+  s.variants[2].enabled = false;
+  save(ctx, s);
+  const send = activate(ctx, 13);
+  const mails = Array.from({ length: 12 }, () => send());
+  store.setVariantEnabled(id, 0, "C", true);
+  const feedback = feedbackFor(store);
+  for (const m of [mails[0], mails[2], send()]) feedback(m, "reply");
+  const variants = store.abStats(id).steps[0].variants;
+  assert.deepEqual(
+    variants.map((v) => [v.id, v.replies, v.sent, v.isWinner]),
+    [
+      ["A", 2, 6, true],
+      ["B", 0, 6, false],
+      ["C", 1, 1, false],
+    ],
+  );
+});
+
+test("GET ab-stats deduplicates engagement and replies, handles bounces, sample threshold and ties", async (t) => {
+  const ctx = await api(t);
+  const { store, path, json } = ctx;
+  const stats = () => json(path + "ab-stats");
+  assert.deepEqual(await stats(), { steps: [] });
+  save(ctx, step("A", "B"));
+  const send = activate(ctx, 11);
+  const mails = Array.from({ length: 9 }, () => send());
+  const event = (m, kind) =>
+    store.db
+      .prepare("INSERT INTO events VALUES(?,?,?,?)")
+      .run(crypto.randomUUID(), m.id, kind, m.created);
+  const feedback = feedbackFor(store);
   event(mails[0], "open");
   event(mails[0], "click");
   event(mails[2], "open");
