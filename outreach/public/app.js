@@ -11,12 +11,19 @@ import {
 } from "/draft-review.js";
 import {
   dayUnit,
+  selectedLetter,
+  selectVariant,
+  hasVariants,
+  syncLetter,
+  mountVariants,
+  variantToggle,
   bindOptionalVariable,
   bindPreparedLetter,
   mountScheduleCalendar,
   mountSequencePreview,
   moveSequenceStep,
   renderSequenceSidebar,
+  sidebarSubject,
   updateSequenceDelay,
 } from "/sequence.js";
 import {
@@ -1344,8 +1351,11 @@ function readEditor() {
   const title = document.querySelector("#campaign-name");
   if (title) current.name = title.value;
   if (document.querySelector("#subject")) {
-    current.steps[stepIndex].subject = document.querySelector("#subject").value;
-    current.steps[stepIndex].body = document.querySelector("#body").value;
+    const step = current.steps[stepIndex];
+    const letter = selectedLetter(step);
+    letter.subject = document.querySelector("#subject").value;
+    letter.body = document.querySelector("#body").value;
+    syncLetter(step);
   }
   document.querySelectorAll("[data-step-delay]").forEach((input) => {
     if (input.value !== "")
@@ -1387,6 +1397,9 @@ async function saveCampaign() {
     if (target.status === "draft") await draftEditor?.flush();
     const saved = await api("/campaigns", target);
     if (current?.id === target.id) {
+      saved.steps.forEach((step, i) =>
+        selectVariant(step, selectedLetter(target.steps[i])?.id),
+      );
       current = saved;
       changedCampaign = null;
     }
@@ -2571,7 +2584,8 @@ function renderCampaignTab(motion) {
       mountAudienceList(box.querySelector("#lead-browser"), current);
   }
   if (activeTab === "sequence") {
-    const s = current.steps[stepIndex] || current.steps[0];
+    const sequenceStep = current.steps[stepIndex] || current.steps[0];
+    const s = selectedLetter(sequenceStep);
     const variables = [
       ...new Set([
         ...(parsed?.headers || [
@@ -2596,7 +2610,7 @@ function renderCampaignTab(motion) {
           )
           .join("")}</div></details>`
       : "";
-    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
+    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><div class="ab-variants-bar"></div><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
     if (current.id) mountCampaignCheck(box.querySelector(".steps"), false);
     const bodyEditor = mountEditor(document.querySelector("#body"), {
       api,
@@ -2604,18 +2618,30 @@ function renderCampaignTab(motion) {
       format: s.format || "plain",
       disabled: !editable,
       onFormat: (value) => {
-        s.format = value;
+        selectedLetter(sequenceStep).format = value;
       },
       signature: true,
-      includeSignature: s.includeSignature !== false,
+      includeSignature: sequenceStep.includeSignature !== false,
       onSignature: (value) => {
-        s.includeSignature = value;
+        sequenceStep.includeSignature = value;
       },
       previewPayload: () => ({
         mailboxId: current.mailboxIds[0],
-        includeSignature: s.includeSignature !== false,
+        includeSignature: sequenceStep.includeSignature !== false,
       }),
+      onBusy: (busy) => {
+        box.querySelector(".ab-variants-bar").inert = busy;
+      },
     });
+    mountVariants(
+      box,
+      sequenceStep,
+      editable,
+      bodyEditor,
+      readEditor,
+      escape,
+      notice,
+    );
     document.querySelectorAll("[data-step]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -2679,9 +2705,7 @@ function renderCampaignTab(motion) {
         subject.focus();
       });
     subject.addEventListener("input", (event) => {
-      const text =
-        event.target.value ||
-        (stepIndex ? "Тема предыдущего письма" : "Без темы");
+      const text = sidebarSubject(sequenceStep, stepIndex, event.target.value);
       const preview = box.querySelector(
         ".sequence-card.selected .sequence-subject",
       );
@@ -2758,7 +2782,7 @@ function renderCampaignTab(motion) {
             activeTab === "results" &&
             current?.id === a.campaign
           )
-            box.innerHTML = analyticsBody(a);
+            renderCampaignReport(box, a);
         })
         .catch((e) => {
           if (box.querySelector("screen-skeleton"))
@@ -2833,6 +2857,7 @@ async function preview(
   click("preview-edit", () => {
     if (current?.id !== c.id || current.status !== "draft") return;
     editorPreviewRecipient = lead.value;
+    selectVariant(current.steps[step], variantId);
     lead.closest("dialog").close();
     activeTab = "sequence";
     stepIndex = step;
@@ -2900,11 +2925,45 @@ async function preview(
   const position = document.querySelector("#preview-position");
   const previous = document.querySelector("#preview-prev");
   const next = document.querySelector("#preview-next");
+  let variantId;
+  if (hasVariants(c.steps[step])) {
+    const variants = c.steps[step].variants;
+    const selected = selectedLetter(target.steps[step])?.id;
+    variantId =
+      variants.find((v) => v.id === selected)?.id ||
+      selectedLetter(c.steps[step]).id;
+    const picker = document.createElement("div");
+    picker.className = "ab-options ab-preview";
+    picker.setAttribute("role", "group");
+    picker.setAttribute("aria-label", "Вариант письма");
+    picker.innerHTML =
+      "Вариант " +
+      variants
+        .map(
+          (v) =>
+            `<button type="button" data-variant="${escape(v.id)}" aria-pressed="${v.id === variantId}">${escape(v.id)}</button>`,
+        )
+        .join("");
+    source.before(picker);
+    picker.onclick = (event) => {
+      const id = event.target.dataset.variant;
+      if (!id || id === variantId) return;
+      variantId = id;
+      for (const option of picker.children)
+        option.setAttribute(
+          "aria-pressed",
+          String(option.dataset.variant === id),
+        );
+      resetOverview?.();
+      update();
+    };
+  }
   const fetchMail = (leadId, selectedStep = step) =>
     api(`/campaigns/${c.id}/preview`, {
       leadId,
       mailboxId: sender.value,
       step: selectedStep,
+      ...(selectedStep === step && variantId ? { variantId } : {}),
     });
   const resetOverview =
     c.status === "draft"
@@ -2914,6 +2973,7 @@ async function preview(
             api(`/campaigns/${c.id}/subject-overview`, {
               offset,
               step,
+              variantId,
               mailboxId: sender.value,
             }),
           (id) => {
@@ -4927,6 +4987,126 @@ class DailyActivity extends HTMLElement {
   }
 }
 customElements.define("daily-activity", DailyActivity);
+const variantChanges = new Map();
+
+function renderCampaignReport(box, report, update = false) {
+  box.innerHTML = analyticsBody(report, update);
+  const anchor = box.querySelector(".analytics-steps");
+  loadVariantResults(anchor, current);
+}
+
+async function loadVariantResults(anchor, campaign) {
+  const id = campaign.id;
+  const path = "/campaigns/" + encodeURIComponent(id);
+  const valid = () =>
+    anchor.isConnected && current?.id === id && activeTab === "results";
+  let steps;
+  try {
+    if (
+      campaign.status === "draft" &&
+      draftEditor &&
+      !(await draftEditor.flush())
+    )
+      return;
+    await variantChanges.get(id);
+    if (!valid()) return;
+    ({ steps } = await api(path + "/ab-stats"));
+    if (!valid() || !Array.isArray(steps)) return;
+    steps = steps.filter((s) => Number.isInteger(s?.step) && hasVariants(s));
+    if (!steps.length) return;
+  } catch (error) {
+    if (valid() && campaign.steps.some(hasVariants))
+      notice(
+        "Не удалось загрузить результаты A/B-теста. " + error.message,
+        "error",
+      );
+    return;
+  }
+
+  const card = document.createElement("section");
+  card.className = "panel ab-results";
+  anchor.after(card);
+  const metric = (value, rate) =>
+    rate == null ? escape(value ?? "—") : `${escape(value)} (${escape(rate)}%)`;
+  function draw() {
+    card.innerHTML = `<div class="analytics-section-head"><h2>Результаты A/B-теста</h2><p class="hint">За всё время</p></div>${steps
+      .map(
+        ({ step, variants }) =>
+          `<table data-ab-step="${Number(step)}"><caption>Письмо ${Number(step) + 1}</caption>
+        <thead><tr><th>Вариант</th><th>Статус</th><th>Отправлено</th><th>Открытия</th><th>Ответы</th><th>Отказы</th><th>Действие</th></tr></thead>
+        <tbody>${variants
+          .map(
+            (v) => `<tr>
+          <th scope="row"><div class="ab-name"><span class="ab-badge">${escape(v.id)}</span><span title="${escape(v.subject)}">${escape(v.subject || "Тема предыдущего письма")}</span>${v.isWinner === true ? '<span class="badge sent">Лидер</span>' : ""}</div></th>
+          <td data-label="Статус">${v.enabled ? "Активен" : "Выключен"}</td>
+          <td data-label="Отправлено">${metric(v.sent)}</td>
+          <td data-label="Открытия">${metric(v.opens, v.openRate)}</td>
+          <td data-label="Ответы">${metric(v.replies, v.replyRate)}</td>
+          <td data-label="Отказы">${metric(v.bounced)}</td>
+          <td>${variantToggle(variants, v, escape)}</td></tr>`,
+          )
+          .join("")}</tbody>
+      </table>`,
+      )
+      .join("")}`;
+  }
+  draw();
+  card.onclick = async (event) => {
+    const button = event.target.closest("[data-toggle-variant]");
+    if (!button || button.disabled || variantChanges.has(id)) return;
+    const index = Number(button.closest("table").dataset.abStep);
+    const row = steps.find((s) => s.step === index);
+    const variant = row.variants.find(
+      (v) => v.id === button.dataset.toggleVariant,
+    );
+    const enabled = !variant.enabled;
+    const step = campaign.steps[index];
+    card.setAttribute("aria-busy", "true");
+    card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    const change = api(
+      `${path}/steps/${index}/variants/${encodeURIComponent(variant.id)}`,
+      { enabled },
+      "PATCH",
+    );
+    variantChanges.set(id, change);
+    try {
+      const result = await change;
+      if (!result.ok || !Array.isArray(result.variants))
+        throw new Error("Не удалось изменить вариант");
+      const apply = (variants) => {
+        for (const v of variants) {
+          const saved = result.variants.find((item) => item.id === v.id);
+          if (saved) v.enabled = saved.enabled;
+        }
+      };
+      apply(row.variants);
+      if (step === campaign.steps[index] && hasVariants(step)) {
+        apply(step.variants);
+        syncLetter(step);
+        if (current === campaign && campaign.status === "draft")
+          draftEditor?.acceptSavedSteps(campaign.steps);
+      }
+      if (valid())
+        notice(
+          `Вариант ${variant.id} ${enabled ? "включён" : "выключен"}`,
+          "success",
+        );
+    } catch (error) {
+      if (valid()) notice(error.message, "error");
+    } finally {
+      variantChanges.delete(id);
+      card.removeAttribute("aria-busy");
+      if (valid()) {
+        draw();
+        card
+          .querySelectorAll("table")
+          [steps.indexOf(row)].querySelectorAll("button")
+          [row.variants.indexOf(variant)].focus({ preventScroll: true });
+      }
+    }
+  };
+}
+
 function analyticsBody(a, update = false) {
   loadJournal();
   return `<section class="outreach-analytics" data-motion="${update ? "update" : "enter"}">${analyticsChart(a)}<h2 class="analytics-overview">Сводка <small>За выбранный период</small></h2><dl class="analytics-totals">${[
@@ -5107,10 +5287,7 @@ async function updateReport(button) {
         params === reportParams(id) &&
         activeTab === "results"
       )
-        document.querySelector("#campaign-content").innerHTML = analyticsBody(
-          result,
-          true,
-        );
+        renderCampaignReport(previous.parentElement, result, true);
     } else await analytics();
   } finally {
     if (current && activeTab === "results")
@@ -5682,7 +5859,7 @@ function sequenceReport(data) {
       data.steps
         .map(
           (s, i) =>
-            `<p><strong>Шаг ${i + 1}</strong> ${score(s)} ${escape(s.subject)}</p>${factors(s.factors)}`,
+            `<p><strong>Шаг ${i + 1}</strong> ${score(s)} ${escape(s.subject)}</p>${factors(s.factors || [])}${Array.isArray(s.variants) ? s.variants.map((v) => `<p>${escape(v.label || "Вариант " + v.id)} ${score(v)} ${escape(v.subject)}</p>`).join("") : ""}`,
         )
         .join(""),
   ];

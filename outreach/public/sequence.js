@@ -78,6 +78,7 @@ export function bindPreparedLetter(box, bodyEditor) {
   };
   syncVisibility();
   box.addEventListener("input", syncVisibility);
+  box.addEventListener("variantchange", syncVisibility);
   function parse() {
     const lines = note.value.trim().split(/\r?\n/);
     const title = lines
@@ -188,7 +189,20 @@ export function moveSequenceStep(steps, from, to) {
     // Keep an inherited subject explicit only when the new predecessor would change it.
     const stored = step.subject || (previous === subject ? "" : subject);
     previous = stored || previous;
-    return { ...step, subject: stored, delay: index ? steps[index].delay : 0 };
+    const movedStep = {
+      ...step,
+      subject: stored,
+      delay: index ? steps[index].delay : 0,
+    };
+    if (hasVariants(step)) {
+      movedStep.variants = step.variants.map((v) => ({
+        ...v,
+        subject: v.subject || (stored && !step.subject ? stored : ""),
+      }));
+      selectVariant(movedStep, selectedLetter(step).id);
+      syncLetter(movedStep);
+    }
+    return movedStep;
   });
 }
 
@@ -358,14 +372,23 @@ export function mountScheduleCalendar(box, getSteps, schedule) {
   });
 }
 
+export function sidebarSubject(step, index, input) {
+  const first = hasVariants(step) && step.variants.find((v) => v.enabled);
+  const subject =
+    first && first !== selectedLetter(step)
+      ? first.subject
+      : (input ?? (first || step).subject);
+  const fallback = index ? "Тема предыдущего письма" : "Без темы";
+  return (first ? first.id + ": " : "") + (subject || fallback);
+}
+
 export function renderSequenceSidebar(steps, selectedIndex, editable, escape) {
   return steps
     .map((step, index) => {
       const delay = Number(step.delay) || 0;
       const selected = index === selectedIndex;
       const number = index + 1;
-      const title =
-        step.subject || (index ? "Тема предыдущего письма" : "Без темы");
+      const title = sidebarSubject(step, index);
       const delayRow = index
         ? `<label class="step-delay"><span>Отправить через</span><input data-step-delay="${index}" aria-label="Задержка перед письмом ${number}, в днях" type="number" min="0" max="365" step="1" value="${escape(delay)}" ${editable ? "" : "disabled"}><span data-day-unit>${dayUnit(delay)}</span></label>`
         : "";
@@ -380,9 +403,153 @@ export function renderSequenceSidebar(steps, selectedIndex, editable, escape) {
           : "";
       return `${connector}<div class="sequence-card${selected ? " selected" : ""}">${delayRow}
         <button type="button" class="sequence-open" data-step="${index}" aria-label="Письмо ${number}" aria-controls="sequence-editor" aria-pressed="${selected}">
-          <span class="sequence-card-title"><span class="ui-icon ui-icon-envelope" aria-hidden="true"></span>Письмо ${number}<span class="sequence-arrow" aria-hidden="true">›</span></span>
+          <span class="sequence-card-title"><span class="ui-icon ui-icon-envelope" aria-hidden="true"></span>Письмо ${number}${variantBadge(step)}<span class="sequence-arrow" aria-hidden="true">›</span></span>
           <span class="sequence-subject" title="${escape(title)}">${escape(title)}</span>
         </button>${move}</div>`;
     })
     .join("");
+}
+
+const selectedVariants = new WeakMap();
+
+export function hasVariants(step) {
+  return Array.isArray(step?.variants) && step.variants.length >= 2;
+}
+
+function variantBadge(step) {
+  return hasVariants(step) ? '<span class="ab-badge">A/B</span>' : "";
+}
+
+export function selectVariant(step, id) {
+  if (hasVariants(step) && step.variants.some((v) => v.id === id))
+    selectedVariants.set(step, id);
+}
+
+export function selectedLetter(step) {
+  if (!hasVariants(step)) return step;
+  return (
+    step.variants.find((v) => v.id === selectedVariants.get(step)) ||
+    step.variants.find((v) => v.enabled) ||
+    step.variants[0]
+  );
+}
+
+function content({ subject, body, format }) {
+  return { subject, body, format: format || "markdown" };
+}
+
+export function syncLetter(step) {
+  const first = step.variants?.find((v) => v.enabled);
+  if (first) Object.assign(step, content(first));
+}
+
+export function variantToggle(variants, variant, escape) {
+  const last =
+    variant.enabled && variants.filter((v) => v.enabled).length === 1;
+  return `<button type="button" data-toggle-variant="${escape(variant.id)}" ${last ? 'disabled title="Оставьте хотя бы один активный вариант"' : ""}>${variant.enabled ? "Выключить" : "Включить"}</button>`;
+}
+
+export function mountVariants(
+  box,
+  step,
+  editable,
+  editor,
+  readEditor,
+  escape,
+  notify,
+) {
+  if (!editable && !hasVariants(step)) return;
+  const bar = box.querySelector(".ab-variants-bar");
+  const subject = box.querySelector("#subject");
+  const fieldset = box.querySelector("#sequence-editor fieldset");
+  const title = box.querySelector(
+    ".sequence-card.selected .sequence-card-title",
+  );
+  function draw() {
+    title.querySelector(".ab-badge")?.remove();
+    title
+      .querySelector(".sequence-arrow")
+      .insertAdjacentHTML("beforebegin", variantBadge(step));
+    if (!hasVariants(step)) {
+      bar.innerHTML =
+        '<button type="button" data-add>+ Добавить вариант B (A/B-тест)</button>';
+      return;
+    }
+    const letter = selectedLetter(step);
+    selectedVariants.set(step, letter.id);
+    bar.innerHTML = `<div class="ab-options" role="group" aria-label="Вариант письма">${step.variants
+      .map(
+        (v) =>
+          `<button type="button" data-variant="${escape(v.id)}" data-enabled="${v.enabled === true}" aria-pressed="${letter === v}">${escape(v.label)}${v.enabled ? "" : " · Выкл"}</button>`,
+      )
+      .join(
+        "",
+      )}${editable && step.variants.length < 4 ? '<button type="button" data-add>+ Вариант</button>' : ""}</div>
+    ${editable ? `<div class="ab-options">${variantToggle(step.variants, letter, escape)}<button type="button" data-remove>Удалить вариант</button></div>` : ""}`;
+  }
+  draw();
+  bar.onclick = async (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled || bar.inert) return;
+    readEditor();
+    const letter = selectedLetter(step);
+    let variants = step.variants || [];
+    let next = letter;
+    if (button.hasAttribute("data-add")) {
+      const create = (id) => ({
+        id,
+        label: "Вариант " + id,
+        ...content(letter),
+        enabled: true,
+      });
+      if (!hasVariants(step)) variants = [create("A")];
+      next = create(
+        [..."ABCD"].find((id) => !variants.some((v) => v.id === id)),
+      );
+      variants = [...variants, next];
+    } else if (button.hasAttribute("data-remove")) {
+      variants = variants.filter((v) => v !== letter);
+      next = variants.find((v) => v.enabled) || variants[0];
+      if (variants.length > 1 && !variants.some((v) => v.enabled)) {
+        notify("Сначала включите другой вариант.", "error");
+        return;
+      }
+    } else if (button.hasAttribute("data-toggle-variant")) {
+      letter.enabled = !letter.enabled;
+    } else {
+      next = variants.find((v) => v.id === button.dataset.variant);
+      if (next === letter) return;
+    }
+    if (letter !== next) {
+      bar.inert = fieldset.inert = true;
+      bar.setAttribute("aria-busy", "true");
+      try {
+        await editor.switchDocument(letter, next);
+        if (!box.isConnected) return;
+      } catch (error) {
+        notify(error.message, "error");
+        return;
+      } finally {
+        bar.inert = fieldset.inert = false;
+        bar.removeAttribute("aria-busy");
+      }
+      subject.value = next.subject;
+    }
+    if (variants.length === 1) {
+      Object.assign(step, content(next));
+      delete step.variants;
+      selectedVariants.delete(step);
+    } else {
+      step.variants = variants;
+      selectedVariants.set(step, next.id);
+      syncLetter(step);
+    }
+    draw();
+    if (button.hasAttribute("data-variant"))
+      box.dispatchEvent(new Event("variantchange"));
+    else subject.dispatchEvent(new Event("input", { bubbles: true }));
+    bar
+      .querySelector('[aria-pressed="true"], [data-add]')
+      ?.focus({ preventScroll: true });
+  };
 }
