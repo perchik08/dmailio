@@ -36,6 +36,12 @@ import {
   renderWarmupText,
 } from "./warmup-scenarios.mjs";
 
+import {
+  abStats,
+  activeVariants,
+  normalizeVariants,
+  withVariant,
+} from "./campaign-variants.mjs";
 const json = JSON.stringify;
 function sequenceDigest(steps) {
   requireValue(
@@ -51,6 +57,7 @@ function sequenceDigest(steps) {
           step.delay,
           contentFormat(step.format),
           step.includeSignature !== false,
+          ...(step.variants?.length ? [step.variants] : []),
         ]),
       ),
     )
@@ -137,6 +144,7 @@ export class Store {
       ["signature", ""],
       ["signature_format", "plain"],
       ["signature_marker", ""],
+      ["variant_id", ""],
     ])
       if (!columns.has(name))
         this.db.exec(
@@ -150,6 +158,9 @@ export class Store {
     ])
       if (!columns.has(name))
         this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS messages_campaign_step_variant ON messages(campaign_id,step,variant_id)",
+    );
     this.warmupScenarios = loadWarmupScenarios();
     if (
       !this.db
@@ -795,9 +806,11 @@ export class Store {
       body: s.body,
       delay: i ? s.delay : 0,
       format: contentFormat(s.format),
+      ...(s.variants?.length && { variants: s.variants }),
       includeSignature: s.includeSignature !== false,
     });
-    const steps = input.steps.map((s, i) => {
+    const steps = input.steps.map((inputStep, i) => {
+      const s = normalizeVariants(inputStep);
       requireValue(
         typeof s.body === "string" && s.body.length <= 100000,
         "Заполните текст письма",
@@ -849,7 +862,7 @@ export class Store {
             (l) => l.status === "pending",
           ))
             for (let step = lead.step; step < steps.length; step++)
-              this.compose({ ...previous, ...cfg }, lead, mailbox, step, true);
+              this.validateStep({ ...previous, ...cfg }, lead, mailbox, step);
       }
     }
     this.db
@@ -1321,7 +1334,46 @@ export class Store {
       .all(campaignId)
       .map(({ email: address }) => address);
   }
-  preview(id, leadId, mailboxId, step = 0) {
+  abStats(id) {
+    return abStats(this.db, this.campaignConfig(id));
+  }
+  setVariantEnabled(id, step, variantId, enabled) {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare("SELECT config,status FROM campaigns WHERE id=?")
+        .get(id);
+      const cfg = row && JSON.parse(row.config);
+      const current = cfg?.steps[step];
+      const variant = current?.variants?.find((v) => v.id === variantId);
+      if (!variant)
+        throw Object.assign(
+          new Error(current ? "Вариант не найден" : "Шаг не найден"),
+          { status: 404 },
+        );
+      requireValue(
+        typeof enabled === "boolean",
+        "Укажите enabled как логическое значение",
+      );
+      variant.enabled = enabled;
+      const [first] = activeVariants(current);
+      requireValue(first, "Нельзя отключить последний активный вариант");
+      cfg.steps[step] = withVariant(current, first);
+      if (enabled && row.status === "active") {
+        const campaign = { ...cfg, leads: this.campaign(id).leads };
+        for (const mid of cfg.mailboxIds) {
+          const mailbox = this.mailbox(mid);
+          for (const l of campaign.leads)
+            if (!this.checkSuppression(l.email))
+              this.validateStep(campaign, l, mailbox, step, [variant]);
+        }
+      }
+      this.db
+        .prepare("UPDATE campaigns SET config=? WHERE id=?")
+        .run(json(cfg), id);
+      return { ok: true, step, variants: current.variants };
+    });
+  }
+  preview(id, leadId, mailboxId, step = 0, variantId) {
     const c = this.campaign(id);
     const l = leadId ? c.leads.find((lead) => lead.id === leadId) : c.leads[0];
     requireValue(
@@ -1333,7 +1385,15 @@ export class Store {
     const variables = new Set();
     let mail;
     try {
-      mail = this.compose(c, l, this.mailbox(senderId), step, false, variables);
+      mail = this.compose(
+        c,
+        l,
+        this.mailbox(senderId),
+        step,
+        false,
+        variables,
+        c.steps[step]?.variants?.find((v) => v.id === variantId),
+      );
     } catch (error) {
       if (c.status === "draft" && isCustomVariableName(error.missingVariable))
         error.editableVariable = error.missingVariable;
@@ -1458,7 +1518,7 @@ export class Store {
               campaign.steps[index].body?.trim(),
             "Заполните тему первого письма и текст выбранного шага",
           );
-          this.compose(campaign, row, sender, index, true);
+          this.validateStep(campaign, row, sender, index);
         } catch (error) {
           issues.push({
             id: row.id,
@@ -1475,7 +1535,27 @@ export class Store {
       ...(entire && { revision }),
     };
   }
-  compose(c, l, m, step, validateOnly = false, variables) {
+  validateStep(c, l, m, step, variants = activeVariants(c.steps[step])) {
+    if (!variants.length) return this.compose(c, l, m, step, true);
+    for (const v of variants) {
+      try {
+        requireValue(
+          v.body.trim() && (step || v.subject.trim()),
+          "Заполните тему первого письма и текст каждого письма",
+        );
+        this.compose(c, l, m, step, true, undefined, v);
+      } catch (error) {
+        error.message = "Вариант " + v.id + ": " + error.message;
+        throw error;
+      }
+    }
+  }
+  compose(c, l, m, step, validateOnly = false, variables, variant) {
+    if (variant) {
+      const steps = c.steps.slice();
+      steps[step] = withVariant(steps[step], variant);
+      c = { ...c, steps };
+    }
     requireValue(c.steps[step], "Шаг не найден");
     let subject = "";
     const fallbacks = new Set();
@@ -1601,7 +1681,7 @@ export class Store {
         );
         for (const l of eligible)
           for (let i = 0; i < c.steps.length; i++)
-            this.compose(c, l, m, i, true);
+            this.validateStep(c, l, m, i);
       }
     }
     this.db.prepare("UPDATE campaigns SET status=? WHERE id=?").run(status, id);
@@ -1636,6 +1716,17 @@ export class Store {
         .all(id, high, now)
         .map((row) => [row.domain.toLowerCase(), row.n]),
     );
+  }
+  chooseVariant(c, step) {
+    const variants = activeVariants(c.steps[step]);
+    if (variants.length < 2) return variants[0];
+    const rows = this.db
+      .prepare(
+        "SELECT variant_id,count(*) n FROM messages WHERE campaign_id=? AND step=? AND direction='out' AND kind='campaign' AND status IN ('sending','sent','unknown') GROUP BY variant_id",
+      )
+      .all(c.id, step);
+    const count = (v) => rows.find((r) => r.variant_id === v.id)?.n ?? 0;
+    return variants.reduce((a, b) => (count(a) <= count(b) ? a : b));
   }
   reserve(now, healthy) {
     return this.transaction(() => {
@@ -1708,6 +1799,7 @@ export class Store {
           )
           .sort((a, b) => this.load(a, now) - this.load(b, now))[0];
         if (!mid) continue;
+        const variant = this.chooseVariant(c, l.step);
         let p;
         try {
           p = this.compose(
@@ -1715,6 +1807,9 @@ export class Store {
             { ...l, fields: JSON.parse(l.fields) },
             this.mailbox(mid),
             l.step,
+            false,
+            undefined,
+            variant,
           );
         } catch (error) {
           this.db
@@ -1744,9 +1839,10 @@ export class Store {
             kind: "campaign",
             recipient: l.email,
             subject:
-              !c.steps[l.step].subject && previous
+              !(variant ?? c.steps[l.step]).subject && previous
                 ? previous.subject
                 : p.subject,
+            variant_id: variant?.id,
             body: p.body,
             signature_marker: p.signature_marker,
             format: p.format,
@@ -1818,7 +1914,7 @@ export class Store {
     const messageId = `<${id}@${m.email.split("@")[1]}>`;
     this.db
       .prepare(
-        `INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,step,kind,direction,status,recipient,subject,body,parent,created,token,format,signature,signature_format,signature_marker,scenario_id,scenario_step,scenario_pair,scenario_source_role) VALUES(?,?,?,?,?,?,?,'out','sending',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,step,kind,direction,status,recipient,subject,body,parent,created,token,format,signature,signature_format,signature_marker,scenario_id,scenario_step,scenario_pair,scenario_source_role,variant_id) VALUES(?,?,?,?,?,?,?,'out','sending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -1842,6 +1938,7 @@ export class Store {
         v.scenario_step ?? null,
         v.scenario_pair || null,
         v.scenario_source_role || null,
+        v.variant_id ?? "",
       );
     return this.message(id);
   }

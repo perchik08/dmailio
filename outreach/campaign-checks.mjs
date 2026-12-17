@@ -1,4 +1,5 @@
 import { requireValue } from "./core.mjs";
+import { normalizeVariants, activeVariants } from "./campaign-variants.mjs";
 import { isValidEmailSyntax } from "./deliverability.mjs";
 
 const roles = new Set(
@@ -99,20 +100,23 @@ function factor({ id: code, title: label, detail, severity, delta }) {
 export async function campaignScore(store, id, input, scorer) {
   const saved = store.campaignConfig(id);
   const {
-    steps = saved.steps,
+    steps: rawSteps = saved.steps,
     mailboxes = saved.mailboxIds,
     sampleLeadId,
   } = input;
   requireValue(
-    Array.isArray(steps) &&
-      steps.length <= 20 &&
-      steps.every(
-        (s) =>
-          typeof s?.body === "string" &&
-          s.body.length <= 100000 &&
-          typeof (s.subject ?? "") === "string" &&
-          (s.subject ?? "").length <= 998,
-      ),
+    Array.isArray(rawSteps) && rawSteps.length <= 20,
+    "Проверьте шаги цепочки",
+  );
+  const steps = rawSteps.map(normalizeVariants);
+  requireValue(
+    steps.every(
+      (s) =>
+        typeof s?.body === "string" &&
+        s.body.length <= 100000 &&
+        typeof (s.subject ?? "") === "string" &&
+        (s.subject ?? "").length <= 998,
+    ),
     "Проверьте шаги цепочки",
   );
   requireValue(
@@ -141,62 +145,100 @@ export async function campaignScore(store, id, input, scorer) {
       ? store.mailbox(mailboxId)
       : { email: "", name: "", signature: "" };
     for (let index = 0; index < Math.max(steps.length, 1); index++) {
-      let mail = {},
-        failure;
-      if (steps.length) {
-        try {
-          mail = store.compose(campaign, sample, mailbox, index);
-        } catch (error) {
-          failure = {
-            code: "render",
-            label: "Ошибка подстановки",
-            detail: error.message,
-            severity: "error",
-            delta: 0,
-          };
+      const variants = activeVariants(steps[index]);
+      for (const variant of variants.length ? variants : [undefined]) {
+        let mail = {},
+          failure;
+        if (steps.length) {
+          try {
+            mail = store.compose(
+              campaign,
+              sample,
+              mailbox,
+              index,
+              false,
+              undefined,
+              variant,
+            );
+          } catch (error) {
+            failure = {
+              code: "render",
+              label: "Ошибка подстановки",
+              detail: error.message,
+              severity: "error",
+              delta: 0,
+            };
+          }
         }
+        const result = await scorer(
+          store,
+          {
+            mailboxId,
+            to: lead && steps.length ? [lead.email] : [],
+            subject: mail.subject,
+            body: mail.html || mail.plainText,
+            format: mail.html ? "html" : "plain",
+          },
+          now,
+        );
+        const senderFactors = result.factors.filter(
+          (f) => f.group === "sender",
+        );
+        if (!index && mailboxId && variant === variants[0]) {
+          const issues = senderFactors
+            .filter(
+              (f) => ["warn", "error"].includes(f.severity) || f.delta < 0,
+            )
+            .map((f) => f.title);
+          senders.push({
+            id: mailboxId,
+            email: mailbox.email,
+            ok: !issues.length,
+            issues,
+          });
+        }
+        if (!steps.length) continue;
+        for (const f of result.factors.filter((f) => f.group !== "content"))
+          global.set(f.id, factor(f));
+        const factors = result.factors
+          .filter((f) => f.group === "content")
+          .map(factor);
+        if (failure) factors.unshift(failure);
+        if (variant)
+          for (const f of factors)
+            f.label = "Вариант " + variant.id + ": " + f.label;
+        const report = {
+          index,
+          subject:
+            mail.subject ?? variant?.subject ?? steps[index].subject ?? "",
+          score: failure ? 0 : (result.score ?? 0),
+          level: failure ? "low" : result.level,
+          factors,
+        };
+        if (variant) {
+          const list = reports[index]?.variants ?? [];
+          const existing = list.find((v) => v.id === variant.id);
+          const { score, level } = report;
+          if (!existing)
+            list.push({
+              id: variant.id,
+              label: variant.label,
+              score,
+              level,
+              factors,
+            });
+          else if (existing.score > score)
+            Object.assign(existing, { score, level, factors });
+          report.variants = list;
+        }
+        if (!reports[index] || reports[index].score > report.score)
+          reports[index] = report;
       }
-      const result = await scorer(
-        store,
-        {
-          mailboxId,
-          to: lead && steps.length ? [lead.email] : [],
-          subject: mail.subject,
-          body: mail.html || mail.plainText,
-          format: mail.html ? "html" : "plain",
-        },
-        now,
-      );
-      const senderFactors = result.factors.filter((f) => f.group === "sender");
-      if (!index && mailboxId) {
-        const issues = senderFactors
-          .filter((f) => ["warn", "error"].includes(f.severity) || f.delta < 0)
-          .map((f) => f.title);
-        senders.push({
-          id: mailboxId,
-          email: mailbox.email,
-          ok: !issues.length,
-          issues,
-        });
-      }
-      if (!steps.length) continue;
-      for (const f of result.factors.filter((f) => f.group !== "content"))
-        global.set(f.id, factor(f));
-      const factors = result.factors
-        .filter((f) => f.group === "content")
-        .map(factor);
-      if (failure) factors.unshift(failure);
-      const report = {
-        index,
-        subject: mail.subject ?? steps[index].subject ?? "",
-        score: failure ? 0 : (result.score ?? 0),
-        level: failure ? "low" : result.level,
-        factors,
-      };
-      if (!reports[index] || reports[index].score > report.score)
-        reports[index] = report;
     }
   }
+  for (const report of reports)
+    if (report.variants)
+      report.factors = report.variants.flatMap((v) => v.factors);
   if (!steps.length)
     return {
       ready: false,
