@@ -5714,3 +5714,139 @@ button.diag-pill:hover {
     padding: 16px;
   }
 }
+
+.ab-variants-bar,
+.ab-options,
+.ab-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ab-variants-bar:empty {
+  display: none;
+}
+.ab-variants-bar {
+  margin-bottom: 14px;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ab-preview {
+  margin: 12px 0;
+}
+.ab-variants-bar button,
+.ab-preview button,
+.ab-results button {
+  font-size: var(--type-meta);
+  padding: 6px 10px;
+  min-height: 34px;
+  color: var(--text-muted);
+}
+.ab-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: #eef0ff;
+  color: #343c9d;
+  font-weight: 600;
+}
+.ab-options button[data-remove] {
+  border-color: transparent;
+}
+.ab-badge {
+  background: #eef0ff;
+  color: #343c9d;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: var(--type-sm);
+  font-weight: 650;
+}
+.ab-results {
+  container-type: inline-size;
+}
+.ab-results caption {
+  text-align: left;
+  font-size: var(--type-h3);
+  font-weight: 600;
+  padding: 6px 0;
+}
+.ab-results table + table {
+  margin-top: 20px;
+}
+.ab-results th,
+.ab-results td {
+  vertical-align: middle;
+  white-space: nowrap;
+  padding: 12px 8px;
+  font-size: var(--type-meta);
+}
+.ab-results tbody th {
+  border-top: 1px solid var(--line);
+}
+.ab-name {
+  flex-wrap: nowrap;
+  width: clamp(180px, 24cqi, 340px);
+}
+.ab-name [title] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ab-results td:last-child,
+.ab-results thead th:last-child {
+  text-align: right;
+}
+@container (max-width: 920px) {
+  .ab-results :is(table, caption, tbody) {
+    display: block;
+  }
+  .ab-results thead {
+    display: none;
+  }
+  .ab-results tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px;
+    margin-top: 10px;
+  }
+  .ab-results tr :is(td, th) {
+    padding: 0;
+    border: 0;
+  }
+  .ab-results th,
+  .ab-results td:last-child {
+    grid-column: 1/-1;
+  }
+  .ab-results td[data-label="Статус"] {
+    grid-column: 1/-1;
+    color: var(--text-muted);
+  }
+  .ab-results td[data-label]:not([data-label="Статус"])::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--type-sm);
+    color: var(--text-muted);
+  }
+  .ab-name,
+  .ab-results button {
+    width: 100%;
+  }
+}
+@media (max-width: 720px) {
+  .ab-options button,
+  .ab-results button {
+    min-height: 40px;
+  }
+}
+
+.ab-options [data-enabled="false"] {
+  background: #f5f6fa;
+  border-style: dashed;
+  font-weight: 400;
+}
+.ab-options button:focus-visible,
+.ab-results button:focus-visible,
+.ab-variants-bar button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
