@@ -1,3 +1,5 @@
+import { systemHealth } from "./system-health.mjs";
+import { analyticsOverview, exportResponders } from "./analytics-overview.mjs";
 import * as suppressions from "./suppressions.mjs";
 import { campaignScore, leadsHealth } from "./campaign-checks.mjs";
 import { createServer } from "node:http";
@@ -143,7 +145,15 @@ export function createApp({
       const url = new URL(req.url, origin);
       const path = url.pathname;
       const method = req.method;
-      if (path === "/healthz") return send({ ok: true });
+      const health = (details) =>
+        systemHealth(
+          store,
+          worker,
+          details,
+          url.searchParams.get("strict") === "1",
+          send,
+        );
+      if (path === "/healthz") return health(false);
       if (path.startsWith("/marketing-countdown/") && method === "GET") {
         try {
           const image = countdowns.get(path);
@@ -302,6 +312,8 @@ export function createApp({
         );
         return send({ ok: true });
       }
+      if (path === "/api/system/health" && method === "GET")
+        return health(true);
       if (path === "/api/snippets" && method === "GET")
         return send({ items: store.snippets() });
       const snippet = path.match(/^\/api\/snippets\/([^/]+)$/);
@@ -333,7 +345,7 @@ export function createApp({
           mailboxes: store.mailboxOverview(),
           campaigns: store.campaigns(),
           leadLists: store.leadLists(),
-          workerError: worker.lastError || "",
+          workerError: worker?.lastError || "",
         });
       if (
         await marketing.handle({
@@ -776,6 +788,9 @@ export function createApp({
           "/api/analytics",
           "/api/analytics.xlsx",
           "/api/analytics/journal",
+          "/api/analytics/overview",
+          "/api/analytics/responders.csv",
+          "/api/analytics/responders.xlsx",
         ].includes(path) &&
         method === "GET"
       ) {
@@ -791,6 +806,34 @@ export function createApp({
         const ranged =
           params.has("from") || params.has("to") || params.has("period");
         const range = reportRange(params);
+        if (path.endsWith("/overview") || path.includes("/responders.")) {
+          if (!ranged && since) {
+            requireValue(since < range.until, "Некорректная дата");
+            range.since = since;
+            range.days = Math.ceil((range.until - since) / 86400000);
+          }
+          const args = { campaign, since: range.since, until: range.until };
+          if (path.endsWith("/overview"))
+            return send(analyticsOverview(store, args, range.days));
+          const ext = path.endsWith(".csv") ? "csv" : "xlsx";
+          const data = await exportResponders(
+            store,
+            args,
+            params.get("status") || "all",
+            ext,
+          );
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="dmailio-responders.' + ext + '"',
+          );
+          return send(
+            data,
+            200,
+            ext === "csv"
+              ? "text/csv; charset=utf-8"
+              : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          );
+        }
         if (path.endsWith("/journal"))
           return send(activityJournal(store, campaign, range, params));
         const report = ranged
@@ -1012,15 +1055,14 @@ if (
     password: process.env.DMAILIO_PASSWORD,
     marketing,
   });
-  const timer = setInterval(() => worker.tick(), 60000);
-  timer.unref();
+  worker.start();
   app.listen(port, process.env.HOST || "127.0.0.1", () =>
     console.log(`Dmailio outreach: ${publicURL}`),
   );
   const stop = () => {
-    clearInterval(timer);
+    worker.stop();
     app.close(async () => {
-      while (worker.running)
+      while (worker.inFlight)
         await new Promise((resolve) => setTimeout(resolve, 100));
       store.close();
       await marketing.close?.();
