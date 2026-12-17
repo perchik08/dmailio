@@ -655,6 +655,20 @@ export function createApp({
       );
       if (check && method === "POST")
         return send(store.checkPersonalization(check[1], data));
+      const toggle = path.match(
+        /^\/api\/campaigns\/([^/]+)\/steps\/([^/]+)\/variants\/([^/]+)$/,
+      );
+      if (toggle && method === "PATCH")
+        return send(
+          store.setVariantEnabled(
+            toggle[1],
+            /^\d+$/.test(toggle[2]) ? Number(toggle[2]) : -1,
+            toggle[3],
+            data?.enabled,
+          ),
+        );
+      const stats = path.match(/^\/api\/campaigns\/([^/]+)\/ab-stats$/);
+      if (stats && method === "GET") return send(store.abStats(stats[1]));
       const campaign = path.match(
         /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );
@@ -727,6 +741,7 @@ export function createApp({
                 data.leadId,
                 data.mailboxId,
                 Number(data.step) || 0,
+                data.variantId,
               ),
             );
         }
@@ -909,7 +924,7 @@ export function createApp({
                 ? "Некорректный JSON"
                 : e.message || "Ошибка запроса",
           },
-          e.status === 409 ? 409 : 400,
+          [404, 409].includes(e.status) ? e.status : 400,
         );
     }
   });
