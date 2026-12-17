@@ -5928,19 +5928,20 @@ function mountCampaignCheck(anchor, health) {
 
 let responderStatus = "all";
 function funnelMarkup(f) {
+  const percent = (value) => Math.min(100, Math.max(0, Number(value) || 0));
   const stages = [
-    ["Отправлено", f.sent, 100, ""],
+    ["Отправлено", f.sent, f.sent > 0 ? 100 : 0, ""],
     [
       "Доставлено",
       f.delivered,
-      f.sent ? Math.round((f.delivered * 1000) / f.sent) / 10 : 0,
+      f.sent > 0 ? percent((f.delivered / f.sent) * 100) : 0,
       `Отказы: ${f.bounced} (${f.bounceRate}%)`,
     ],
-    ["Ответили", f.replied, f.replyRate, ""],
+    ["Ответили", f.replied, percent(f.replyRate), ""],
     [
       "Тёплые лиды",
       f.warm,
-      f.warmRate,
+      percent(f.warmRate),
       `Интересно: ${f.interested} · Созвон: ${f.call}`,
     ],
   ];
@@ -5963,8 +5964,8 @@ function funnelMarkup(f) {
           rate,
           note,
         ]) => `<div class="funnel-row"><span>${name}</span><strong>${escape(count)}</strong>
-      <progress aria-hidden="true" max="${Math.max(1, f.sent)}" value="${escape(count)}"></progress>
-      <span>${f.sent ? escape(rate) + "%" : "—"}</span><small>${escape(note)}</small></div>`,
+      <progress aria-hidden="true" max="100" value="${rate}"></progress>
+      <span>${f.sent ? Math.round(rate * 10) / 10 + "%" : "—"}</span><small>${escape(note)}</small></div>`,
       )
       .join("")}`;
 }
@@ -6001,10 +6002,28 @@ function breakdownMarkup(rows, mailbox = false) {
   }</section>`;
 }
 
+const mailboxReasonLabels = new Map([
+  ["SPAM_RBL_BLOCK", "Спам-блокировка (RBL)"],
+  ["POLICY_BLOCK", "Блокировка политикой провайдера"],
+  ["AUTH_REQUIRED", "Ошибка авторизации"],
+  ["RATE_LIMIT", "Временная пауза по лимиту"],
+]);
+
+function mailboxHealthErrors(m) {
+  const messages = [m.blockedReason, m.lastError]
+    .filter(Boolean)
+    .map((reason) => mailboxReasonLabels.get(reason) || reason);
+  return [...new Set(messages)]
+    .map((message) => `<div class="box-blocked">${escape(message)}</div>`)
+    .join("");
+}
+
 function healthMarkup({ status, worker, mailboxes: m }) {
-  const warning = status === "degraded" || m.blocked > 0;
+  const stopped = worker?.running === false;
+  const warning = stopped || status === "degraded" || m.blocked > 0;
   const issues = [];
-  if (worker?.stale) issues.push("Воркер задержался");
+  if (stopped) issues.push("Воркер остановлен");
+  else if (worker?.stale) issues.push("Воркер задержался");
   if (m.blocked) issues.push("Заблокировано ящиков: " + m.blocked);
   if (status === "degraded" && worker?.lastError) issues.push(worker.lastError);
   const label = warning
@@ -6047,7 +6066,7 @@ function mountAnalyticsExtras(params, revision) {
             (
               m,
             ) => `<div><strong>${escape(m.email)}</strong> · ${mailboxHealthLabel(m)} · Синхронизация: ${escape(date(m.lastSyncAt))}
-        ${m.lastError || m.blockedReason ? `<div class="box-blocked">${escape(m.lastError || m.blockedReason)}</div>` : ""}</div>`,
+        ${mailboxHealthErrors(m)}</div>`,
           )
           .join("") || "Нет подключённых ящиков";
     } catch {

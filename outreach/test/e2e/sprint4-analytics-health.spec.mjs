@@ -29,15 +29,16 @@ for (const width of [1440, 390]) {
         verified: true,
         enabled: true,
         blocked: true,
-        blockedReason: "Ошибка авторизации",
+        blockedReason: "SPAM_RBL_BLOCK",
       };
       let degraded = false;
+      let running = true;
       await page.route("**/api/system/health", (route) =>
         route.fulfill({
           json: {
             ok: !degraded,
             status: degraded ? "degraded" : "ok",
-            worker: { running: true, stale: degraded, lastTickAt: Date.now() },
+            worker: { running, stale: degraded, lastTickAt: Date.now() },
             mailboxes: {
               active: degraded ? 0 : 1,
               total: 1,
@@ -48,9 +49,9 @@ for (const width of [1440, 390]) {
               {
                 ...box,
                 blocked: degraded,
-                blockedReason: null,
+                blockedReason: degraded ? box.blockedReason : null,
                 lastSyncAt: Date.now(),
-                lastError: degraded ? box.blockedReason : null,
+                lastError: degraded ? "AUTH_REQUIRED" : null,
               },
             ],
           },
@@ -66,8 +67,8 @@ for (const width of [1440, 390]) {
           replied: 10,
           warm: 5,
           bounceRate: 200 / sent,
-          replyRate: 1000 / sent,
-          warmRate: 500 / sent,
+          replyRate: Math.round(10000 / (sent - 2)) / 10,
+          warmRate: Math.round(5000 / (sent - 2)) / 10,
         };
         return route.fulfill({
           json: {
@@ -87,6 +88,14 @@ for (const width of [1440, 390]) {
         /Ответили.*10/s,
         /Тёплые лиды.*5.*Интересно: 3 · Созвон: 2/s,
       ]);
+      const bars = funnel.locator("progress");
+      for (const [i, rate] of [100, 98, 10.2, 5.1].entries()) {
+        await expect(bars.nth(i)).toHaveJSProperty("max", 100);
+        await expect(bars.nth(i)).toHaveJSProperty("value", rate);
+        await expect(funnel.locator("progress + span").nth(i)).toHaveText(
+          rate + "%",
+        );
+      }
       async function exportsFor(status, filters) {
         for (const ext of ["csv", "xlsx"]) {
           const link = funnel.getByRole("link", {
@@ -108,12 +117,21 @@ for (const width of [1440, 390]) {
       await expect(tables.last()).toContainText(box.email);
       await expect(health).toContainText("Воркер активен");
       await health.locator("summary").click();
+      running = false;
+      await health.getByRole("button").click();
+      await expect(health.locator(".health-line.warning")).toContainText(
+        "Воркер остановлен",
+      );
+      await expect(health).not.toContainText("Воркер активен");
+      running = true;
       degraded = true;
       await health.getByRole("button").click();
       await expect(health.locator("summary")).toContainText(
         "Заблокировано ящиков: 1",
       );
-      await expect(health).toContainText(box.blockedReason);
+      await expect(health).toContainText("Спам-блокировка (RBL)");
+      await expect(health).toContainText("Ошибка авторизации");
+      await expect(health).not.toContainText(box.blockedReason);
       await page.evaluate(() => document.fonts.ready);
       if (process.env.SPRINT_SCREENSHOTS)
         await page.screenshot({
