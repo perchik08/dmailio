@@ -4432,6 +4432,7 @@ function reportPresets(today = iso(Date.now())) {
     ["Прошлая неделя", before(week + 7), before(week + 1)],
     ["Этот месяц", dateKey(y, m), today],
     ["Последние 30 дней", before(30), before(1)],
+    ["Последние 90 дней", before(90), before(1)],
     ["Прошлый месяц", dateKey(y, m - 1), dateKey(y, m, 0)],
     ["Этот квартал", dateKey(y, quarter), today],
     ["Прошлый квартал", dateKey(y, quarter - 3), dateKey(y, quarter, 0)],
@@ -5152,6 +5153,7 @@ async function analytics() {
   displayedReport = { data: a, params };
   if (previous?.isConnected) {
     previous.outerHTML = analyticsBody(a, true);
+    mountAnalyticsExtras(params, revision);
     const filter = root.querySelector("#analytics-filter");
     const choice = Array.from(
       filter.querySelectorAll("[data-filter-value]"),
@@ -5170,6 +5172,7 @@ async function analytics() {
   shell(
     `<div class="top analytics-header"><h1>Аналитика</h1><div class="analytics-tools"><button type="button" id="export" class="icon-button" aria-label="Экспорт JSON" title="Экспорт JSON">${icon("file-export")}</button><button type="button" id="export-xlsx" class="icon-button" aria-label="Экспорт Excel" title="Экспорт Excel">${icon("file-table")}</button>${campaignFilter("analytics-filter", campaign)}</div></div>${analyticsBody(a)}`,
   );
+  mountAnalyticsExtras(params, revision);
   bindCampaignFilter("analytics-filter", async (value) => {
     root
       .querySelector("#analytics-filter .campaign-filter-trigger")
@@ -5921,4 +5924,204 @@ function mountCampaignCheck(anchor, health) {
     anchor.addEventListener("input", () => check(false, 600));
   }
   check();
+}
+
+let responderStatus = "all";
+function funnelMarkup(f) {
+  const percent = (value) => Math.min(100, Math.max(0, Number(value) || 0));
+  const stages = [
+    ["Отправлено", f.sent, f.sent > 0 ? 100 : 0, ""],
+    [
+      "Доставлено",
+      f.delivered,
+      f.sent > 0 ? percent((f.delivered / f.sent) * 100) : 0,
+      `Отказы: ${f.bounced} (${f.bounceRate}%)`,
+    ],
+    ["Ответили", f.replied, percent(f.replyRate), ""],
+    [
+      "Тёплые лиды",
+      f.warm,
+      percent(f.warmRate),
+      `Интересно: ${f.interested} · Созвон: ${f.call}`,
+    ],
+  ];
+  return `<div class="analytics-section-head"><h2>Воронка ответов</h2>
+    <div class="responder-tools" role="group" aria-label="Экспорт ответивших">
+      <select aria-label="Статус ответивших">
+        <option value="all">Все ответившие</option>
+        <option value="warm">Только тёплые (Интересно + Созвон)</option>
+        <option value="interested">Интересно</option>
+        <option value="call">Созвон</option>
+        <option value="later">Позже</option>
+      </select>
+      <a download data-format="csv">Экспорт CSV</a><a download data-format="xlsx">Экспорт XLSX</a>
+    </div></div>
+    ${stages
+      .map(
+        ([
+          name,
+          count,
+          rate,
+          note,
+        ]) => `<div class="funnel-row"><span>${name}</span><strong>${escape(count)}</strong>
+      <progress aria-hidden="true" max="100" value="${rate}"></progress>
+      <span>${f.sent ? Math.round(rate * 10) / 10 + "%" : "—"}</span><small>${escape(note)}</small></div>`,
+      )
+      .join("")}`;
+}
+
+function mailboxHealthLabel(m) {
+  if (m.blocked) return '<span class="box-blocked">Заблокирован</span>';
+  if (!m.enabled) return "Выключен";
+  if (!m.verified) return "Не проверен";
+  if (new Date(m.pausedUntil) > new Date()) return "На паузе";
+  return '<span class="box-active">Активен</span>';
+}
+
+function breakdownMarkup(rows, mailbox = false) {
+  const title = mailbox ? "По почтовым ящикам" : "По кампаниям";
+  const metrics = [
+    ["Отправлено", "sent"],
+    ["Отказы", "bounced", "bounceRate"],
+    ["Ответы", "replied", "replyRate"],
+    ["Тёплых", "warm", mailbox ? null : "warmRate"],
+  ];
+  return `<section class="panel breakdown"><h2>${title}</h2>${
+    !rows.length
+      ? '<p class="hint">За выбранный период данных нет.</p>'
+      : `<table aria-label="${title}"><thead><tr><th>${mailbox ? "Ящик" : "Кампания"}</th><th>Статус</th>${metrics.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead>
+    <tbody>${rows
+      .map(
+        (
+          r,
+        ) => `<tr><td><button data-open-${mailbox ? "box" : "campaign"}="${escape(r.id)}">${escape(mailbox ? r.email : r.name)}</button></td>
+    <td>${mailbox ? mailboxHealthLabel(r) : campaignBadge(r.status)}</td>
+    ${metrics.map(([label, key, rate]) => `<td data-label="${label}">${escape(r[key])}${rate ? ` <span>(${escape(r[rate])}%)</span>` : ""}</td>`).join("")}</tr>`,
+      )
+      .join("")}</tbody></table>`
+  }</section>`;
+}
+
+const mailboxReasonLabels = new Map([
+  ["SPAM_RBL_BLOCK", "Спам-блокировка (RBL)"],
+  ["POLICY_BLOCK", "Блокировка политикой провайдера"],
+  ["AUTH_REQUIRED", "Ошибка авторизации"],
+  ["RATE_LIMIT", "Временная пауза по лимиту"],
+]);
+
+function mailboxHealthErrors(m) {
+  const messages = [m.blockedReason, m.lastError]
+    .filter(Boolean)
+    .map((reason) => mailboxReasonLabels.get(reason) || reason);
+  return [...new Set(messages)]
+    .map((message) => `<div class="box-blocked">${escape(message)}</div>`)
+    .join("");
+}
+
+function healthMarkup({ status, worker, mailboxes: m }) {
+  const stopped = worker?.running === false;
+  const warning = stopped || status === "degraded" || m.blocked > 0;
+  const issues = [];
+  if (stopped) issues.push("Воркер остановлен");
+  else if (worker?.stale) issues.push("Воркер задержался");
+  if (m.blocked) issues.push("Заблокировано ящиков: " + m.blocked);
+  if (status === "degraded" && worker?.lastError) issues.push(worker.lastError);
+  const label = warning
+    ? issues.join(" · ") || "Сервис работает с перебоями"
+    : worker
+      ? "Воркер активен · последний цикл " + date(worker.lastTickAt)
+      : "Сервис работает";
+  return `<span class="health-line ${warning ? "warning" : ""}">${escape(label)} · Ящиков активно: ${escape(m.active)}/${escape(m.total)}</span>`;
+}
+
+function mountAnalyticsExtras(params, revision) {
+  const dashboard = root.querySelector(
+    ".analytics-header + .outreach-analytics",
+  );
+  const currentScreen = () =>
+    dashboard.isConnected && revision === screenRevision;
+  const query = new URLSearchParams(params);
+  query.delete("period");
+  dashboard.querySelector(".analytics-overview").insertAdjacentHTML(
+    "beforebegin",
+    `
+    <details class="panel system-health"><summary><span class="sr-only">Состояние системы и воркера. </span><span role="status">Проверяем состояние системы…</span></summary>
+    <div class="health-list"></div><button disabled>Обновить статус</button></details>
+    <section class="panel response-funnel">Загружаем воронку…</section>`,
+  );
+  const health = dashboard.querySelector(".system-health");
+  const refresh = health.querySelector("button");
+  const summary = health.querySelector("[role=status]");
+  const list = health.querySelector(".health-list");
+  async function loadHealth() {
+    refresh.disabled = true;
+    summary.textContent = "Проверяем состояние системы…";
+    try {
+      const data = await api("/system/health");
+      if (!currentScreen()) return;
+      summary.innerHTML = healthMarkup(data);
+      list.innerHTML =
+        data.mailboxesList
+          .map(
+            (
+              m,
+            ) => `<div><strong>${escape(m.email)}</strong> · ${mailboxHealthLabel(m)} · Синхронизация: ${escape(date(m.lastSyncAt))}
+        ${mailboxHealthErrors(m)}</div>`,
+          )
+          .join("") || "Нет подключённых ящиков";
+    } catch {
+      if (!currentScreen()) return;
+      summary.textContent = "Не удалось проверить состояние системы";
+      list.replaceChildren();
+    } finally {
+      if (currentScreen()) refresh.disabled = false;
+    }
+  }
+  refresh.onclick = loadHealth;
+  void loadHealth();
+  const funnel = dashboard.querySelector(".response-funnel");
+  async function loadOverview() {
+    funnel.textContent = "Загружаем воронку…";
+    try {
+      const data = await api("/analytics/overview?" + query);
+      if (!currentScreen()) return;
+      funnel.innerHTML = funnelMarkup(data.funnel);
+      const select = funnel.querySelector("select");
+      select.value = responderStatus;
+      select.onchange = () => {
+        responderStatus = select.value;
+        const filters = new URLSearchParams(query);
+        filters.set("status", responderStatus);
+        for (const link of funnel.querySelectorAll("[data-format]"))
+          link.href =
+            "/api/analytics/responders." + link.dataset.format + "?" + filters;
+      };
+      select.onchange();
+      dashboard
+        .querySelector(".analytics-steps")
+        .insertAdjacentHTML(
+          "beforebegin",
+          (query.get("campaign") ? "" : breakdownMarkup(data.byCampaign)) +
+            breakdownMarkup(data.byMailbox, true),
+        );
+      for (const button of dashboard.querySelectorAll(".breakdown button")) {
+        button.onclick = action(async () => {
+          history.pushState(null, "", location.pathname + location.search);
+          if (button.dataset.openCampaign)
+            return openInboxCampaign(button.dataset.openCampaign);
+          page = "mailboxes";
+          detailTrail.length = 0;
+          mailboxDetailId = button.dataset.openBox;
+          mailboxDetailTab = "stats";
+          await renderMailboxDetail();
+        });
+      }
+    } catch {
+      if (!currentScreen()) return;
+      funnel.innerHTML =
+        "Не удалось загрузить воронку и разбивку. <button>Повторить</button>";
+      funnel.querySelector("button").onclick = loadOverview;
+    }
+  }
+  void loadOverview();
 }
