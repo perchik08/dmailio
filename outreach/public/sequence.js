@@ -372,14 +372,23 @@ export function mountScheduleCalendar(box, getSteps, schedule) {
   });
 }
 
+export function sidebarSubject(step, index, input) {
+  const first = hasVariants(step) && step.variants.find((v) => v.enabled);
+  const subject =
+    first && first !== selectedLetter(step)
+      ? first.subject
+      : (input ?? (first || step).subject);
+  const fallback = index ? "Тема предыдущего письма" : "Без темы";
+  return (first ? first.id + ": " : "") + (subject || fallback);
+}
+
 export function renderSequenceSidebar(steps, selectedIndex, editable, escape) {
   return steps
     .map((step, index) => {
       const delay = Number(step.delay) || 0;
       const selected = index === selectedIndex;
       const number = index + 1;
-      const title =
-        step.subject || (index ? "Тема предыдущего письма" : "Без темы");
+      const title = sidebarSubject(step, index);
       const delayRow = index
         ? `<label class="step-delay"><span>Отправить через</span><input data-step-delay="${index}" aria-label="Задержка перед письмом ${number}, в днях" type="number" min="0" max="365" step="1" value="${escape(delay)}" ${editable ? "" : "disabled"}><span data-day-unit>${dayUnit(delay)}</span></label>`
         : "";

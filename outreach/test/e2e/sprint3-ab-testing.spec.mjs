@@ -86,6 +86,29 @@ for (const width of [1440, 390]) {
           },
         });
       });
+      const overviews = [];
+      await page.route("**" + path + "/subject-overview", (r) => {
+        expect(r.request().method()).toBe("POST");
+        const { variantId, step, offset } = r.request().postDataJSON();
+        overviews.push(variantId);
+        const v = campaign.steps[step].variants.find(
+          (item) => item.id === variantId,
+        );
+        return r.fulfill({
+          json: {
+            offset,
+            size: 10,
+            total: 1,
+            rows: [
+              {
+                ...campaign.leads[0],
+                subject: v.subject,
+                snippet: v.body.replace(/<[^>]*>/g, ""),
+              },
+            ],
+          },
+        });
+      });
       const previews = [];
       await page.route("**" + path + "/preview", (r) => {
         const { variantId, step } = r.request().postDataJSON();
@@ -166,6 +189,14 @@ for (const width of [1440, 390]) {
       await expect(bar.getByText("Выключить")).toBeDisabled();
       await tab("B").click();
       await bar.getByText("Включить").click();
+      const sidebar = page.locator(".sequence-card.selected .sequence-subject");
+      await expect(sidebar).toHaveText("A: Встреча в июне");
+      await tab("A").click();
+      await bar.getByText("Выключить").click();
+      await expect(sidebar).toHaveText("B: Приглашение на встречу");
+      await bar.getByText("Включить").click();
+      await tab("B").click();
+      await expect(sidebar).toHaveText("A: Встреча в июне");
       await inspect("editor", bar);
       await expect(page.locator(".campaign-audit details")).toContainText(
         "87%",
@@ -176,11 +207,31 @@ for (const width of [1440, 390]) {
       );
       expect(campaign.steps[0].subject).toBe("Встреча в июне");
       expect(campaign.steps[0].body).toContain("Текст первого письма");
+      const overview = page.locator("#subject-overview");
+      const summary = overview.locator("summary");
+      await summary.click();
+      await expect(overview.locator("strong")).toHaveText(
+        "Приглашение на встречу",
+      );
       await page.locator(".ab-preview [data-variant=A]").click();
       await expect(page.locator("#preview-text h3")).toHaveText(
         "Встреча в июне",
       );
-      expect(previews).toEqual(["B", "A"]);
+      await expect(overview.locator("strong")).toHaveText("Встреча в июне");
+      await expect(overview.locator("li span")).toHaveText(
+        "Текст первого письма",
+      );
+      await inspect("overview", overview);
+      await summary.click();
+      await page.locator(".ab-preview [data-variant=B]").click();
+      await expect(page.locator("#preview-text h3")).toHaveText(
+        "Приглашение на встречу",
+      );
+      expect(overviews).toEqual(["B", "A"]);
+      await summary.click();
+      await expect(overview.locator("li span")).toHaveText("Второе письмо");
+      expect(overviews).toEqual(["B", "A", "B"]);
+      expect(previews).toEqual(["B", "A", "B"]);
       await page.keyboard.press("Escape");
       await page.locator("[data-tab=results]").click();
       const card = page.locator(".ab-results");
@@ -199,6 +250,7 @@ for (const width of [1440, 390]) {
       await expect(body).toHaveText("Второе письмо");
       await bar.getByText("Удалить вариант").click();
       await expect(bar.locator("[data-add]")).toBeVisible();
+      await expect(sidebar).toHaveText("Встреча в июне");
       await expect(body).toHaveText("Текст первого письма");
       await expect.poll(() => campaign.steps[0].variants).toBeUndefined();
       expect(errors).toEqual([]);

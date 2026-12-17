@@ -23,6 +23,7 @@ import {
   mountSequencePreview,
   moveSequenceStep,
   renderSequenceSidebar,
+  sidebarSubject,
   updateSequenceDelay,
 } from "/sequence.js";
 import {
@@ -2704,13 +2705,7 @@ function renderCampaignTab(motion) {
         subject.focus();
       });
     subject.addEventListener("input", (event) => {
-      const text =
-        (hasVariants(sequenceStep) &&
-        sequenceStep.variants.find((v) => v.enabled) !==
-          selectedLetter(sequenceStep)
-          ? sequenceStep.subject
-          : event.target.value) ||
-        (stepIndex ? "Тема предыдущего письма" : "Без темы");
+      const text = sidebarSubject(sequenceStep, stepIndex, event.target.value);
       const preview = box.querySelector(
         ".sequence-card.selected .sequence-subject",
       );
@@ -2959,6 +2954,7 @@ async function preview(
           "aria-pressed",
           String(option.dataset.variant === id),
         );
+      resetOverview?.();
       update();
     };
   }
@@ -2977,6 +2973,7 @@ async function preview(
             api(`/campaigns/${c.id}/subject-overview`, {
               offset,
               step,
+              variantId,
               mailboxId: sender.value,
             }),
           (id) => {
