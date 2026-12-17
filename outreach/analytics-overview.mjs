@@ -14,21 +14,48 @@ const labels = {
 const warm = (status) => status === "interested" || status === "call";
 const date = (time) => new Date(time).toISOString().slice(0, 10);
 
-// Use the last reply in the window for attribution, but the current conversation label.
+// Count each send once, even if its provider returns several delivery notices.
+const cohort = `WITH cohort AS (
+ SELECT s.message_id,s.mailbox_id,s.campaign_id,s.lead_id,coalesce(s.sent,s.created) sent_at,
+   EXISTS(SELECT 1 FROM messages b WHERE b.direction='in' AND b.kind='bounce'
+     AND b.mailbox_id=s.mailbox_id AND b.parent=s.message_id) bounced
+ FROM messages s
+ WHERE s.kind='campaign' AND s.direction='out' AND s.status='sent'
+   AND s.campaign_id IS NOT NULL AND ($campaign='' OR s.campaign_id=$campaign)
+   AND coalesce(s.sent,s.created)>=$since AND coalesce(s.sent,s.created)<$until
+) `;
+
+// Outcomes follow the selected sends, including replies received after the window.
+// Only fall back to the campaign lead when there is no explicit parent.
+const cohortReplies = `${cohort}, replies AS (
+ SELECT m.id,m.created,m.mailbox_id,s.lead_id lead,m.rowid seq
+ FROM cohort s JOIN messages m ON m.mailbox_id=s.mailbox_id AND m.parent=s.message_id
+ WHERE NOT s.bounced AND m.direction='in' AND m.kind='reply'
+ UNION ALL
+ SELECT m.id,m.created,m.mailbox_id,m.lead_id,m.rowid
+ FROM messages m WHERE m.direction='in' AND m.kind='reply' AND coalesce(m.parent,'')=''
+   AND EXISTS(SELECT 1 FROM cohort s WHERE NOT s.bounced AND s.lead_id=m.lead_id
+     AND s.mailbox_id=m.mailbox_id AND s.campaign_id=m.campaign_id AND s.sent_at<=m.created)
+)`;
+
+// Exports still select by reply date, independently of the send date.
+const exportReplies = `WITH replies AS (
+ SELECT m.id,m.created,m.mailbox_id,coalesce(m.lead_id,p.lead_id) lead,m.rowid seq
+ FROM messages m LEFT JOIN messages p ON p.mailbox_id=m.mailbox_id AND p.message_id=m.parent AND p.direction='out' AND p.kind='campaign'
+ WHERE m.direction='in' AND m.kind='reply' AND m.created >= $since AND m.created < $until
+ AND ($campaign='' OR coalesce(m.campaign_id,p.campaign_id)=$campaign))`;
+
 function* responders(store, args, details = false) {
   const rows = store.db
     .prepare(
-      `WITH ranked AS (
- SELECT m.id,m.created,m.mailbox_id,coalesce(m.lead_id,p.lead_id) lead,
- row_number() OVER(PARTITION BY coalesce(m.lead_id,p.lead_id) ORDER BY m.created DESC,m.rowid DESC) position
- FROM messages m LEFT JOIN messages p ON p.mailbox_id=m.mailbox_id AND p.message_id=m.parent AND p.direction='out' AND p.kind='campaign'
- WHERE m.direction='in' AND m.kind='reply' AND m.created >= $since AND m.created < $until
- AND ($campaign='' OR coalesce(m.campaign_id,p.campaign_id)=$campaign))
+      `${details ? exportReplies : cohortReplies}, ranked AS (
+ SELECT *,row_number() OVER(PARTITION BY lead ORDER BY created DESC,seq DESC) position
+ FROM replies)
  SELECT r.*,l.campaign_id,t.status,f.id inboxId
  ${details ? ",l.email,l.fields,m.subject,m.body,c.name,b.email mailbox" : ""}
  FROM ranked r JOIN leads l ON l.id=r.lead
  LEFT JOIN thread_status t ON t.lead_id=l.id
- LEFT JOIN full_inbox_messages f ON f.legacy_id=r.id
+ LEFT JOIN (SELECT legacy_id,min(id) id FROM full_inbox_messages WHERE legacy_id IS NOT NULL GROUP BY legacy_id) f ON f.legacy_id=r.id
  ${details ? "JOIN messages m ON m.id=r.id JOIN campaigns c ON c.id=l.campaign_id JOIN mailboxes b ON b.id=r.mailbox_id" : ""}
  WHERE r.position=1 ORDER BY r.created DESC,r.id`,
     )
@@ -82,9 +109,26 @@ export function analyticsOverview(store, args, days) {
   );
   const boxes = new Map(
     mailboxDetails(store).map(
-      ({ id, email, enabled, verified, blocked, blockedReason }) => [
+      ({
         id,
-        { id, email, enabled, verified, blocked, blockedReason, ...counts() },
+        email,
+        enabled,
+        verified,
+        blocked,
+        blockedReason,
+        pausedUntil,
+      }) => [
+        id,
+        {
+          id,
+          email,
+          enabled,
+          verified,
+          blocked,
+          blockedReason,
+          pausedUntil,
+          ...counts(),
+        },
       ],
     ),
   );
@@ -95,10 +139,8 @@ export function analyticsOverview(store, args, days) {
   ];
   const events = store.db
     .prepare(
-      `SELECT campaign_id,mailbox_id,sum(direction='out') sent,sum(direction='in') bounced
- FROM messages WHERE campaign_id IS NOT NULL AND ($campaign='' OR campaign_id=$campaign)
- AND ((kind='campaign' AND direction='out' AND status='sent' AND coalesce(sent,created)>=$since AND coalesce(sent,created)<$until)
- OR (kind='bounce' AND direction='in' AND created>=$since AND created<$until))
+      `${cohort} SELECT campaign_id,mailbox_id,count(*) sent,sum(bounced) bounced
+ FROM cohort
  GROUP BY campaign_id,mailbox_id`,
     )
     .all(args);

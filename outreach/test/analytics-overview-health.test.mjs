@@ -7,8 +7,7 @@ import { Worker } from "../worker.mjs";
 import { createApp } from "../server.mjs";
 
 const range = "from=2026-12-01&to=2026-12-01";
-async function setup(t, worker) {
-  const store = new Store(":memory:", "a".repeat(64));
+async function setup(t, worker, store = new Store(":memory:", "a".repeat(64))) {
   const { db } = store;
   const password = "test-only-password";
   const publicURL = "http://localhost";
@@ -80,8 +79,11 @@ function seed({ db }) {
     add("campaign", true);
     add("reply");
     if (!i) {
-      add("campaign", true);
-      add("bounce");
+      const failed = add("campaign", true);
+      db.prepare("UPDATE messages SET parent=? WHERE id=?").run(
+        failed,
+        add("bounce"),
+      );
       add("campaign", true, now - 86400000);
       add("warmup", true);
       add("warmup");
@@ -98,6 +100,12 @@ function seed({ db }) {
 test("overview counts distinct replies and actual sends within UTC days", async (t) => {
   const { store, get, request } = await setup(t);
   seed(store);
+  const pause = Date.now() + 60000;
+  store.db
+    .prepare(
+      "INSERT INTO mailbox_dispatch_policy(mailbox_id,paused_until) VALUES('n',?)",
+    )
+    .run(pause);
   assert.equal((await request("/api/analytics/overview")).status, 401);
   const path = "analytics/overview?" + range;
   const result = await (await get(path)).json();
@@ -117,6 +125,7 @@ test("overview counts distinct replies and actual sends within UTC days", async 
     warmRate: 33.3,
   });
   assert.equal(result.days, 1);
+  assert.equal(result.byMailbox.find((m) => m.id === "n").pausedUntil, pause);
   assert.deepEqual(
     result.byCampaign.map((r) => [r.id, r.sent, r.replied, r.warm]),
     [
@@ -139,6 +148,89 @@ test("overview counts distinct replies and actual sends within UTC days", async 
     await get("analytics/overview?from=2026-12-02&to=2026-12-02")
   ).json();
   assert.equal(empty.funnel.replyRate, 0);
+});
+test("late replies and repeated bounces belong only to their original send cohort", async (t) => {
+  const { store, get } = await setup(t);
+  const { db } = store;
+  const now = Date.UTC(2026, 11, 1, 12);
+  const add =
+    db.prepare(`INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,kind,direction,status,parent,recipient,subject,body,created,token)
+ VALUES($id,$id,'m','a',$lead,$kind,$dir,$status,$parent,'user@example.org','s','b',$time,$id)`);
+  for (let i = 0; i < 4; i++) {
+    const lead = "l" + i;
+    db.prepare(
+      "INSERT INTO leads(id,campaign_id,email,fields) VALUES(?,'a',?,'{}')",
+    ).run(lead, lead + "@example.org");
+    store.label(lead, "call");
+    add.run({
+      id: "s" + i,
+      lead,
+      kind: "campaign",
+      dir: "out",
+      status: "sent",
+      parent: null,
+      time: i < 3 ? now - 86400000 : now,
+    });
+    if (i < 3)
+      add.run({
+        id: "r" + i,
+        lead,
+        kind: "reply",
+        dir: "in",
+        status: "received",
+        parent: "s" + i,
+        time: now,
+      });
+  }
+  const read = async (query) =>
+    (await get("analytics/overview?" + query)).json();
+  const current = await read(range);
+  for (const row of [
+    current.funnel,
+    ...current.byCampaign,
+    ...current.byMailbox,
+  ]) {
+    assert.equal(row.sent, 1);
+    assert.equal(row.replied, 0);
+    assert.equal(row.warm, 0);
+    assert.equal(row.replyRate, 0);
+  }
+  const previous = "from=2026-11-30&to=2026-11-30";
+  assert.equal((await read(previous)).funnel.replied, 3);
+  for (const id of ["b1", "b2"])
+    add.run({
+      id,
+      lead: "l0",
+      kind: "bounce",
+      dir: "in",
+      status: "received",
+      parent: "s0",
+      time: now,
+    });
+  assert.equal((await read(range)).funnel.bounced, 0);
+  const old = await read(previous);
+  for (const row of [old.funnel, ...old.byCampaign, ...old.byMailbox]) {
+    assert.equal(row.bounced, 1);
+    assert.equal(row.delivered, 2);
+    assert.equal(row.replied, 2);
+    assert.equal(row.replyRate, 100);
+  }
+  assert.equal(old.funnel.warmRate, 100);
+});
+test("stopping the worker degrades strict health", async (t) => {
+  const store = new Store(":memory:", "a".repeat(64));
+  const worker = new Worker(store, {});
+  const { request } = await setup(t, worker, store);
+  worker.start();
+  t.after(() => worker.stop());
+  assert.equal((await request("/healthz?strict=1")).status, 200);
+  worker.stop();
+  const res = await request("/healthz?strict=1");
+  assert.equal(res.status, 503);
+  const health = await res.json();
+  assert.equal(health.status, "degraded");
+  assert.equal(health.worker.running, false);
+  assert.equal((await request("/healthz")).status, 200);
 });
 test("responders CSV escapes formulas and workbook preserves native text and notes", async (t) => {
   const { store, get, request } = await setup(t);

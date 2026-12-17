@@ -34,7 +34,10 @@ export function systemHealth(store, worker, privateView, strict, send) {
         stale: state.stale,
       }
     : null;
-  const degraded = monitor?.stale || monitor?.consecutiveErrors >= 3;
+  const degraded =
+    monitor?.running === false ||
+    monitor?.stale ||
+    monitor?.consecutiveErrors >= 3;
   const now = Date.now();
   const mailboxes = { total: list.length, active: 0, blocked: 0, paused: 0 };
   for (const m of list) {
