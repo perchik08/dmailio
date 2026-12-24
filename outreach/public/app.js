@@ -430,23 +430,21 @@ customElements.define("screen-skeleton", ScreenSkeleton);
 function skeleton(layout) {
   return `<screen-skeleton layout="${layout}"></screen-skeleton>`;
 }
+const sectionsWithHash = new Set([
+  "inbox",
+  "analytics",
+  "suppressions",
+  "notifications",
+  "mailboxes",
+]);
 function loadingRoute() {
-  const hash = location.hash;
-  if (hash.startsWith("#lists")) return "lead-list";
-  if (
-    hash === "#inbox" ||
-    hash === "#analytics" ||
-    hash === "#suppressions" ||
-    hash === "#notifications"
-  )
-    return hash.slice(1);
+  if (location.hash.startsWith("#lists")) return "lead-list";
   if (current)
     return current.status === "draft"
       ? "campaign-detail-draft"
       : "campaign-detail";
   if (mailboxDetailId) return "mailbox-detail";
-  if (page === "mailboxes") return "mailboxes";
-  return "campaign-list";
+  return sectionsWithHash.has(page) ? page : "campaign-list";
 }
 let screenRevision = 0;
 function loadingFailure(node, err, retry) {
@@ -484,7 +482,7 @@ async function navigateSection(destination, back = false) {
     ? `#marketing/${page.slice("marketing-".length)}`
     : page === "lead-lists"
       ? "#lists"
-      : ["inbox", "analytics", "suppressions", "notifications"].includes(page)
+      : sectionsWithHash.has(page)
         ? "#" + page
         : "";
   history.pushState(null, "", location.pathname + location.search + hash);
@@ -664,9 +662,17 @@ function login() {
     await refresh({ transition: true });
   });
 }
-async function refresh({ transition = false } = {}) {
+async function refresh({ transition = false, hashChanged = false } = {}) {
   const revision = ++screenRevision;
   progressRevision++;
+  const hash = location.hash.slice(1);
+  const section =
+    hash === "campaigns" || sectionsWithHash.has(hash) ? hash : null;
+  if (hashChanged || (section && section !== page)) {
+    page = section || "campaigns";
+    current = null;
+    mailboxDetailId = "";
+  }
   if (transition && !location.hash.startsWith("#marketing/"))
     beginScreenLoad(loadingRoute(), revision);
   else clearTimeout(screenLoadingTimer);
@@ -681,19 +687,6 @@ async function refresh({ transition = false } = {}) {
     if (revision !== screenRevision) return;
     state = next;
     workspaceLoaded = true;
-    if (["#suppressions", "#notifications"].includes(location.hash)) {
-      page = location.hash.slice(1);
-      current = null;
-    } else if (["suppressions", "notifications"].includes(page))
-      page = "campaigns";
-    if (location.hash === "#analytics") {
-      page = "analytics";
-      current = null;
-    }
-    if (location.hash === "#inbox") {
-      page = "inbox";
-      current = null;
-    }
     if (location.hash.startsWith("#marketing/")) {
       current = null;
       page = location.hash.startsWith("#marketing/senders")
@@ -776,8 +769,9 @@ window.addEventListener(
       );
       return;
     }
+    if (current?.status === "draft") await draftEditor?.flush();
     clearNotice();
-    return refresh({ transition: true });
+    return refresh({ transition: true, hashChanged: true });
   }),
 );
 let progressBusy = false;
@@ -6106,7 +6100,12 @@ function mountAnalyticsExtras(params, revision) {
         );
       for (const button of dashboard.querySelectorAll(".breakdown button")) {
         button.onclick = action(async () => {
-          history.pushState(null, "", location.pathname + location.search);
+          const hash = button.dataset.openBox ? "#mailboxes" : "";
+          history.pushState(
+            null,
+            "",
+            location.pathname + location.search + hash,
+          );
           if (button.dataset.openCampaign)
             return openInboxCampaign(button.dataset.openCampaign);
           page = "mailboxes";
