@@ -762,7 +762,7 @@ export class FullInboxStore {
       return { ok: true, note, updated };
     });
   }
-  changeChat(id, action, status) {
+  changeChat(id, action, status, { fromTelegram = false } = {}) {
     const rows = this.chatIndex().byId.get(id);
     requireValue(rows, "Переписка не найдена");
     const chat = this.chatSummary(rows);
@@ -782,15 +782,20 @@ export class FullInboxStore {
         .run(id, status, Date.now());
       const lead = rows.find((r) => r.lead_id);
       if (lead) this.owner.label(lead.lead_id, status);
-      if (chat.status !== status && ["interested", "call"].includes(status))
-        this.owner.notify("warm_lead", {
-          mailboxId: rows.find((r) => r.id === id).mailbox_id,
-          conversationKey: id,
-          email: chat.contact,
-          subject: chat.subject,
-          campaignId: chat.campaignId,
-          status,
-        });
+      if (chat.status !== status)
+        this.owner.notify(
+          ["interested", "call"].includes(status) ? "warm_lead" : "chat_status",
+          {
+            mailboxId: rows.find((r) => r.id === id).mailbox_id,
+            conversationKey: id,
+            email: chat.contact,
+            subject: chat.subject,
+            campaignId: chat.campaignId,
+            status,
+          },
+          Date.now(),
+          { skip: fromTelegram, threadIds: rows.map((r) => r.id) },
+        );
     });
     return { status };
   }
@@ -1170,6 +1175,17 @@ export class FullInboxStore {
         .changes > 0
     );
   }
+  outgoingContent(mailbox, value) {
+    return {
+      body: value.body,
+      format: value.format,
+      signature:
+        mailbox.signatureEnabled !== false
+          ? render(mailbox.signature || "", {}, mailbox)
+          : "",
+      signature_format: mailbox.signatureFormat || "plain",
+    };
+  }
   reserveOutgoing(input, now = Date.now()) {
     const requestId = header(input.requestId, 200);
     requireValue(requestId, "requestId обязателен");
@@ -1225,15 +1241,7 @@ export class FullInboxStore {
         .filter((v) => typeof v === "string" && !/[\r\n\0]/.test(v))
         .slice(-50);
       if (messageId) references.push(messageId);
-      const content = {
-        body: value.body,
-        format: value.format,
-        signature:
-          mailbox.signatureEnabled !== false
-            ? render(mailbox.signature || "", {}, mailbox)
-            : "",
-        signature_format: mailbox.signatureFormat || "plain",
-      };
+      const content = this.outgoingContent(mailbox, value);
       this.owner.rendered(content);
       const row = this.owner.insertMessage(
         {

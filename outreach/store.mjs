@@ -126,6 +126,18 @@ export class Store {
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_notes(conversation_key TEXT PRIMARY KEY,note TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reply_snippets(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,shortcut TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_actions(
+        token TEXT PRIMARY KEY, chat_id TEXT NOT NULL, kind TEXT NOT NULL,
+        card_id TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '{}', expires_at INTEGER NOT NULL, consumed_at INTEGER);
+      CREATE INDEX IF NOT EXISTS telegram_actions_exp ON telegram_actions(expires_at);
+      CREATE TABLE IF NOT EXISTS telegram_sessions(
+        id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, user_id TEXT NOT NULL, state TEXT NOT NULL,
+        conversation_key TEXT NOT NULL, full_message_id TEXT NOT NULL, mailbox_id TEXT NOT NULL,
+        recipient TEXT NOT NULL, subject TEXT NOT NULL, draft_sealed TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL, prompt_message_id INTEGER, preview_message_id INTEGER,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_sessions_chat ON telegram_sessions(chat_id,user_id,state);
       CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,chat_id TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS telegram_updates_created ON telegram_updates(created);
       CREATE TABLE IF NOT EXISTS telegram_cards(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,meta TEXT NOT NULL DEFAULT '{}',created INTEGER NOT NULL,updated INTEGER NOT NULL);

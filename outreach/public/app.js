@@ -5629,6 +5629,9 @@ function notificationLog(log) {
   const labels = {
     ...telegramEvents,
     test: "Тест",
+    tgReplySent: "Ответ из Telegram",
+    tgAction: "Действие в Telegram",
+    inboxIncoming: "Входящее в Инбокс",
     newReply: "Новый ответ лида",
     warmLead: "Тёплый лид",
     mailboxAlert: "Авария почтового ящика",
