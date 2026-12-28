@@ -130,6 +130,7 @@ export class FullInboxStore {
       CREATE TABLE IF NOT EXISTS full_inbox_drafts(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),input TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS full_draft_reply ON full_inbox_drafts(json_extract(input,'$.replyToId'));
       CREATE TABLE IF NOT EXISTS full_inbox_outgoing(message_id TEXT PRIMARY KEY REFERENCES messages(id),request_id TEXT NOT NULL UNIQUE,metadata TEXT NOT NULL,sent_copy_error TEXT,sent_copy_recorded INTEGER NOT NULL DEFAULT 0,attachment_count INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS full_inbox_rfc_id ON full_inbox_messages(mailbox_id,json_extract(metadata,'$.messageId'));
       CREATE INDEX IF NOT EXISTS full_inbox_reply_parent ON full_inbox_outgoing(json_extract(metadata,'$.replyToId'));
       CREATE INDEX IF NOT EXISTS full_inbox_scheduled ON messages(created,mailbox_id) WHERE status='scheduled';
       CREATE TABLE IF NOT EXISTS full_inbox_chat_labels(message_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated INTEGER NOT NULL);
