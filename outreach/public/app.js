@@ -665,7 +665,10 @@ function login() {
 async function refresh({ transition = false, hashChanged = false } = {}) {
   const revision = ++screenRevision;
   progressRevision++;
-  const hash = location.hash.slice(1);
+  const [path, rawQuery] = location.hash.slice(1).split("?", 2);
+  const query = new URLSearchParams(rawQuery);
+  const detail = path.match(/^(mailboxes|campaigns)\/([\w-]+)$/);
+  const hash = detail?.[1] || path;
   const section =
     hash === "campaigns" || sectionsWithHash.has(hash) ? hash : null;
   if (hashChanged || (section && section !== page)) {
@@ -673,6 +676,15 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
     current = null;
     mailboxDetailId = "";
   }
+  if (hashChanged) {
+    detailTrail.length = 0;
+    campaignOriginMessage = null;
+  }
+  if (detail && page === "mailboxes" && !mailboxDetailId) {
+    mailboxDetailId = detail[2];
+    mailboxDetailTab = "stats";
+  }
+  if (transition) applyAnalyticsLink(page === "analytics" ? query : null);
   if (transition && !location.hash.startsWith("#marketing/"))
     beginScreenLoad(loadingRoute(), revision);
   else clearTimeout(screenLoadingTimer);
@@ -740,6 +752,8 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
       openedLeadList = null;
       importSession = null;
     }
+    if (detail && page === "campaigns" && !current)
+      return openInboxCampaign(detail[2]);
     if (current) return renderCampaign();
     if (page === "suppressions") renderSuppressions();
     if (page === "notifications") await renderNotifications(revision);
@@ -749,7 +763,7 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
       if (mailboxDetailId) return renderMailboxDetail();
       mailboxes();
     }
-    if (page === "inbox") await inbox();
+    if (page === "inbox") await inbox(query);
     if (page === "analytics") await analytics();
   } catch (err) {
     if (revision !== screenRevision) return;
@@ -759,14 +773,10 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
 }
 window.addEventListener(
   "hashchange",
-  action(async () => {
+  action(async (event) => {
     const inbox = root.querySelector("#full-mail-root");
     if (inbox?.prepareInboxExit && !(await inbox.prepareInboxExit())) {
-      history.replaceState(
-        null,
-        "",
-        location.pathname + location.search + "#inbox",
-      );
+      history.replaceState(null, "", event.oldURL);
       return;
     }
     if (current?.status === "draft") await draftEditor?.flush();
@@ -2472,6 +2482,7 @@ function renderCampaign() {
   click("back", async () => {
     if (current?.status === "draft") await draftEditor?.flush();
     current = null;
+    exitCampaignLink();
     await refresh();
   });
   click("save", saveCampaign);
@@ -3470,7 +3481,15 @@ async function renderMailboxDetail() {
   try {
     detail = await api(`/mailboxes/${mailboxDetailId}/detail`);
   } catch (err) {
-    if (revision === screenRevision) screenLoadFailed(err, renderMailboxDetail);
+    if (revision !== screenRevision) return;
+    if (err.status === 404 || err.message === "Ящик не найден") {
+      mailboxDetailId = "";
+      shell(
+        '<section class="panel"><h1 role="alert">Почтовый ящик не найден</h1><a href="#mailboxes">К списку почт</a></section>',
+      );
+      return;
+    }
+    screenLoadFailed(err, renderMailboxDetail);
     return;
   }
   if (revision !== screenRevision) return;
@@ -3479,6 +3498,8 @@ async function renderMailboxDetail() {
   visibleMailboxDetail = detail;
   shell(mailboxDetailMarkup(m));
   click("mailbox-back", () => {
+    if (location.hash.startsWith("#mailboxes/"))
+      history.pushState(null, "", "#mailboxes");
     mailboxDetailId = "";
     mailboxes();
   });
@@ -4181,10 +4202,14 @@ function mailboxDialog(
     }
   });
 }
+function exitCampaignLink() {
+  if (location.hash.startsWith("#campaigns/"))
+    history.pushState(null, "", "#campaigns");
+}
 async function openInboxCampaign(id, messageId = null) {
   clearNotice();
   campaignOriginMessage = messageId;
-  if (location.hash === "#inbox")
+  if (location.hash.split("?")[0] === "#inbox")
     history.pushState(null, "", location.pathname + location.search);
   page = "campaigns";
   progressRevision++;
@@ -4200,8 +4225,12 @@ async function openInboxCampaign(id, messageId = null) {
   try {
     result = await api("/campaigns/" + id);
   } catch (err) {
-    if (revision === screenRevision)
-      screenLoadFailed(err, () => openInboxCampaign(id, messageId));
+    if (revision !== screenRevision) return;
+    if (err.status === 404 || err.message === "Кампания не найдена")
+      return shell(
+        '<section class="panel"><h1 role="alert">Кампания не найдена</h1><a href="#campaigns">К списку кампаний</a></section>',
+      );
+    screenLoadFailed(err, () => openInboxCampaign(id, messageId));
     return;
   }
   if (revision !== screenRevision) return;
@@ -4214,13 +4243,15 @@ async function openInboxCampaign(id, messageId = null) {
   importSession = null;
   renderCampaign();
 }
-async function inbox() {
+async function inbox(query = new URLSearchParams()) {
   shell('<div id="full-mail-root"></div>');
   await mountFullInbox({
     api,
     root: document.querySelector("#full-mail-root"),
     openCampaign: openInboxCampaign,
     restoreMessage: campaignOriginMessage,
+    initialThreadId: query.get("thread"),
+    initialStatus: query.get("status") || "",
     mailboxes: state.mailboxes,
     campaigns: state.campaigns,
     escape,
@@ -4354,6 +4385,33 @@ function loadJournal() {
       notice(error.message, "error");
     });
 }
+let reportLink;
+function applyAnalyticsLink(query) {
+  if (reportLink) {
+    analyticsCampaign = reportLink.previousCampaign;
+    customRange = reportLink.previousRange;
+    reportLink = null;
+  }
+  if (!query) return;
+  const from = query.get("from"),
+    to = query.get("to"),
+    campaign = query.get("campaign");
+  const validRange =
+    /^\d{4}-\d{2}-\d{2}$/.test(from) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(to) &&
+    from <= to;
+  if (!validRange && !campaign) return;
+  const params = {};
+  if (query.get("tz")) params.tz = query.get("tz");
+  if (query.get("scope") === "all") params.scope = "all";
+  reportLink = {
+    previousCampaign: analyticsCampaign,
+    previousRange: customRange,
+    params,
+  };
+  analyticsCampaign = campaign || "";
+  customRange = validRange ? { from, to } : null;
+}
 function reportParams(campaign) {
   const preset =
     customRange?.rolling &&
@@ -4361,9 +4419,12 @@ function reportParams(campaign) {
   const range = preset ? { from: preset[1], to: preset[2] } : customRange;
   return new URLSearchParams({
     campaign,
+    ...(page === "analytics" && reportLink?.params),
     ...(range
       ? { from: range.from, to: range.to }
-      : { days: analyticsDays, period: "preset" }),
+      : page === "analytics" && reportLink?.params.scope
+        ? {}
+        : { days: analyticsDays, period: "preset" }),
   }).toString();
 }
 const dayMs = 86400000;
@@ -5144,6 +5205,12 @@ async function analytics() {
     params !== reportParams(campaign)
   )
     return;
+  // All-time totals can arrive without the date bounds needed by the activity journal.
+  if (reportLink?.params.scope === "all" && a.daily?.length) {
+    a.campaign ??= campaign;
+    a.from ??= a.daily[0].date;
+    a.to ??= a.daily.at(-1).date;
+  }
   displayedReport = { data: a, params };
   if (previous?.isConnected) {
     previous.outerHTML = analyticsBody(a, true);
@@ -5251,6 +5318,9 @@ root.addEventListener(
   action(async (event) => {
     const previous = customRange;
     customRange = event.detail;
+    const link = reportLink;
+    const scope = link?.params.scope;
+    if (link) delete link.params.scope;
     try {
       await updateReport(event.target.querySelector(".range-trigger"));
       try {
@@ -5263,6 +5333,7 @@ root.addEventListener(
         .querySelector("report-calendar .range-trigger")
         ?.focus({ preventScroll: true });
     } catch (err) {
+      if (scope) link.params.scope = scope;
       customRange = previous;
       throw err;
     }
@@ -5402,6 +5473,7 @@ async function backWithinApp() {
         }
         return;
       }
+      exitCampaignLink();
       await refresh();
       root.querySelector(`[data-campaign="${CSS.escape(id)}"]`)?.focus();
     } else {
@@ -5477,6 +5549,68 @@ window.addEventListener(
   }),
 );
 
+const telegramGroups = [
+  [
+    "Входящие и продажи",
+    {
+      newReply: "Ответы на аутрич-кампании",
+      inboxIncoming: "Новые входящие в Инбокс",
+      warmLead: "Тёплый лид (смена статуса в кабинете)",
+    },
+  ],
+  [
+    "Отчёты и кампании",
+    {
+      weeklyDigest: "Еженедельный отчёт (Weekly Digest)",
+      campaignCompleted: "Завершение кампании",
+    },
+  ],
+  [
+    "Ящики и система",
+    {
+      authRequired: "Ошибка входа (AUTH_REQUIRED)",
+      spamRblBlock: "Спам-блокировка (RBL)",
+      policyBlock: "Блокировка политикой",
+      syncError: "Длительный сбой IMAP",
+      bounceSpike: "Всплеск отказов (bounce)",
+      spamSpike: "Попадания в спам",
+      warmupComplete: "Прогрев ≥ 14 дней",
+      workerHealth: "Остановка воркера",
+    },
+  ],
+];
+const telegramEvents = Object.assign(
+  {},
+  ...telegramGroups.map(([, events]) => events),
+);
+function telegramSchedule(digest) {
+  const zones = new Set([
+    digest.timezone,
+    "Europe/Moscow",
+    "UTC",
+    ...(Intl.supportedValuesOf?.("timeZone") || []),
+  ]);
+  const option = (value, label, current) =>
+    `<option value="${escape(value)}" ${value === current ? "selected" : ""}>${escape(label)}</option>`;
+  return `<fieldset class="notify-schedule"><legend>Расписание отчёта</legend>
+ <label>День недели<select name="weekday">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((day, index) => option(index + 1, day, digest.weekday)).join("")}</select></label>
+ <label>Время<input type="time" required name="time" value="${escape(digest.time)}"></label>
+ <label>Часовой пояс<select name="timezone">${Array.from(zones, (z) => option(z, z, digest.timezone)).join("")}</select></label>
+ <label>Если неделя пустая<select name="empty">${option("skip", "Пропускать", digest.empty)}${option("compact", "Короткий статус", digest.empty)}</select></label></fieldset>`;
+}
+function telegramStatus(tg) {
+  const state = tg.webhookState;
+  const status =
+    state === "active"
+      ? "Активен"
+      : state === "conflict"
+        ? "Конфликт"
+        : "Не подключён";
+  return `<p><strong data-webhook="${escape(state)}">${status}</strong> ${tg.botUsername ? " · @" + escape(tg.botUsername) : ""}</p>
+ <div class="hint">Последняя отправка · ${date(tg.lastOutboundAt)}<br>Последний входящий сигнал от бота · ${date(tg.lastInboundAt)}</div>
+ ${tg.lastError ? `<p data-ok="false">${escape(tg.lastError)}</p>` : ""}`;
+}
+
 const notificationEvents = {
   newReply: "Новый ответ лида",
   warmLead: "Тёплый лид (статус «Интересно» или «Созвон»)",
@@ -5486,6 +5620,7 @@ function notificationLog(log) {
   if (!log.length)
     return '<p class="hint">Отправок пока нет. Проверьте канал кнопкой «Отправить тест».</p>';
   const labels = {
+    ...telegramEvents,
     test: "Тест",
     newReply: "Новый ответ лида",
     warmLead: "Тёплый лид",
@@ -5508,48 +5643,85 @@ async function renderNotifications(revision) {
     `<div class="notify-test"><button type="button" data-test-channel="${channel}">Отправить тест</button><output></output></div>`;
   function draw({ config, log }) {
     const checked = (value) => (value ? "checked" : "");
+    const tg = config.telegram;
+    const toggle = (key, label, value) =>
+      `<label class="check"><input type="checkbox" role="switch" name="${key}" ${checked(value)}>${label}</label>`;
     host.innerHTML = `<form>
-    <div class="notify-channels">
-      <section class="panel" aria-label="Telegram">
-        <h2>Telegram</h2>
+    <section class="panel notify-channels">
+      <div aria-label="Telegram">
+        <h2>Telegram-бот</h2>
         <label class="check"><input type="checkbox" role="switch" name="telegramEnabled" ${checked(config.telegramEnabled)}>Включить уведомления в Telegram</label>
         <label>Bot Token<input type="password" autocomplete="new-password" name="telegramBotToken" placeholder="${config.hasTelegramToken ? "Токен сохранён (введите новый для замены)" : "Токен от BotFather"}"></label>
         ${config.hasTelegramToken ? '<button type="button" name="clearTelegramToken" aria-pressed="false">Очистить токен</button>' : ""}
         <label>Chat ID<input name="telegramChatId" value="${escape(config.telegramChatId)}" aria-describedby="chat-hint"></label>
         <small class="hint" id="chat-hint">Например, 123456789 или -100... для группы</small>
         ${testButton("telegram")}
-      </section>
-      <section class="panel" aria-label="Webhook">
-        <h2>Webhook</h2>
+      </div>
+      ${
+        tg
+          ? `<div>
+        <h3>Интерактивный режим и Webhook Telegram</h3>
+        <div data-connection-status>${telegramStatus(tg)}</div>
+        <div class="notify-test"><button type="button" data-connection="check">Проверить связь</button>
+        <button type="button" data-connection="${tg.webhookState === "active" ? "remove" : "register"}">${tg.webhookState === "active" ? "Отключить" : "Подключить"} Webhook</button>
+        <output aria-live="polite"></output></div>
+        ${toggle("interactiveEnabled", "Интерактивный режим", tg.interactiveEnabled)}
+        <label class="check"><input type="checkbox" name="hideBody" ${checked(tg.hideBody)}>Скрывать текст писем в уведомлениях</label>
+        <small class="hint">В Telegram придут только тема, отправитель и ссылка в кабинет — удобно для общих чатов.</small>
+      </div>`
+          : '<p class="hint">Интерактивный режим недоступен в этой версии сервера.</p>'
+      }
+    </section>
+    ${
+      tg
+        ? `<section class="panel"><h2>События Telegram</h2><div class="notify-groups">${telegramGroups
+            .map(
+              ([title, events]) =>
+                `<div><h3>${title}</h3>${Object.entries(events)
+                  .map(([key, label]) =>
+                    toggle("tg-" + key, label, tg.events[key]),
+                  )
+                  .join(
+                    "",
+                  )}${events.weeklyDigest ? telegramSchedule(tg.digest) : ""}</div>`,
+            )
+            .join("")}</div></section>`
+        : ""
+    }
+    <section class="panel" aria-label="Webhook">
+        <h2>Внешний HTTP Webhook</h2><div class="notify-channels"><div>
         <label class="check"><input type="checkbox" role="switch" name="webhookEnabled" ${checked(config.webhookEnabled)}>Включить Webhook</label>
         <label>URL<input type="url" name="webhookUrl" placeholder="https://..." value="${escape(config.webhookUrl)}"></label>
         <label>Секрет подписи (HMAC-SHA256, опционально)<input type="password" autocomplete="new-password" name="webhookSecret" placeholder="${config.hasWebhookSecret ? "Секрет сохранён" : "Необязательно"}"></label>
         ${config.hasWebhookSecret ? '<button type="button" name="clearWebhookSecret" aria-pressed="false">Очистить</button>' : ""}
         ${testButton("webhook")}
-      </section>
-    </div>
-    <section class="panel"><h2>Какие события отправлять</h2>
+      </div><div><h3>Какие события отправлять</h3>
       ${Object.entries(notificationEvents)
         .map(
           ([key, label]) =>
             `<label class="check"><input type="checkbox" name="${key}" ${checked(config.events[key])}>${label}</label>`,
         )
         .join("")}
+      </div></div></section>
       <div class="notify-save"><button class="primary">Сохранить настройки</button><output></output></div>
-    </section>
     </form>
     <section class="panel"><h2>Последние отправки</h2><div data-log>${notificationLog(log)}</div></section>`;
     const form = host.querySelector("form");
     const fields = form.elements;
     const message = form.querySelector(".notify-save output");
     const tests = form.querySelectorAll("[data-test-channel]");
+    const connections = form.querySelectorAll("[data-connection]");
+    const hookButton = form.querySelector(
+      "[data-connection]:not([data-connection=check])",
+    );
+    const actions = [...tests, ...connections];
     let dirty = false,
       busy = false;
     function update() {
-      for (const button of tests) button.disabled = dirty || busy;
+      for (const button of actions) button.disabled = dirty || busy;
       message.removeAttribute("data-ok");
       message.textContent = dirty
-        ? "Сохраните изменения перед тестовой отправкой."
+        ? "Сохраните изменения перед проверкой или подключением."
         : "";
     }
     form.oninput = () => {
@@ -5595,7 +5767,7 @@ async function renderNotifications(revision) {
         busy = false;
         form.inert = false;
         form.removeAttribute("aria-busy");
-        for (const button of tests) button.disabled = dirty;
+        for (const button of actions) button.disabled = dirty;
       }
     }
     form.onsubmit = (event) => {
@@ -5612,6 +5784,23 @@ async function renderNotifications(revision) {
           ]),
         ),
       };
+      if (tg)
+        data.telegram = {
+          interactiveEnabled: fields.interactiveEnabled.checked,
+          hideBody: fields.hideBody.checked,
+          events: Object.fromEntries(
+            Object.keys(telegramEvents).map((key) => [
+              key,
+              fields["tg-" + key].checked,
+            ]),
+          ),
+          digest: {
+            weekday: Number(fields.weekday.value),
+            time: fields.time.value,
+            timezone: fields.timezone.value,
+            empty: fields.empty.value,
+          },
+        };
       for (const [flag, name] of Object.entries(secrets)) {
         if (fields[name].disabled) data[flag] = true;
         else if (fields[name].value.trim()) data[name] = fields[name].value;
@@ -5626,6 +5815,46 @@ async function renderNotifications(revision) {
         saved.textContent = "Настройки уведомлений сохранены";
       });
     };
+    for (const button of connections)
+      button.onclick = () => {
+        const output = button.parentElement.querySelector("output");
+        runRequest(output, async () => {
+          let result;
+          try {
+            result = await api("/telegram/connection", {
+              action: button.dataset.connection,
+            });
+          } catch (err) {
+            if (err.code !== "WEBHOOK_CONFLICT") throw err;
+            result = {
+              ok: false,
+              webhookState: "conflict",
+              detail: err.message,
+            };
+          }
+          if (!active()) return;
+          Object.assign(tg, result.config?.telegram);
+          if (result.botUsername) tg.botUsername = result.botUsername;
+          tg.webhookState = result.webhookState;
+          fields.interactiveEnabled.checked = tg.interactiveEnabled;
+          form.querySelector("[data-connection-status]").innerHTML =
+            telegramStatus(tg);
+          const activeHook = tg.webhookState === "active";
+          hookButton.dataset.connection = activeHook ? "remove" : "register";
+          hookButton.textContent = activeHook
+            ? "Отключить Webhook"
+            : "Подключить Webhook";
+          output.dataset.ok = String(result.ok);
+          output.textContent = [
+            result.detail || (result.ok ? "Готово" : "Ошибка подключения"),
+            result.chatAccessible === false
+              ? "Чат недоступен"
+              : result.chatTitle,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        });
+      };
     for (const button of tests)
       button.onclick = () => {
         const output = button.nextElementSibling;
@@ -5638,6 +5867,15 @@ async function renderNotifications(revision) {
           output.textContent = result.ok
             ? ["Доставлено", result.detail].filter(Boolean).join(" · ")
             : result.detail?.trim() || "Ошибка отправки";
+          if (result.ok && tg && button.dataset.testChannel === "telegram") {
+            const sent = result.log.find(
+              (row) =>
+                row.channel === "telegram" && row.ok && row.event === "test",
+            );
+            if (sent) tg.lastOutboundAt = sent.created;
+            form.querySelector("[data-connection-status]").innerHTML =
+              telegramStatus(tg);
+          }
           log = result.log;
           host.querySelector("[data-log]").innerHTML = notificationLog(log);
         });

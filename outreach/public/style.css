@@ -5585,12 +5585,70 @@ button.diag-pill:hover {
 .notify-channels {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-  gap: 0 16px;
 }
-.notify-channels .panel {
-  display: flex;
-  flex-direction: column;
-  align-items: start;
+.notify-channels,
+.notify-groups {
+  display: grid;
+  gap: 24px;
+}
+.notify-groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+.notifications h3 {
+  margin: 12px 0 0;
+  font-size: var(--type-h3);
+}
+.notify-schedule {
+  margin: 18px 0 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+.notify-schedule legend {
+  font-weight: 600;
+  font-size: 14px;
+  padding-right: 8px;
+}
+.notify-schedule label:nth-last-child(-n + 2) {
+  grid-column: 1/-1;
+}
+.notify-schedule select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+}
+.notifications [data-webhook="conflict"] {
+  color: #974509;
+}
+.notifications [data-webhook="active"] {
+  color: #157144;
+}
+.notifications [data-webhook="inactive"] {
+  color: var(--text-muted);
+}
+.notifications :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.notifications .notify-save {
+  padding: 0 0 22px;
+}
+.notifications .notify-test output:not(:empty) {
+  flex-basis: 100%;
+}
+.chat-tools [data-warm] {
+  grid-column: 1/-1;
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-tools [data-warm] a {
+  display: block;
+  font-weight: 400;
+  color: var(--accent);
 }
 .notifications label {
   width: 100%;

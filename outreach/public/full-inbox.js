@@ -722,6 +722,7 @@ function inboxFrame(e, opts, mailboxes, campaigns, view) {
       </div><div data-warnings role="status"></div></aside>
     <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-filters" aria-label="Ширина панели фильтров" title="Изменить ширину панели фильтров"></div>
     <section id="inbox-directory" class="full-mail-list chat-directory" aria-label="Список переписок"><div class="chat-tools"><div class="chat-switch"><h2 data-list-title>Все переписки</h2><button data-refresh class="chat-refresh" title="Обновить" aria-label="Обновить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 12a8 8 0 0 0-2-5"/></svg></button></div>
+      <div data-warm hidden>Все тёплые сейчас <a href="#inbox">Сбросить фильтр</a></div>
       <form data-search role="search"><input name="search" type="search" aria-label="Поиск по перепискам" placeholder="Поиск"></form></div>
       <div data-list></div><div class="chat-pages" data-pages></div></section>
     <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-directory" aria-label="Ширина списка переписок" title="Изменить ширину списка переписок"></div>
@@ -1030,6 +1031,8 @@ export async function mountFullInbox({
   campaigns = [],
   openCampaign,
   restoreMessage,
+  initialThreadId,
+  initialStatus = "",
   escape,
   date,
   notice,
@@ -1155,6 +1158,11 @@ export async function mountFullInbox({
     const chatMode = isChat();
     list.dataset.archive = String(!chatMode);
     const title = (chatMode ? chatViews : folderViews)[state.view];
+    find("[data-warm]").hidden =
+      !initialStatus ||
+      !chatMode ||
+      state.status !== "interested,call" ||
+      !!state.unread;
     find("[data-list-title]").textContent = title;
     find("[data-view-label]").textContent = title;
     updateFilterCount();
@@ -1306,7 +1314,17 @@ export async function mountFullInbox({
   let closeCurrentCompose = () => {};
   let saveBeforeLeaving = async () => true;
   let selectedMessageId = null;
-  async function showMessage(id, autoMarkRead = true, draft = null) {
+  function unavailableThread() {
+    find(".chat-workspace").classList.add("chat-open");
+    detail.innerHTML =
+      '<div class="empty"><h2 role="alert">Переписка недоступна</h2><a href="#inbox">Вернуться к списку</a></div>';
+  }
+  async function showMessage(
+    id,
+    autoMarkRead = true,
+    draft = null,
+    linked = false,
+  ) {
     const version = ++detailVersion;
     const threadPath = "/mailbox/conversations/" + encodeURIComponent(id);
     const legacyPath =
@@ -1405,6 +1423,7 @@ export async function mountFullInbox({
     } catch (err) {
       if (version !== detailVersion || !root.isConnected) return;
       find(".chat-workspace").classList.add("chat-open");
+      if (linked) return unavailableThread();
       detail.innerHTML =
         '<p role="alert">Не удалось загрузить переписку.</p><button data-retry-thread>Повторить</button>';
       detail.querySelector("[data-retry-thread]").onclick = run(() =>
@@ -1442,6 +1461,7 @@ export async function mountFullInbox({
     }
     const m = turns.find((item) => item.id === id);
     if (!m) {
+      if (linked) return unavailableThread();
       find(".chat-workspace").classList.add("chat-open");
       detail.textContent = "Письмо не найдено";
       return;
@@ -1688,7 +1708,7 @@ export async function mountFullInbox({
       ? turns.findIndex(
           (turn) => turn.id === (draft.replyToId || draft.forwardId),
         )
-      : isChat()
+      : isChat() && !linked
         ? turns.length - 1
         : turns.indexOf(m);
     const target =
@@ -2413,18 +2433,29 @@ export async function mountFullInbox({
       if (root.isConnected) search.requestSubmit();
     }, 220);
   };
-  for (const button of root.querySelectorAll("[data-status-filter]"))
+  function readStatusFilters() {
+    const selected = Array.from(
+      root.querySelectorAll('[data-status-filter][aria-pressed="true"]'),
+      (b) => b.dataset.statusFilter,
+    );
+    state.status = selected.filter((s) => s !== "unread").join(",");
+    state.unread = selected.includes("unread") ? "1" : "";
+  }
+  const requested = new Set(initialStatus.split(","));
+  for (const button of root.querySelectorAll("[data-status-filter]")) {
+    button.setAttribute(
+      "aria-pressed",
+      String(requested.has(button.dataset.statusFilter)),
+    );
     button.onclick = run(async () => {
       const active = button.getAttribute("aria-pressed") === "true";
       button.setAttribute("aria-pressed", String(!active));
-      const selected = Array.from(
-        root.querySelectorAll('[data-status-filter][aria-pressed="true"]'),
-      ).map((b) => b.dataset.statusFilter);
-      state.status = selected.filter((s) => s !== "unread").join(",");
-      state.unread = selected.includes("unread") ? "1" : "";
+      readStatusFilters();
       state.page = 1;
       await reload();
     });
+  }
+  readStatusFilters();
   find("[data-search]").onsubmit = run(async (event) => {
     event.preventDefault();
     clearTimeout(timer);
@@ -2531,8 +2562,12 @@ export async function mountFullInbox({
     if (button.getClientRects().length) button.focus();
     return true;
   };
-  await reload();
-  if (restoreMessage) await showMessage(restoreMessage, false);
+  await Promise.all([
+    reload(),
+    initialThreadId ? showMessage(initialThreadId, false, null, true) : null,
+  ]);
+  if (!initialThreadId && restoreMessage)
+    await showMessage(restoreMessage, false);
   const refreshChats = setInterval(() => {
     if (!root.isConnected) clearInterval(refreshChats);
     else if (!document.hidden && isChat()) void reload({ background: true });
