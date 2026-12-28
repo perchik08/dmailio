@@ -298,7 +298,10 @@ export class Notifications {
           ? { lastOutboundAt: Date.now(), lastError: "" }
           : { lastError: detail },
       );
-    this.record(channel, event, ok, detail);
+    this.store.transaction(() => {
+      if (ok) context?.onDelivered?.();
+      this.record(channel, event, ok, detail);
+    });
     return { ok, detail };
   }
   record(channel, event, ok, detail) {

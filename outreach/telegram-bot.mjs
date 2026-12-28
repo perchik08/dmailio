@@ -163,8 +163,8 @@ export class TelegramBot {
       : {};
     const incoming = ["new_reply", "inbox_incoming"].includes(event);
     const thread = p.threadId || p.conversationKey;
-    const entity = thread || p.messageId || p.mailboxId;
-    const lines = [
+    const entity = p.entity || thread || p.messageId || p.mailboxId;
+    const lines = p.lines || [
       titles[event],
       p.campaign && "Кампания: " + p.campaign,
       fields.name || fields.firstName || p.fromName,
@@ -189,6 +189,11 @@ export class TelegramBot {
       if (!url.startsWith("https://")) lines.push(url);
       payload.reply_markup = new TelegramInteraction(this, c).keyboard(card);
     }
+    if (event === "mailbox_alert" || p.lines)
+      payload.reply_markup = new TelegramInteraction(
+        this,
+        c,
+      ).automationKeyboard(card, p.links);
     const header = limit(
       lines
         .filter(Boolean)
@@ -461,6 +466,7 @@ export class TelegramBot {
               ? "Заблокирован"
               : !m.enabled ||
                   !m.verified ||
+                  m.manualPaused ||
                   m.dispatchPolicy.pausedUntil > Date.now()
                 ? "На паузе"
                 : m.warmup?.enabled

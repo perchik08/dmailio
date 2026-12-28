@@ -63,7 +63,7 @@ export class TelegramInteraction {
       .prepare("DELETE FROM telegram_sessions WHERE expires_at<=?")
       .run(now);
   }
-  button(text, kind, target, payload) {
+  button(text, kind, target, payload, lifetime = payload ? ttl : 7 * 86400000) {
     const token = randomBytes(12).toString("base64url");
     this.db
       .prepare(
@@ -76,7 +76,7 @@ export class TelegramInteraction {
         target.entity_id ? target.id : "",
         target.entity_id || target.id,
         JSON.stringify(payload || {}),
-        Date.now() + (payload ? ttl : 7 * 86400000),
+        Date.now() + lifetime,
       );
     return { text, callback_data: "a:" + token };
   }
@@ -88,6 +88,152 @@ export class TelegramInteraction {
     return url.startsWith("https://")
       ? [{ text: "Открыть в кабинете", url }]
       : [];
+  }
+  automationKeyboard(card, links, mode) {
+    const rows = (links || []).map(([text, path]) => [
+      { text, url: publicUrl(this.t) + path },
+    ]);
+    const id = card.entity_id,
+      interactive = this.t.interactiveEnabled;
+    const button = (text, kind) => {
+      if (kind === "system_status" || kind === "mailbox_recheck")
+        return this.button(text, kind, card);
+      const m = this.store.mailbox(id);
+      const data = kind.startsWith("warmup_")
+        ? { warmup: m.warmup, revision: m.connectionRevision }
+        : { revision: m.manualPauseRev };
+      return this.button(
+        text,
+        kind,
+        card,
+        data,
+        (kind === "warmup_enable" ? 1 : 7) * 86400000,
+      );
+    };
+    if (interactive) this.cleanup();
+    if (card.kind === "worker_health") {
+      if (interactive)
+        rows.unshift([button("Проверить статус", "system_status")]);
+    } else if (id) {
+      const warm = card.kind === "warmup_complete";
+      const open = [
+        {
+          text: warm ? "⚙️ Открыть ящик" : "🔧 Открыть ящик",
+          url: publicUrl(this.t) + "/#mailboxes/" + encodeURIComponent(id),
+        },
+      ];
+      if (warm) {
+        if (interactive && mode !== "snooze") {
+          rows.push([
+            mode === "disable"
+              ? button("↩ Вернуть прогрев", "warmup_enable")
+              : button("⏹ Отключить прогрев", "warmup_disable"),
+          ]);
+          if (!mode)
+            rows.push([button("⏰ Напомнить через 7 дней", "warmup_snooze")]);
+        }
+        rows.push(open);
+      } else {
+        rows.push(open);
+        if (interactive)
+          rows.push([
+            button("🔄 Перепроверить подключение", "mailbox_recheck"),
+            this.store.mailbox(id).manualPaused
+              ? button("▶ Снять паузу", "mailbox_unpause")
+              : button("⏸ Поставить на паузу", "mailbox_pause"),
+          ]);
+      }
+    }
+    if (rows.length) return { inline_keyboard: rows };
+  }
+  automationAction(card, a, p) {
+    const id = card.entity_id,
+      now = Date.now();
+    if (a.kind === "system_status")
+      return {
+        notice: "Статус системы",
+        run: () => this.send(this.bot.command("status", this.t)),
+      };
+    const original = this.store.unseal(JSON.parse(card.meta).header);
+    const render = (line, mode) =>
+      this.edit(
+        card.message_id,
+        original + "\n" + line,
+        this.automationKeyboard(card, undefined, mode),
+      );
+    if (a.kind === "mailbox_recheck") {
+      const key = "mailbox_recheck:" + id;
+      if (
+        !this.db
+          .prepare(
+            `INSERT INTO telegram_schedule_state VALUES(?,'check',?) ON CONFLICT(key) DO UPDATE SET last_sent=excluded.last_sent WHERE last_sent<=?`,
+          )
+          .run(key, now, now - 60000).changes
+      )
+        return "Повторная проверка доступна раз в минуту";
+      return {
+        notice: "Проверяем подключение",
+        run: async () => {
+          let result = "подключение ок";
+          try {
+            await this.bot.verifyMailbox(id);
+          } catch {
+            result = "ошибка подключения. Проверьте настройки ящика.";
+          }
+          return render("🔄 Проверка: " + result);
+        },
+      };
+    }
+    this.db
+      .prepare(
+        "UPDATE telegram_actions SET consumed_at=? WHERE card_id=? AND consumed_at IS NULL",
+      )
+      .run(now, card.id);
+    const mode = a.kind.split("_")[1];
+    let line;
+    const m = this.store.mailbox(id);
+    if (
+      p.warmup &&
+      (m.detached ||
+        m.connectionRevision !== p.revision ||
+        JSON.stringify(m.warmup) !== JSON.stringify(p.warmup))
+    )
+      return "Настройки прогрева изменились. Откройте ящик.";
+    if (mode === "snooze") {
+      this.db
+        .prepare(
+          "UPDATE telegram_warmup_state SET snooze_until=?,updated=? WHERE mailbox_id=?",
+        )
+        .run(now + 7 * 86400000, now, id);
+      line = "⏰ Напомним через 7 дней";
+    } else if (mode === "enable" || mode === "disable") {
+      const enabled = mode === "enable";
+      if (enabled && (!m.verified || !m.enabled || !m.warmup.consent))
+        throw Error("Ящик недоступен");
+      this.store.warmup(id, { ...m.warmup, enabled }, now, {
+        preserveCredit: true,
+      });
+      this.db
+        .prepare(
+          "UPDATE telegram_warmup_state SET snooze_until=NULL,updated=? WHERE mailbox_id=?",
+        )
+        .run(now, id);
+      line =
+        (enabled ? "▶ Прогрев снова включён" : "⏹ Прогрев отключён") +
+        " · " +
+        this.time();
+    } else {
+      const { paused } = this.store.setManualPause(
+        id,
+        mode === "pause",
+        p.revision,
+      );
+      line =
+        (paused ? "⏸ Поставлен на ручную паузу" : "▶ Ручная пауза снята") +
+        " · " +
+        this.time();
+    }
+    return { notice: line, run: () => render(line, mode) };
   }
   keyboard(card, meta = {}) {
     const first = this.links(card.entity_id),
@@ -253,6 +399,18 @@ export class TelegramInteraction {
     return true;
   }
   cardAction(card, a, p, user) {
+    if (
+      [
+        "system_status",
+        "mailbox_recheck",
+        "mailbox_pause",
+        "mailbox_unpause",
+        "warmup_disable",
+        "warmup_enable",
+        "warmup_snooze",
+      ].includes(a.kind)
+    )
+      return this.automationAction(card, a, p);
     const id = card.entity_id,
       inbox = this.store.fullInbox;
     if (a.kind === "reply_start") return this.start(id, user);

@@ -126,6 +126,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_notes(conversation_key TEXT PRIMARY KEY,note TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reply_snippets(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,shortcut TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_warmup_state(mailbox_id TEXT PRIMARY KEY,notified_at INTEGER,snooze_until INTEGER,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_schedule_state(key TEXT PRIMARY KEY,last_slot TEXT NOT NULL,last_sent INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS telegram_actions(
         token TEXT PRIMARY KEY, chat_id TEXT NOT NULL, kind TEXT NOT NULL,
         card_id TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
@@ -398,8 +400,39 @@ export class Store {
       return this.mailbox(id);
     });
   }
+  setManualPause(id, paused, expectedRevision) {
+    requireValue(
+      typeof paused === "boolean" &&
+        (expectedRevision === undefined ||
+          Number.isSafeInteger(expectedRevision)),
+      "Некорректные параметры паузы",
+    );
+    return this.transaction(() => {
+      if (!this.db.prepare("SELECT 1 FROM mailboxes WHERE id=?").get(id))
+        throw Object.assign(Error("Ящик не найден"), { status: 404 });
+      const current = this.mailbox(id);
+      if (
+        expectedRevision !== undefined &&
+        current.manualPauseRev !== expectedRevision
+      )
+        throw Object.assign(
+          Error("Состояние ящика изменилось, обновите страницу"),
+          { status: 409, code: "REVISION_CONFLICT" },
+        );
+      const row = this.db
+        .prepare(
+          `INSERT INTO mailbox_dispatch_policy(mailbox_id,manual_paused,manual_pause_rev) VALUES(?,?,1) ON CONFLICT(mailbox_id) DO UPDATE SET manual_paused=excluded.manual_paused,manual_pause_rev=manual_pause_rev+1 RETURNING manual_pause_rev revision,blocked,reason`,
+        )
+        .get(id, Number(paused));
+      return { ok: true, paused, ...row, blocked: Boolean(row.blocked) };
+    });
+  }
   mailbox(id, secrets = false) {
-    const row = this.db.prepare("SELECT * FROM mailboxes WHERE id=?").get(id);
+    const row = this.db
+      .prepare(
+        "SELECT m.*,p.manual_paused,p.manual_pause_rev FROM mailboxes m LEFT JOIN mailbox_dispatch_policy p ON p.mailbox_id=m.id WHERE m.id=?",
+      )
+      .get(id);
     requireValue(row, "Ящик не найден");
     const cfg = JSON.parse(row.config);
     cfg.warmup = {
@@ -417,6 +450,8 @@ export class Store {
     };
     const result = {
       ...cfg,
+      manualPaused: Boolean(row.manual_paused),
+      manualPauseRev: row.manual_pause_rev || 0,
       detached: Boolean(cfg.detachedAt),
       connectionRevision: cfg.connectionRevision || 0,
       id,
@@ -2067,11 +2102,25 @@ export class Store {
       )
       .get(id);
     if (!row.n)
-      this.db
-        .prepare(
-          "UPDATE campaigns SET status='completed' WHERE id=? AND status='active'",
-        )
-        .run(id);
+      this.transaction(() => {
+        const result = this.db
+          .prepare(
+            "UPDATE campaigns SET status='completed' WHERE id=? AND status='active'",
+          )
+          .run(id);
+        if (result.changes) {
+          const config = this.notifications.settings();
+          if (
+            config.telegramEnabled &&
+            config.telegram.events.campaignCompleted
+          )
+            this.db
+              .prepare(
+                "INSERT OR IGNORE INTO telegram_schedule_state VALUES(?,'pending',0)",
+              )
+              .run("campaign_completed:" + id);
+        }
+      });
   }
   recover(now) {
     for (const row of this.db
@@ -2639,7 +2688,23 @@ export class Store {
         .prepare("INSERT OR IGNORE INTO events VALUES(?,?,'open',?)")
         .run(randomUUID(), m.id, now);
   }
-  warmup(id, input, now = Date.now()) {
+  warmupPlacementSummary(id, since, now) {
+    const rows = this.db
+      .prepare(
+        `SELECT message_id,placement,rescued_at FROM warmup_placement WHERE mailbox_id=? AND observed_at BETWEEN ? AND ? ORDER BY observed_at,rowid`,
+      )
+      .all(id, since, now);
+    const first = new Map();
+    let rescued = 0;
+    for (const row of rows) {
+      if (row.rescued_at) rescued++;
+      if (row.placement !== "unknown" && !first.has(row.message_id))
+        first.set(row.message_id, row.placement);
+    }
+    const inbox = [...first.values()].filter((p) => p === "inbox").length;
+    return { total: first.size, inbox, rescued };
+  }
+  warmup(id, input, now = Date.now(), { preserveCredit = false } = {}) {
     return this.transaction(() => {
       const m = this.mailbox(id);
       const enabled = !!input.enabled;
@@ -2701,7 +2766,9 @@ export class Store {
         pausedAt,
         mode,
         providers,
-        planCredit: Math.max(m.warmup.planCredit || 0, oldCredit),
+        planCredit: preserveCredit
+          ? m.warmup.planCredit
+          : Math.max(m.warmup.planCredit || 0, oldCredit),
       };
       requireValue(
         !w.enabled || (w.consent && m.verified),

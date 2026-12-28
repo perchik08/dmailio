@@ -134,6 +134,21 @@ for (const width of [1440, 390]) {
       await page.goto("/#mailboxes/" + box.id);
       await expect(page.locator("#mailbox-detail-content")).toBeVisible();
       await expect(page.locator("main")).toContainText(box.email);
+      const pause = page.getByRole("button", {
+        name: "Поставить на паузу",
+        exact: true,
+      });
+      await pause.press("Enter");
+      const badge = page.getByText("На ручной паузе", { exact: true });
+      await expect(badge).toBeVisible();
+      await inspect(page, "paused");
+      await page.reload();
+      await expect(badge).toBeVisible();
+      await page
+        .getByRole("button", { name: "Снять с паузы", exact: true })
+        .click();
+      await expect(pause).toBeVisible();
+      await expect(badge).toHaveCount(0);
       await page.locator("#mailbox-back").click();
       await expect(page).toHaveURL(/#mailboxes$/);
       await page.goto("/#campaigns/" + campaign.id);
@@ -252,15 +267,23 @@ for (const width of [1440, 390]) {
             ok: true,
             config,
             log: [
-              ...["tg_reply_sent", "tg_action", "inbox_incoming"].map(
-                (event) => ({
-                  channel: "telegram",
-                  event,
-                  ok: true,
-                  created: 1798000000000,
-                  detail: "Отправлено",
-                }),
-              ),
+              ...[
+                "campaign_completed",
+                "warmup_complete",
+                "sync_error",
+                "bounce_spike",
+                "spam_spike",
+                "worker_health",
+                "tg_reply_sent",
+                "tg_action",
+                "inbox_incoming",
+              ].map((event) => ({
+                channel: "telegram",
+                event,
+                ok: true,
+                created: 1798000000000,
+                detail: "Отправлено",
+              })),
               {
                 channel: "telegram",
                 event: "weekly_digest",
@@ -308,6 +331,12 @@ for (const width of [1440, 390]) {
         host.getByRole("button", { name, exact: true }).click();
       await expect(host.locator("tbody")).toContainText("Еженедельный отчёт");
       for (const label of [
+        "Кампания завершена",
+        "Прогрев от 14 дней",
+        "Сбой синхронизации IMAP",
+        "Рост отказов",
+        "Попадания в спам",
+        "Сбой воркера",
         "Ответ из Telegram",
         "Действие в Telegram",
         "Входящее в Инбокс",
