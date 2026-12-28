@@ -234,6 +234,7 @@ test("notification settings seal, retain and clear secrets, test channels and re
       webhookEnabled: false,
       webhookUrl: "",
       hasWebhookSecret: false,
+      telegram: store.notifications.config().telegram,
       events,
     },
     log: [],
@@ -293,7 +294,15 @@ test("notification settings seal, retain and clear secrets, test channels and re
     false,
   );
   const out = await api(path);
-  assert.deepEqual(out.config, saved.config);
+  assert.ok(out.config.telegram.lastOutboundAt > 0);
+  assert.deepEqual(out.config, {
+    ...saved.config,
+    telegram: {
+      ...saved.config.telegram,
+      lastError: "Ошибка отправки",
+      lastOutboundAt: out.config.telegram.lastOutboundAt,
+    },
+  });
   for (const key of ["telegramBotToken", "webhookSecret"])
     assert.ok(!JSON.stringify(out).includes(config[key]));
   const cleared = await api(path, "PUT", {
@@ -341,6 +350,9 @@ test("committed events only, duplicate suppression, alert cooldown by reason and
     now + 1800002,
   );
   await api(path, "PUT", {
+    telegram: {
+      events: { newReply: false, warmLead: false, authRequired: false },
+    },
     events: { newReply: false, mailboxAlert: false, warmLead: false },
   });
   reply(5);

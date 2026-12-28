@@ -1,5 +1,9 @@
 import { systemHealth } from "./system-health.mjs";
-import { analyticsOverview, exportResponders } from "./analytics-overview.mjs";
+import {
+  overviewRange,
+  analyticsOverview,
+  exportResponders,
+} from "./analytics-overview.mjs";
 import * as suppressions from "./suppressions.mjs";
 import { campaignScore, leadsHealth } from "./campaign-checks.mjs";
 import { createServer } from "node:http";
@@ -101,6 +105,8 @@ export function createApp({
     typeof password === "string" && password.length >= 16,
     "DMAILIO_PASSWORD: минимум 16 символов",
   );
+  store.notifications.telegramBot.getHealth = () =>
+    systemHealth(store, worker, false, false, (data) => data);
   const scoreDeliverability = createDeliverabilityScorer({
     dnsChecker,
     mxResolver,
@@ -225,7 +231,19 @@ export function createApp({
           "image/gif",
         );
       }
-      if (!["GET", "HEAD"].includes(method) && req.headers.origin !== origin)
+      const telegramWebhook =
+        method === "POST" && path === "/api/telegram/webhook";
+      const secret = req.headers["x-telegram-bot-api-secret-token"];
+      if (
+        telegramWebhook &&
+        !store.notifications.telegramBot.authorized(secret)
+      )
+        return send({ ok: false, error: "Forbidden" }, 403);
+      if (
+        !telegramWebhook &&
+        !["GET", "HEAD"].includes(method) &&
+        req.headers.origin !== origin
+      )
         return send(
           path.startsWith("/api/marketing/")
             ? errorBody(
@@ -247,22 +265,29 @@ export function createApp({
           path === "/api/marketing/imports/preview" ||
           path === "/api/marketing/imports" ||
           /\/api\/campaigns\/[^/]+\/import$/.test(path);
-        const maxRequestBytes = importRoute
-          ? MAX_IMPORT_REQUEST_BYTES
-          : path.startsWith("/api/mailbox/")
-            ? 12_500_000
-            : 11_000_000;
+        const maxRequestBytes = telegramWebhook
+          ? 256 * 1024
+          : importRoute
+            ? MAX_IMPORT_REQUEST_BYTES
+            : path.startsWith("/api/mailbox/")
+              ? 12_500_000
+              : 11_000_000;
         const chunks = [];
         for await (const chunk of req) {
           size += chunk.length;
           if (size > maxRequestBytes) {
             send({ error: "Файл слишком большой" }, 413);
-            req.destroy();
+            if (!telegramWebhook) req.destroy();
             return;
           }
           chunks.push(chunk);
         }
         const raw = Buffer.concat(chunks).toString();
+        if (telegramWebhook) {
+          const update = JSON.parse(raw);
+          await store.notifications.telegramBot.receive(update, secret);
+          return send({ ok: true });
+        }
         data = raw ? JSON.parse(raw) : {};
       }
       for (const [key, value] of sessions)
@@ -329,6 +354,8 @@ export function createApp({
       if (snippet && method === "DELETE")
         return send({ ok: true, removed: store.removeSnippet(snippet[1]) });
       const alerts = store.notifications;
+      if (path === "/api/telegram/connection" && method === "POST")
+        return send(await alerts.telegramBot.connection(data));
       if (path === "/api/notifications") {
         if (method === "GET")
           return send({ config: alerts.config(), log: alerts.log() });
@@ -804,8 +831,11 @@ export function createApp({
         const campaign = url.searchParams.get("campaign") || "";
         const params = url.searchParams;
         const ranged =
-          params.has("from") || params.has("to") || params.has("period");
-        const range = reportRange(params);
+          params.has("from") ||
+          params.has("to") ||
+          params.has("period") ||
+          (campaign && params.get("scope") === "all");
+        const range = overviewRange(store, params, reportRange(params));
         if (path.endsWith("/overview") || path.includes("/responders.")) {
           if (!ranged && since) {
             requireValue(since < range.until, "Некорректная дата");
@@ -814,7 +844,7 @@ export function createApp({
           }
           const args = { campaign, since: range.since, until: range.until };
           if (path.endsWith("/overview"))
-            return send(analyticsOverview(store, args, range.days));
+            return send(analyticsOverview(store, args, range.days, range));
           const ext = path.endsWith(".csv") ? "csv" : "xlsx";
           const data = await exportResponders(
             store,
@@ -954,7 +984,11 @@ export function createApp({
       if (!res.headersSent)
         send(
           {
-            ...(e.code === "MAILBOX_BUSY" ? { code: e.code } : {}),
+            ...(["MAILBOX_BUSY", "WEBHOOK_CONFLICT", "TELEGRAM_ERROR"].includes(
+              e.code,
+            )
+              ? { code: e.code }
+              : {}),
             ...(e.missingVariable
               ? { missingVariable: e.missingVariable }
               : {}),
@@ -967,7 +1001,11 @@ export function createApp({
                 ? "Некорректный JSON"
                 : e.message || "Ошибка запроса",
           },
-          [404, 409].includes(e.status) ? e.status : 400,
+          e.code === "TELEGRAM_ERROR"
+            ? 502
+            : [404, 409].includes(e.status)
+              ? e.status
+              : 400,
         );
     }
   });

@@ -79,6 +79,7 @@ export async function initializeFullInbox(c, now = Date.now()) {
         validity: String(c.mailbox.uidValidity),
         // Starting at zero preserves mail arriving during verification. The
         // timestamp baseline filters old messages during bounded background scans.
+        backfillThrough: Number(c.mailbox.uidNext || 1) - 1,
         uid: 0,
         caughtUp: Number(c.mailbox.uidNext || 1) <= 1,
       };
@@ -139,6 +140,11 @@ export async function syncFullInbox(gateway, m, onMessage) {
           : {};
         const current = {
           validity,
+          backfillThrough:
+            previous.validity === validity
+              ? (previous.backfillThrough ??
+                (previous.caughtUp === false ? max : 0))
+              : max,
           uid: previous.validity === validity ? Number(previous.uid || 0) : 0,
           caughtUp: true,
           refreshUid:
@@ -269,6 +275,15 @@ export async function syncFullInbox(gateway, m, onMessage) {
                   folder: path,
                   validity,
                   uid: msg.uid,
+                  telegramBackfill: msg.uid <= current.backfillThrough,
+                  ignoreTelegram:
+                    isJunkFolder ||
+                    folder.specialUse === "\\Trash" ||
+                    p.headers.has("list") ||
+                    /^(bulk|list|junk)$/i.test(
+                      String(p.headers.get("precedence") || ""),
+                    ),
+                  fromName: p.from?.value?.[0]?.name,
                   identity,
                   messageId: p.messageId,
                   references,

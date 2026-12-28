@@ -1,5 +1,6 @@
 import { item, normalizeEntry } from "./suppressions.mjs";
 import { DatabaseSync } from "node:sqlite";
+import { timezoneFormatter } from "./telegram-settings.mjs";
 import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
@@ -99,6 +100,14 @@ export class Store {
     );
     this.key = Buffer.from(key, "hex");
     this.db = new DatabaseSync(path);
+    let lastZone, formatter;
+    this.db.function("report_day", { deterministic: true }, (time, zone) => {
+      if (zone !== lastZone) {
+        formatter = timezoneFormatter(zone);
+        lastZone = zone;
+      }
+      return formatter.format(time);
+    });
     this.db.function("report_lower", { deterministic: true }, (value) =>
       String(value ?? "").toLowerCase(),
     );
@@ -117,6 +126,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_notes(conversation_key TEXT PRIMARY KEY,note TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reply_snippets(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,shortcut TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,chat_id TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_updates_created ON telegram_updates(created);
+      CREATE TABLE IF NOT EXISTS telegram_cards(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,meta TEXT NOT NULL DEFAULT '{}',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_cards_entity ON telegram_cards(kind,entity_id);
       CREATE TABLE IF NOT EXISTS notification_settings(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS notification_log(id INTEGER PRIMARY KEY AUTOINCREMENT,channel TEXT NOT NULL,event TEXT NOT NULL,ok INTEGER NOT NULL,detail TEXT NOT NULL,created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
@@ -2132,9 +2145,83 @@ export class Store {
             /* Never block inbox capture on diagnostic parsing. */
           }
         }
+        this.notifyIncoming(mid, inbound, captured.id, related, now);
       }
       return captured;
     });
+  }
+  notifyIncoming(mid, inbound, id, related, now) {
+    if (inbound.backfill) return;
+    const linked =
+      related?.kind === "reply" && (related.campaign_id || related.lead_id);
+    // A reply to a manual follow-up may still belong to the original campaign.
+    // Keep that attribution local to Telegram so the public webhook stays unchanged.
+    let campaignId = related?.campaign_id;
+    if (id && !linked && related?.kind === "reply" && related.parent) {
+      const campaigns = this.db
+        .prepare(
+          `SELECT DISTINCT campaign_id FROM (
+    SELECT f.campaign_id FROM messages m JOIN full_inbox_outgoing o ON o.message_id=m.id
+    JOIN full_inbox_messages f ON f.id=json_extract(o.metadata,'$.replyToId')
+    WHERE m.mailbox_id=? AND m.message_id=? AND m.direction='out'
+    UNION SELECT campaign_id FROM messages WHERE mailbox_id=? AND message_id IN (SELECT value FROM json_each(?))
+    ) WHERE campaign_id IS NOT NULL LIMIT 2`,
+        )
+        .all(
+          mid,
+          related.parent,
+          mid,
+          JSON.stringify(inbound.references || []),
+        );
+      if (campaigns.length === 1) campaignId = campaigns[0].campaign_id;
+    }
+    if (
+      !linked &&
+      !campaignId &&
+      (!id || !/^inbox$/i.test(inbound.folder || "INBOX"))
+    )
+      return;
+    const skip =
+      inbound.telegramBackfill ||
+      inbound.ignoreTelegram ||
+      inbound.isJunkFolder ||
+      !["reply", "mail"].includes(inbound.type || "mail") ||
+      related?.kind === "warmup" ||
+      !inbound.from ||
+      /^(spam|junk|trash|deleted items|sent|drafts|спам|корзина|отправленные|черновики)$/i.test(
+        inbound.folder,
+      ) ||
+      this.db
+        .prepare("SELECT 1 FROM mailboxes WHERE email=? COLLATE NOCASE")
+        .get(inbound.from) ||
+      (id &&
+        /^<[^<>\s]+@[^<>\s]+>$/.test(inbound.messageId) &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM full_inbox_messages WHERE mailbox_id=? AND json_extract(metadata,'$.messageId')=? AND id<>? LIMIT 1",
+          )
+          .get(mid, inbound.messageId, id));
+    if (skip && !linked) return;
+    this.notify(
+      linked || campaignId ? "new_reply" : "inbox_incoming",
+      {
+        mailboxId: mid,
+        campaignId,
+        leadId: related?.lead_id,
+        email: related?.recipient || inbound.from,
+        subject: inbound.subject,
+        snippet: (inbound.text || "").slice(0, 300),
+        messageId: related?.id,
+      },
+      now,
+      {
+        skip,
+        telegramOnly: !linked,
+        threadId: id,
+        fromName: inbound.fromName,
+        snippet: inbound.text || inbound.html,
+      },
+    );
   }
   ingest(mid, inbound, now = Date.now(), options = {}) {
     return this.transaction(() => {
@@ -2229,22 +2316,8 @@ export class Store {
         );
       const received = this.message(id);
       if (!received) return null;
-      if (
-        kind === "reply" &&
-        (original.lead_id || original.campaign_id) &&
-        !inbound.backfill &&
-        !options.backfill
-      ) {
-        this.notify("new_reply", {
-          mailboxId: mid,
-          campaignId: original.campaign_id,
-          leadId: original.lead_id,
-          email: from,
-          subject: inbound.subject,
-          snippet: (inbound.text || "").slice(0, 300),
-          messageId: id,
-        });
-      }
+      if (!options.fullInboxId && !options.backfill)
+        this.notifyIncoming(mid, inbound, null, received, now);
       let bounceDiag = null;
       let suppressed = false;
       if (kind === "bounce") {

@@ -1,37 +1,18 @@
 import { createHmac } from "node:crypto";
 import { requireValue } from "./core.mjs";
 
+import { TelegramBot } from "./telegram-bot.mjs";
+import {
+  telegramDefaults,
+  mergeEvents,
+  mergeTelegram,
+} from "./telegram-settings.mjs";
 const defaults = { newReply: true, warmLead: true, mailboxAlert: true };
 const eventKeys = {
   new_reply: "newReply",
   warm_lead: "warmLead",
   mailbox_alert: "mailboxAlert",
 };
-const titles = {
-  test: "Тестовое уведомление Dmailio",
-  new_reply: "Новый ответ",
-  warm_lead: "Тёплый лид",
-  mailbox_alert: "Отправка с ящика заблокирована",
-};
-function text(event, p) {
-  return [
-    titles[event],
-    p.email,
-    p.subject,
-    p.snippet,
-    p.status === "call"
-      ? "Созвон"
-      : p.status === "interested"
-        ? "Есть интерес"
-        : "",
-    p.reason,
-    p.campaign && "Кампания: " + p.campaign,
-    p.mailbox && "Ящик: " + p.mailbox,
-  ]
-    .filter(Boolean)
-    .join("\n")
-    .slice(0, 4000);
-}
 function validUrl(value) {
   if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return false;
   const url = new URL(value);
@@ -51,6 +32,7 @@ function check(channel, c) {
 }
 function publicConfig(c) {
   return {
+    telegram: c.telegram,
     telegramEnabled: c.telegramEnabled,
     hasTelegramToken: !!c.telegramBotToken,
     telegramChatId: c.telegramChatId,
@@ -66,13 +48,19 @@ export class Notifications {
     this.db = store.db;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
+    this.telegramBot = new TelegramBot({
+      store,
+      notifications: this,
+      fetchImpl: (...args) => this.fetchImpl(...args),
+      timeoutMs,
+    });
     this.cooldowns = new Map();
   }
   settings() {
     const row = this.db
       .prepare("SELECT config FROM notification_settings WHERE id=1")
       .get();
-    return row
+    const config = row
       ? JSON.parse(row.config)
       : {
           telegramEnabled: false,
@@ -81,6 +69,8 @@ export class Notifications {
           webhookUrl: "",
           events: { ...defaults },
         };
+    config.telegram ??= telegramDefaults(config.events);
+    return config;
   }
   config() {
     return publicConfig(this.settings());
@@ -90,7 +80,15 @@ export class Notifications {
       input && typeof input === "object" && !Array.isArray(input),
       "Некорректные настройки",
     );
+    if (this.telegramBot.busy)
+      throw Object.assign(Error("Дождитесь завершения проверки Telegram"), {
+        status: 409,
+      });
     const c = this.settings();
+    const oldChat = c.telegramChatId,
+      oldToken = c.telegramBotToken,
+      oldSettings = JSON.stringify(c.telegram);
+    const first = !this.db.prepare("SELECT 1 FROM notification_settings").get();
     for (const key of ["telegramEnabled", "webhookEnabled"]) {
       if (input[key] !== undefined) {
         requireValue(
@@ -125,25 +123,48 @@ export class Notifications {
           key === "webhookSecret" ? input[key] : input[key].trim(),
         );
     }
-    requireValue(
-      input.events === undefined ||
-        (input.events &&
-          typeof input.events === "object" &&
-          !Array.isArray(input.events)),
-      "Некорректный список событий",
-    );
-    for (const key of Object.keys(defaults)) {
-      const flag = input.events?.[key];
-      if (flag !== undefined) {
-        requireValue(
-          typeof flag === "boolean",
-          "Некорректное состояние события",
-        );
-        c.events[key] = flag;
-      }
+    mergeEvents(c.events, input.events);
+    if (first) c.telegram = telegramDefaults(c.events);
+    mergeTelegram(c.telegram, input.telegram);
+    const changedToken =
+      oldToken !== c.telegramBotToken &&
+      (!oldToken ||
+        !c.telegramBotToken ||
+        this.store.unseal(oldToken) !== this.store.unseal(c.telegramBotToken));
+    if (changedToken || oldChat !== c.telegramChatId) {
+      delete c.telegramWebhookSecret;
+      Object.assign(c.telegram, {
+        interactiveEnabled: false,
+        webhookState: "inactive",
+        verifiedAt: null,
+        botUsername: "",
+        lastInboundAt: null,
+        lastOutboundAt: null,
+        lastError: "",
+      });
     }
+    if (
+      !first &&
+      (changedToken ||
+        oldChat !== c.telegramChatId ||
+        oldSettings !== JSON.stringify(c.telegram))
+    )
+      c.telegram.configRev++;
     for (const channel of ["telegram", "webhook"])
       if (c[channel + "Enabled"]) check(channel, c);
+    return this.write(c);
+  }
+  updateTelegram(rev, patch, secret) {
+    return this.store.transaction(() => {
+      const c = this.settings();
+      if (c.telegram.configRev !== rev) return null;
+      Object.assign(c.telegram, patch);
+      if (secret === null) delete c.telegramWebhookSecret;
+      else if (secret) c.telegramWebhookSecret = this.store.seal(secret);
+      return this.write(c);
+    });
+  }
+  write(c) {
     this.db
       .prepare(
         "INSERT INTO notification_settings VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,updated=excluded.updated",
@@ -162,12 +183,18 @@ export class Notifications {
     check(channel, c);
     return this.send(channel, c, "test", {});
   }
-  async emit(event, payload, now = Date.now()) {
+  async emit(event, payload, now = Date.now(), context = {}) {
     const c = this.settings();
-    const channels = ["telegram", "webhook"].filter(
-      (channel) => c[channel + "Enabled"],
-    );
-    if (!channels.length || !c.events[eventKeys[event]]) return;
+    const channels = [];
+    if (
+      c.telegramEnabled &&
+      !context.skip &&
+      this.telegramBot.enabled(c.telegram, event, payload)
+    )
+      channels.push("telegram");
+    if (!context.telegramOnly && c.webhookEnabled && c.events[eventKeys[event]])
+      channels.push("webhook");
+    if (!channels.length) return;
     if (event === "mailbox_alert") {
       const key = payload.mailboxId + ":" + payload.reason;
       for (const [k, until] of this.cooldowns)
@@ -177,7 +204,7 @@ export class Notifications {
     }
     const mailbox = this.db
       .prepare("SELECT email FROM mailboxes WHERE id=?")
-      .get(payload.mailboxId)?.email;
+      .get(payload.mailboxId ?? null)?.email;
     const campaign = payload.campaignId
       ? this.db
           .prepare("SELECT name FROM campaigns WHERE id=?")
@@ -185,27 +212,25 @@ export class Notifications {
       : undefined;
     await Promise.all(
       channels.map((channel) =>
-        this.send(channel, c, event, { ...payload, mailbox, campaign }),
+        this.send(
+          channel,
+          c,
+          event,
+          { ...payload, mailbox, campaign },
+          context,
+        ),
       ),
     );
   }
-  async send(channel, c, event, payload) {
+  async send(channel, c, event, payload, context) {
     let ok = false,
       detail;
     try {
       const headers = { "Content-Type": "application/json" };
-      let url, body;
+      let url, body, response;
       if (channel === "telegram") {
-        const token = this.store.unseal(c.telegramBotToken);
-        url =
-          "https://api.telegram.org/bot" +
-          encodeURIComponent(token).replace("%3A", ":") +
-          "/sendMessage";
-        body = JSON.stringify({
-          chat_id: c.telegramChatId,
-          text: text(event, payload),
-          disable_web_page_preview: true,
-        });
+        await this.telegramBot.deliver(c, event, { ...payload, ...context });
+        ok = true;
       } else {
         url = c.webhookUrl;
         body = JSON.stringify({ event, timestamp: Date.now(), payload });
@@ -216,18 +241,16 @@ export class Notifications {
             createHmac("sha256", this.store.unseal(c.webhookSecret))
               .update(body)
               .digest("hex");
+        response = await this.fetchImpl(url, {
+          method: "POST",
+          headers,
+          body,
+          redirect: "error",
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        ok = response.ok;
+        await response.body?.cancel();
       }
-      const response = await this.fetchImpl(url, {
-        method: "POST",
-        headers,
-        body,
-        redirect: "error",
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      ok = response.ok;
-      if (ok && channel === "telegram")
-        ok = (await response.json()).ok === true;
-      else await response.body?.cancel();
       detail = ok
         ? "Отправлено"
         : "Ошибка отправки (HTTP " + response.status + ")";
@@ -239,6 +262,13 @@ export class Notifications {
           : "Ошибка отправки";
       ok = false;
     }
+    if (channel === "telegram")
+      this.updateTelegram(
+        c.telegram.configRev,
+        ok
+          ? { lastOutboundAt: Date.now(), lastError: "" }
+          : { lastError: detail },
+      );
     this.store.transaction(() => {
       this.db
         .prepare(

@@ -2,6 +2,52 @@ import ExcelJS from "exceljs";
 import { requireValue } from "./core.mjs";
 import { mailboxDetails } from "./system-health.mjs";
 
+import { timezoneFormatter } from "./telegram-settings.mjs";
+
+// First instant of a local date, including zones where midnight is skipped.
+function localBoundary(utc, formatter) {
+  const target = date(utc);
+  let lo = utc - 86400000,
+    hi = utc + 86400000;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (formatter.format(mid) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+export function overviewRange(store, params, range, now = Date.now()) {
+  const tz = params.has("tz") ? timezoneFormatter(params.get("tz")) : null;
+  const campaign = params.get("campaign");
+  if (campaign && params.get("scope") === "all") {
+    const { first } = store.db
+      .prepare(
+        "SELECT min(coalesce(sent,created)) first FROM messages WHERE campaign_id=? AND direction='out' AND kind='campaign' AND status='sent' AND coalesce(sent,created)<=?",
+      )
+      .get(campaign, now);
+    const since = first ?? now;
+    const from = tz ? tz.format(since) : date(since);
+    const to = tz ? tz.format(now) : date(now);
+    return {
+      since,
+      until: now + 1,
+      from,
+      to,
+      timezone: params.get("tz") || "UTC",
+      days: (Date.parse(to) - Date.parse(from)) / 86400000 + 1,
+    };
+  }
+  if (!tz || !params.has("from")) return range;
+  return {
+    ...range,
+    since: localBoundary(range.since, tz),
+    until: localBoundary(range.until, tz),
+    timezone: params.get("tz"),
+    from: params.get("from"),
+    to: params.get("to"),
+  };
+}
+
 const labels = {
   new: "Новый",
   interested: "Интересно",
@@ -92,7 +138,7 @@ function metrics(row, includeWarm = true) {
   };
 }
 
-export function analyticsOverview(store, args, days) {
+export function analyticsOverview(store, args, days, period = {}) {
   const funnel = {
     ...counts(),
     interested: 0,
@@ -162,8 +208,8 @@ export function analyticsOverview(store, args, days) {
   }
   const active = (r) => r.sent || r.replied || r.bounced;
   return {
-    from: date(args.since),
-    to: date(args.until - 1),
+    from: period.from ?? date(args.since),
+    to: period.to ?? date(args.until - 1),
     days,
     campaign: args.campaign,
     funnel: metrics(funnel),
