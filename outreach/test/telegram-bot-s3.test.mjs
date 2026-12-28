@@ -298,9 +298,61 @@ for (const empty of ["compact", "skip"])
         .get().last_slot,
       "weekly:2026-12-28",
     );
-    if (cards.length)
+    if (cards.length) {
+      assert.match(cards[0].text, /2026-12-21–2026-12-27/);
       assert.match(cards[0].text, /отправок не было · Ящиков в норме: 1\/1/);
+    }
   });
+
+test("Sunday digest catches up on Monday at 08:59 Moscow only once", async (t) => {
+  const { cards, restart, store } = await fixture(
+    t,
+    { weeklyDigest: true },
+    { weekday: 7, empty: "compact" },
+  );
+  await restart(now - 60000);
+  await restart(now - 1000);
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].text, /2026-12-20–2026-12-26/);
+  assert.equal(
+    store.db
+      .prepare(
+        "SELECT last_slot FROM telegram_schedule_state WHERE key='weekly'",
+      )
+      .get().last_slot,
+    "weekly:2026-12-27",
+  );
+});
+
+test("Sunday digest expires at Monday 09:00 Moscow", async (t) => {
+  const { cards, restart } = await fixture(
+    t,
+    { weeklyDigest: true },
+    { weekday: 7, empty: "compact" },
+  );
+  await restart(now);
+  assert.equal(cards.length, 0);
+});
+
+for (const [count, expected] of [
+  [19, 0],
+  [20, 1],
+  [25, 1],
+  [26, 0],
+]) {
+  test("bounce spike with two bounces out of " + count, async (t) => {
+    const { campaign, send, feedback, tick, cards } = await fixture(t, {
+      bounceSpike: true,
+    });
+    campaign(count + 1);
+    const batch = send(count);
+    feedback(batch[0], "bounce");
+    feedback(batch[1], "bounce");
+    await tick();
+    assert.equal(cards.length, expected);
+    if (expected) assert.ok(cards[0].text.includes("2 из " + count));
+  });
+}
 
 test("weekly cohort, real A/B winner, active to completed only once", async (t) => {
   const { campaign, store, tick, cards, last, send, feedback, restart } =

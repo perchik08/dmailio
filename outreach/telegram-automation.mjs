@@ -22,13 +22,14 @@ function digestWindow(d, now) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(now);
-  const delta = weekday - d.weekday;
+  const delta = (weekday - d.weekday + 7) % 7;
   if (!((delta === 0 && time >= d.time) || (delta === 1 && time < d.time)))
     return;
+  const scheduled = today - delta * day;
   return {
-    slot: "weekly:" + date(today - (weekday - 1) * day),
-    from: date(today - 7 * day),
-    to: date(today - day),
+    slot: "weekly:" + date(scheduled),
+    from: date(scheduled - 7 * day),
+    to: date(scheduled - day),
     tz: d.timezone,
   };
 }
@@ -150,7 +151,7 @@ export class TelegramAutomation {
             `SELECT count(*) sent,sum(EXISTS(SELECT 1 FROM messages b WHERE b.mailbox_id=s.mailbox_id AND b.direction='in' AND b.kind='bounce' AND b.parent=s.message_id AND b.created BETWEEN ? AND ?)) bounced FROM messages s WHERE mailbox_id=? AND direction='out' AND status='sent' AND kind!='warmup' AND coalesce(sent,created) BETWEEN ? AND ?`,
           )
           .get(since, this.now, m.id, since, this.now);
-        if (sent >= 20 && bounced >= 3 && 100 * bounced >= 8 * sent)
+        if (sent >= 20 && 100 * bounced >= 8 * sent)
           await this.incident(
             "bounce_spike",
             m.id,
