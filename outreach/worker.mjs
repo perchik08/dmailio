@@ -5,10 +5,12 @@ import {
 } from "./diagnostics/analyzer.mjs";
 import { createDnsReputationService } from "./diagnostics/dns-reputation.mjs";
 import { smtpReply } from "./diagnostics/dsn-parser.mjs";
+import { TelegramAutomation } from "./telegram-automation.mjs";
 
 export class Worker {
   constructor(store, gateway, options = {}) {
     this.store = store;
+    this.automation = new TelegramAutomation(store);
     this.gateway = gateway;
     this.running = false;
     this.inFlight = false;
@@ -165,12 +167,19 @@ export class Worker {
     };
   }
   async tick(now = Date.now()) {
-    if (this.inFlight) return;
+    if (this.inFlight) {
+      const health = this.health();
+      if (health.stale) this.automation.tick(now, health).catch(() => {});
+      return;
+    }
     this.inFlight = true;
     const start = Date.now();
+    const previous = this.health(start);
+    let leased = false;
     this.lastTickAt = start;
     try {
       if (!this.lease()) return;
+      leased = true;
       try {
         await this.runCycle(now);
       } finally {
@@ -186,6 +195,12 @@ export class Worker {
       this.lastErrorAt = Date.now();
       this.consecutiveErrors++;
     } finally {
+      if (leased)
+        this.automation
+          .tick(now, { ...this.health(), stale: previous.stale })
+          .catch(() => {
+            /* Telegram outages must not interrupt delivery. */
+          });
       this.inFlight = false;
       this.lastDurationMs = Date.now() - start;
     }
@@ -244,7 +259,11 @@ export class Worker {
       if (message.kind === "campaign") {
         const c = this.store.campaign(message.campaign_id);
         const l = c.leads.find((x) => x.id === message.lead_id);
-        if (c.status !== "active" || l.status !== "sending") {
+        if (
+          c.status !== "active" ||
+          l.status !== "sending" ||
+          this.store.mailbox(message.mailbox_id).manualPaused
+        ) {
           this.store.cancelReservation(message.id);
           continue;
         }

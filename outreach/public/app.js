@@ -3457,7 +3457,7 @@ function mailboxDetailMarkup(m, pane = "") {
           </div>
         </div>`
       : "";
-  return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p></div><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div>${topBanner}<div class="tabs detail-tabs">${[
+  return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p>${m.manualPaused ? '<span class="manual-pause-badge">На ручной паузе</span>' : ""}</div><div class="mailbox-controls"><button id="detail-manual-pause" title="Управляет отправкой писем с ящика">${m.manualPaused ? "Снять с паузы" : "Поставить на паузу"}</button><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div></div>${topBanner}<div class="tabs detail-tabs">${[
     ["stats", "Статистика прогрева"],
     [
       "diagnostics",
@@ -3514,6 +3514,30 @@ async function renderMailboxDetail() {
     return selectTab("diagnostics");
   });
   click("banner-resolve-diagnostics", () => resolveMailboxDiagnostics(m.id));
+  click("detail-manual-pause", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await api(`/mailboxes/${m.id}/manual-pause`, {
+        paused: !m.manualPaused,
+        expectedRevision: m.manualPauseRev,
+      });
+      await refresh();
+      document.getElementById("detail-manual-pause")?.focus();
+      notice(
+        result.paused
+          ? "Ящик на ручной паузе"
+          : result.blocked
+            ? "Пауза снята. Блокировка отправки сохраняется"
+            : "Ручная пауза снята",
+      );
+    } catch (err) {
+      if (err.status === 409) await refresh();
+      throw err;
+    } finally {
+      button.disabled = false;
+    }
+  });
   click("detail-warmup-toggle", async () => {
     const enabled = !m.warmup.enabled;
     if (
@@ -5628,6 +5652,13 @@ function notificationLog(log) {
     return '<p class="hint">Отправок пока нет. Проверьте канал кнопкой «Отправить тест».</p>';
   const labels = {
     ...telegramEvents,
+    weeklyDigest: "Еженедельный отчёт",
+    campaignCompleted: "Кампания завершена",
+    warmupComplete: "Прогрев от 14 дней",
+    syncError: "Сбой синхронизации IMAP",
+    bounceSpike: "Рост отказов",
+    spamSpike: "Попадания в спам",
+    workerHealth: "Сбой воркера",
     test: "Тест",
     tgReplySent: "Ответ из Telegram",
     tgAction: "Действие в Telegram",

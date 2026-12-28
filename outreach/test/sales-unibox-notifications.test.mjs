@@ -343,7 +343,7 @@ test("committed events only, duplicate suppression, alert cooldown by reason and
     { pauseMailbox: "block" },
     now + 1800001,
   );
-  store.dispatch.checked(m.id);
+  store.dispatch.clearDiagnosticBlock(m.id);
   store.dispatch.recordAsyncPolicyEvent(
     m.id,
     { pauseMailbox: "block", policyReason: "POLICY_BLOCK" },

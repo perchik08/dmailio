@@ -448,7 +448,7 @@ test("reply start rejects unavailable mailboxes, suppressed addresses and missin
     await click("Ответить");
     assert.match(calls.at(-1).body.text, /Ящик недоступен/);
   }
-  store.markMailbox(mailbox.id, true);
+  store.dispatch.clearDiagnosticBlock(mailbox.id);
   store.suppress(recipient, "manual");
   await click("Ответить");
   assert.match(calls.at(-1).body.text, /стоп-листе/);

@@ -15,6 +15,15 @@ export class Dispatch {
       `CREATE TABLE IF NOT EXISTS mailbox_dispatch_policy(mailbox_id TEXT PRIMARY KEY REFERENCES mailboxes(id),settings TEXT NOT NULL DEFAULT '{}',paused_until INTEGER NOT NULL DEFAULT 0,blocked INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',checked_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS marketing_sender_default(id INTEGER PRIMARY KEY CHECK(id=1),mailbox_id TEXT REFERENCES mailboxes(id));CREATE TABLE IF NOT EXISTS marketing_outgoing(request_key TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),payload TEXT NOT NULL,provider_message_id TEXT);`,
     );
     this.store.transaction(() => {
+      const columns = this.db
+        .prepare("PRAGMA table_info(mailbox_dispatch_policy)")
+        .all();
+      for (const name of ["manual_paused", "manual_pause_rev"])
+        if (!columns.some((c) => c.name === name))
+          this.db.exec(
+            `ALTER TABLE mailbox_dispatch_policy ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`,
+          );
+
       if (
         !this.db
           .prepare("PRAGMA table_info(messages)")
@@ -70,7 +79,7 @@ export class Dispatch {
     this.save(id, {});
     this.db
       .prepare(
-        "UPDATE mailbox_dispatch_policy SET checked_at=?,paused_until=0,blocked=0,reason='' WHERE mailbox_id=?",
+        "UPDATE mailbox_dispatch_policy SET checked_at=?,blocked=CASE WHEN reason='AUTH_REQUIRED' THEN 0 ELSE blocked END,reason=CASE WHEN reason='AUTH_REQUIRED' THEN '' ELSE reason END WHERE mailbox_id=?",
       )
       .run(now, id);
   }
@@ -101,7 +110,11 @@ export class Dispatch {
     }
     if (!reason) return;
     const current = this.policy(id);
-    if (current.blocked && reason !== "AUTH_REQUIRED") return;
+    if (
+      current.blocked &&
+      (current.reason !== reason || reason !== "AUTH_REQUIRED")
+    )
+      return;
     if (pause) pause = Math.max(pause, current.pausedUntil);
     this.save(id, {});
     this.db
@@ -185,23 +198,25 @@ export class Dispatch {
     const used = rows.reduce((n, row) => n + row.quota_units, 0),
       limit = this.dailyLimit(m, p),
       remaining = Math.max(0, limit - used);
-    let reason = !m.enabled
-      ? "DISABLED"
-      : !m.verified
-        ? "UNVERIFIED"
-        : m.error
-          ? "CONNECTION_ERROR"
-          : p.blocked
-            ? p.reason
-            : p.pausedUntil > now
+    let reason = m.manualPaused
+      ? "MANUAL_PAUSE"
+      : !m.enabled
+        ? "DISABLED"
+        : !m.verified
+          ? "UNVERIFIED"
+          : m.error
+            ? "CONNECTION_ERROR"
+            : p.blocked
               ? p.reason
-              : remaining < units
-                ? "QUOTA"
-                : rows.length &&
-                    now - rows.at(-1).created <
-                      Math.max(interval * 60, p.intervalSeconds) * 1000
-                  ? "INTERVAL"
-                  : "";
+              : p.pausedUntil > now
+                ? p.reason
+                : remaining < units
+                  ? "QUOTA"
+                  : rows.length &&
+                      now - rows.at(-1).created <
+                        Math.max(interval * 60, p.intervalSeconds) * 1000
+                    ? "INTERVAL"
+                    : "";
     let nextAvailableAt = now;
     if (reason === "INTERVAL")
       nextAvailableAt =
@@ -220,6 +235,7 @@ export class Dispatch {
     }
     if (
       [
+        "MANUAL_PAUSE",
         "DISABLED",
         "UNVERIFIED",
         "CONNECTION_ERROR",

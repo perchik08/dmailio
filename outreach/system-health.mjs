@@ -1,11 +1,12 @@
 export function mailboxDetails(store) {
   return store.db
     .prepare(
-      `SELECT m.id,m.email,json_extract(m.config,'$.enabled') enabled,m.verified,m.last_sync lastSyncAt,m.error lastError,p.blocked,p.reason,p.paused_until pausedUntil FROM mailboxes m LEFT JOIN mailbox_dispatch_policy p ON p.mailbox_id=m.id ORDER BY m.email`,
+      `SELECT m.id,m.email,json_extract(m.config,'$.enabled') enabled,m.verified,m.last_sync lastSyncAt,m.error lastError,p.manual_paused manualPaused,coalesce(p.manual_pause_rev,0) manualPauseRev,p.blocked,p.reason,p.paused_until pausedUntil FROM mailboxes m LEFT JOIN mailbox_dispatch_policy p ON p.mailbox_id=m.id ORDER BY m.email`,
     )
     .all()
     .map(({ reason, ...m }) => ({
       ...m,
+      manualPaused: Boolean(m.manualPaused),
       enabled: Boolean(m.enabled),
       verified: Boolean(m.verified),
       blocked: Boolean(m.blocked),
@@ -42,8 +43,8 @@ export function systemHealth(store, worker, privateView, strict, send) {
   const mailboxes = { total: list.length, active: 0, blocked: 0, paused: 0 };
   for (const m of list) {
     if (m.blocked) mailboxes.blocked++;
-    else if (m.pausedUntil > now) mailboxes.paused++;
-    else if (m.enabled && m.verified) mailboxes.active++;
+    if (m.manualPaused || m.pausedUntil > now) mailboxes.paused++;
+    else if (!m.blocked && m.enabled && m.verified) mailboxes.active++;
   }
   return send(
     {

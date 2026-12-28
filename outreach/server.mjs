@@ -105,6 +105,8 @@ export function createApp({
     typeof password === "string" && password.length >= 16,
     "DMAILIO_PASSWORD: минимум 16 символов",
   );
+  store.notifications.telegramBot.verifyMailbox = (id) =>
+    verifyMailbox(store, gateway, id);
   store.notifications.telegramBot.worker = worker;
   store.notifications.telegramBot.getHealth = () =>
     systemHealth(store, worker, false, false, (data) => data);
@@ -426,10 +428,14 @@ export function createApp({
         return send(store.mailboxOverview());
       }
       const mailboxPage = path.match(
-        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings|diagnostics)$/,
+        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings|diagnostics|manual-pause)$/,
       );
       if (mailboxPage) {
         const [, id, action] = mailboxPage;
+        if (action === "manual-pause" && method === "POST")
+          return send(
+            store.setManualPause(id, data.paused, data.expectedRevision),
+          );
         if (action === "detail" && method === "GET")
           return send(store.mailboxDetail(id));
         if (action === "settings" && method === "POST")
@@ -985,9 +991,12 @@ export function createApp({
       if (!res.headersSent)
         send(
           {
-            ...(["MAILBOX_BUSY", "WEBHOOK_CONFLICT", "TELEGRAM_ERROR"].includes(
-              e.code,
-            )
+            ...([
+              "REVISION_CONFLICT",
+              "MAILBOX_BUSY",
+              "WEBHOOK_CONFLICT",
+              "TELEGRAM_ERROR",
+            ].includes(e.code)
               ? { code: e.code }
               : {}),
             ...(e.missingVariable
