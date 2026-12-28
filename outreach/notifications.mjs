@@ -85,7 +85,8 @@ export class Notifications {
         status: 409,
       });
     const c = this.settings();
-    const oldChat = c.telegramChatId,
+    const wasInteractive = c.telegram.interactiveEnabled,
+      oldChat = c.telegramChatId,
       oldToken = c.telegramBotToken,
       oldSettings = JSON.stringify(c.telegram);
     const first = !this.db.prepare("SELECT 1 FROM notification_settings").get();
@@ -152,12 +153,28 @@ export class Notifications {
       c.telegram.configRev++;
     for (const channel of ["telegram", "webhook"])
       if (c[channel + "Enabled"]) check(channel, c);
-    return this.write(c);
+    return this.store.transaction(() => {
+      if (
+        changedToken ||
+        oldChat !== c.telegramChatId ||
+        ((!c.telegramEnabled || !c.telegram.interactiveEnabled) &&
+          wasInteractive)
+      )
+        this.invalidateTelegram();
+      return this.write(c);
+    });
+  }
+  invalidateTelegram() {
+    this.db.exec(
+      "DELETE FROM telegram_sessions; DELETE FROM telegram_actions; UPDATE telegram_cards SET meta='{}' WHERE meta<>'{}';",
+    );
   }
   updateTelegram(rev, patch, secret) {
     return this.store.transaction(() => {
       const c = this.settings();
       if (c.telegram.configRev !== rev) return null;
+      if (patch.interactiveEnabled === false || secret === null)
+        this.invalidateTelegram();
       Object.assign(c.telegram, patch);
       if (secret === null) delete c.telegramWebhookSecret;
       else if (secret) c.telegramWebhookSecret = this.store.seal(secret);
@@ -186,6 +203,18 @@ export class Notifications {
   async emit(event, payload, now = Date.now(), context = {}) {
     const c = this.settings();
     const channels = [];
+    if (
+      context.threadIds &&
+      !context.skip &&
+      c.telegramEnabled &&
+      c.telegram.interactiveEnabled
+    ) {
+      context.skip = await this.telegramBot
+        .syncStatus(c, context.threadIds, payload.status)
+        .catch(() => false);
+      if (this.settings().telegram.configRev !== c.telegram.configRev)
+        context.skip = true;
+    }
     if (
       c.telegramEnabled &&
       !context.skip &&
@@ -269,6 +298,10 @@ export class Notifications {
           ? { lastOutboundAt: Date.now(), lastError: "" }
           : { lastError: detail },
       );
+    this.record(channel, event, ok, detail);
+    return { ok, detail };
+  }
+  record(channel, event, ok, detail) {
     this.store.transaction(() => {
       this.db
         .prepare(
@@ -279,6 +312,5 @@ export class Notifications {
         "DELETE FROM notification_log WHERE id <= (SELECT id FROM notification_log ORDER BY id DESC LIMIT 1 OFFSET 100)",
       );
     });
-    return { ok, detail };
   }
 }

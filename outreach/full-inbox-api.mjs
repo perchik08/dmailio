@@ -184,15 +184,21 @@ export async function handleFullInbox({
       schedule === (data.scheduledAt != null),
       "Укажите время для отложенной отправки",
     );
-    const reserved = inbox.reserveOutgoing(data);
-    if (!schedule && reserved.reservationFresh) await worker.deliver(reserved);
-    send({
-      ...store.message(reserved.id),
-      sentCopyError: inbox.outgoing(reserved.id)?.sentCopyError || "",
-      deliveryWarning: inbox.outgoing(reserved.id)?.deliveryWarning || "",
-    });
+    send(await sendInboxMessage(store, worker, data));
     return true;
   }
   send({ error: "Метод не найден" }, 404);
   return true;
+}
+
+export async function sendInboxMessage(store, worker, data) {
+  const inbox = store.fullInbox;
+  const reserved = inbox.reserveOutgoing(data);
+  if (data.scheduledAt == null && reserved.reservationFresh)
+    await worker.deliver(reserved);
+  return {
+    ...store.message(reserved.id),
+    sentCopyError: inbox.outgoing(reserved.id)?.sentCopyError || "",
+    deliveryWarning: inbox.outgoing(reserved.id)?.deliveryWarning || "",
+  };
 }

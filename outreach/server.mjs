@@ -105,6 +105,7 @@ export function createApp({
     typeof password === "string" && password.length >= 16,
     "DMAILIO_PASSWORD: минимум 16 символов",
   );
+  store.notifications.telegramBot.worker = worker;
   store.notifications.telegramBot.getHealth = () =>
     systemHealth(store, worker, false, false, (data) => data);
   const scoreDeliverability = createDeliverabilityScorer({

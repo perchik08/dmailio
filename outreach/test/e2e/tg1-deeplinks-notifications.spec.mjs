@@ -252,6 +252,15 @@ for (const width of [1440, 390]) {
             ok: true,
             config,
             log: [
+              ...["tg_reply_sent", "tg_action", "inbox_incoming"].map(
+                (event) => ({
+                  channel: "telegram",
+                  event,
+                  ok: true,
+                  created: 1798000000000,
+                  detail: "Отправлено",
+                }),
+              ),
               {
                 channel: "telegram",
                 event: "weekly_digest",
@@ -298,6 +307,14 @@ for (const width of [1440, 390]) {
       const click = (name) =>
         host.getByRole("button", { name, exact: true }).click();
       await expect(host.locator("tbody")).toContainText("Еженедельный отчёт");
+      for (const label of [
+        "Ответ из Telegram",
+        "Действие в Telegram",
+        "Входящее в Инбокс",
+      ])
+        await expect(
+          host.getByRole("cell", { name: label, exact: true }),
+        ).toBeVisible();
       await page.locator("[name=telegramChatId]").focus();
       await page.keyboard.press("Tab");
       await expect(host.locator(":focus-visible")).toHaveCount(1);
