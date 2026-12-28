@@ -188,6 +188,33 @@ test("plain and HTML excerpts remove quotes and signatures, respect privacy", ()
   );
   assert.equal(extractCleanReplyExcerpt("a".repeat(500)).length, 400);
 });
+test("connection check includes current activity and requires a local secret and interactive mode", async (t) => {
+  const { api, register } = await setup(t);
+  const secret = await register();
+  await api(
+    webhook,
+    { update_id: 1, message: { chat: { id: 42 }, text: "/help" } },
+    200,
+    { "X-Telegram-Bot-Api-Secret-Token": secret },
+  );
+  const active = await api(connection, { action: "check" });
+  assert.ok(active.config.telegram.lastInboundAt);
+  assert.ok(active.config.telegram.lastOutboundAt);
+  assert.deepEqual(active.config, (await api(settings)).config);
+  for (const patch of [
+    { telegram: { interactiveEnabled: false } },
+    { telegramChatId: "43" },
+    { telegram: { interactiveEnabled: true } },
+  ]) {
+    await api(settings, patch);
+    const check = await api(connection, { action: "check" });
+    assert.equal(check.webhookState, "inactive");
+    assert.match(check.detail, /Подключить Webhook/);
+    assert.equal(check.config.telegram.webhookState, "inactive");
+    assert.deepEqual(check.config, (await api(settings)).config);
+  }
+  await api(webhook, {}, 403, { "X-Telegram-Bot-Api-Secret-Token": secret });
+});
 test("session, origin, webhook conflict, force, own removal and provider failure", async (t) => {
   const { api, remote } = await setup(t);
   await api(connection, { action: "check" }, 401, { origin });
@@ -203,8 +230,12 @@ test("session, origin, webhook conflict, force, own removal and provider failure
   assert.equal(check.botUsername, "DemoBot");
   assert.equal(check.chatAccessible, true);
   remote.url = "https://foreign.example.org/private";
+  await api(connection, { action: "register" }, 409);
+  assert.equal((await api(settings)).config.telegram.webhookState, "conflict");
+  await api(connection, { action: "remove" });
   const conflict = await api(connection, { action: "check" });
   assert.equal(conflict.webhookState, "conflict");
+  assert.equal((await api(settings)).config.telegram.webhookState, "conflict");
   assert.ok(!JSON.stringify(conflict).includes(remote.url));
   assert.equal(
     (await api(connection, { action: "register" }, 409)).code,
@@ -467,6 +498,45 @@ test("one card per fresh human message with full ID, no fallback or historical n
       .prepare("SELECT entity_id FROM telegram_cards WHERE kind='warm_lead'")
       .get().entity_id,
     reply.id,
+  );
+});
+test("analytics chart and overview agree at 22:00 UTC, including campaign lifetime", async (t) => {
+  const { store, api } = await setup(t);
+  const { c, sent } = fixture(store);
+  store.db
+    .prepare("UPDATE messages SET sent=? WHERE id=?")
+    .run(Date.parse("2020-11-30T22:00:00Z"), sent.id);
+  const path = "/api/analytics";
+  for (const [filter, first, timezone] of [
+    [
+      "from=2020-12-01&to=2020-12-02&tz=Europe/Moscow",
+      "2020-12-01",
+      "Europe/Moscow",
+    ],
+    ["scope=all", "2020-11-30", "UTC"],
+    ["scope=all&tz=Europe/Moscow", "2020-12-01", "Europe/Moscow"],
+  ]) {
+    const query = "?campaign=" + c.id + "&" + filter;
+    const report = await api(path + query);
+    const overview = await api(path + "/overview" + query);
+    assert.equal(report.timezone, timezone);
+    assert.equal(report.from, first);
+    assert.equal(report.from, overview.from);
+    assert.equal(report.to, overview.to);
+    assert.equal(report.days, overview.days);
+    assert.equal(report.daily[0].sent, 1);
+    assert.equal(report.daily[1].sent, 0);
+    assert.equal(report.sent, overview.funnel.sent);
+    assert.equal(report.contacted, 1);
+  }
+  assert.equal(
+    (await api(path + "?from=2020-11-30&to=2020-11-30&tz=Europe/Moscow")).sent,
+    0,
+  );
+  await api(
+    path + "?from=2020-12-01&to=2020-12-01&tz=Bad/Zone",
+    undefined,
+    400,
   );
 });
 test("overview uses first campaign send and local midnight including DST", async (t) => {

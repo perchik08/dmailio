@@ -831,15 +831,13 @@ export function createApp({
         const campaign = url.searchParams.get("campaign") || "";
         const params = url.searchParams;
         const ranged =
-          params.has("from") || params.has("to") || params.has("period");
-        let range = reportRange(params);
+          params.has("from") ||
+          params.has("to") ||
+          params.has("period") ||
+          (campaign && params.get("scope") === "all");
+        const range = overviewRange(store, params, reportRange(params));
         if (path.endsWith("/overview") || path.includes("/responders.")) {
-          range = overviewRange(store, params, range);
-          if (
-            !ranged &&
-            since &&
-            !(campaign && params.get("scope") === "all")
-          ) {
+          if (!ranged && since) {
             requireValue(since < range.until, "Некорректная дата");
             range.since = since;
             range.days = Math.ceil((range.until - since) / 86400000);

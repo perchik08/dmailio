@@ -1,5 +1,6 @@
 import { item, normalizeEntry } from "./suppressions.mjs";
 import { DatabaseSync } from "node:sqlite";
+import { timezoneFormatter } from "./telegram-settings.mjs";
 import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
@@ -99,6 +100,14 @@ export class Store {
     );
     this.key = Buffer.from(key, "hex");
     this.db = new DatabaseSync(path);
+    let lastZone, formatter;
+    this.db.function("report_day", { deterministic: true }, (time, zone) => {
+      if (zone !== lastZone) {
+        formatter = timezoneFormatter(zone);
+        lastZone = zone;
+      }
+      return formatter.format(time);
+    });
     this.db.function("report_lower", { deterministic: true }, (value) =>
       String(value ?? "").toLowerCase(),
     );

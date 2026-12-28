@@ -247,14 +247,18 @@ export class TelegramBot {
       const me = await this.getMe(token),
         chat = await this.getChat(token, c.telegramChatId),
         info = await this.getWebhookInfo(token);
+      const needsRegistration =
+        info.url === url &&
+        (!c.telegramWebhookSecret || c.telegram.interactiveEnabled !== true);
       const status = {
         botUsername: me.username,
         verifiedAt: Date.now(),
-        webhookState: !info.url
-          ? "inactive"
-          : info.url === url
-            ? "active"
-            : "conflict",
+        webhookState:
+          !info.url || needsRegistration
+            ? "inactive"
+            : info.url === url
+              ? "active"
+              : "conflict",
       };
       const result = {
         ok: true,
@@ -262,22 +266,27 @@ export class TelegramBot {
         chatTitle:
           chat.title || chat.first_name || chat.username || c.telegramChatId,
         pendingCount: info.pending_update_count || 0,
-        detail: info.last_error_message
-          ? "Telegram сообщил об ошибке доставки"
-          : "Подключение проверено",
+        detail: needsRegistration
+          ? "Настройки изменены — нажмите «Подключить Webhook» заново"
+          : info.last_error_message
+            ? "Telegram сообщил об ошибке доставки"
+            : "Подключение проверено",
       };
-      if (action === "check") {
-        save({
+      if (
+        action === "check" ||
+        (status.webhookState === "conflict" && force !== true)
+      ) {
+        const config = save({
           ...status,
-          lastError: info.last_error_message ? result.detail : "",
+          lastError:
+            info.last_error_message || needsRegistration ? result.detail : "",
         });
-        return { ...result, ...status };
-      }
-      if (status.webhookState === "conflict" && force !== true)
+        if (action === "check") return { ...result, ...status, config };
         throw Object.assign(Error("У бота уже настроен другой webhook"), {
           status: 409,
           code: "WEBHOOK_CONFLICT",
         });
+      }
       if (this.notifications.settings().telegram.configRev !== rev)
         throw conflict();
       const secret = randomBytes(32).toString("base64url");

@@ -26,10 +26,15 @@ export function overviewRange(store, params, range, now = Date.now()) {
       )
       .get(campaign, now);
     const since = first ?? now;
+    const from = tz ? tz.format(since) : date(since);
+    const to = tz ? tz.format(now) : date(now);
     return {
       since,
       until: now + 1,
-      days: Math.floor(now / 86400000) - Math.floor(since / 86400000) + 1,
+      from,
+      to,
+      timezone: params.get("tz") || "UTC",
+      days: (Date.parse(to) - Date.parse(from)) / 86400000 + 1,
     };
   }
   if (!tz || !params.has("from")) return range;
@@ -37,6 +42,7 @@ export function overviewRange(store, params, range, now = Date.now()) {
     ...range,
     since: localBoundary(range.since, tz),
     until: localBoundary(range.until, tz),
+    timezone: params.get("tz"),
     from: params.get("from"),
     to: params.get("to"),
   };
