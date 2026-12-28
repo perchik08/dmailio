@@ -165,31 +165,40 @@ for (const width of [1440, 390]) {
           data: { name: "Аналитика " + width },
         })
       ).json();
-      const queries = [];
+      const queries = new Map();
       page.on("request", (r) => {
         const url = new URL(r.url());
         if (
           ["/api/analytics", "/api/analytics/overview"].includes(url.pathname)
         )
-          queries.push(Object.fromEntries(url.searchParams));
+          if (!queries.has(url.pathname))
+            queries.set(url.pathname, Object.fromEntries(url.searchParams));
       });
       for (const expected of [
         { from: "2026-10-01", to: "2026-10-07", tz: "Europe/Moscow" },
         { campaign: campaign.id, scope: "all" },
+        { campaign: campaign.id, scope: "all", tz: "Asia/Tokyo" },
+        { tz: "Europe/Moscow" },
         { period: "preset" },
       ]) {
-        queries.length = 0;
+        queries.clear();
         await page.goto(
           "/#analytics" +
             (expected.period ? "" : "?" + new URLSearchParams(expected)),
         );
-        await expect.poll(() => queries.length).toBe(2);
-        for (const q of queries)
-          expect(q).toMatchObject(
-            expected.period && !q.period
-              ? { campaign: "", days: "30" }
-              : expected,
-          );
+        await expect.poll(() => queries.size).toBe(2);
+        expect(queries.get("/api/analytics")).toMatchObject(expected);
+        expect(queries.get("/api/analytics/overview")).toMatchObject(
+          expected.period ? { campaign: "", days: "30" } : expected,
+        );
+        if (expected.scope)
+          expect(queries.get("/api/analytics")).not.toHaveProperty("days");
+        if (expected.period) {
+          for (const q of queries.values()) {
+            expect(q).not.toHaveProperty("scope");
+            expect(q).not.toHaveProperty("tz");
+          }
+        }
         await expect(page.locator(".response-funnel")).toBeVisible();
       }
     });
@@ -254,6 +263,8 @@ for (const width of [1440, 390]) {
           },
         });
       });
+      const lastInboundAt = Date.UTC(2026, 11, 26, 12);
+      const lastOutboundAt = Date.UTC(2026, 11, 25, 12);
       await page.route("**/api/telegram/connection", (r) => {
         const { action } = r.request().postDataJSON();
         actions.push(action);
@@ -265,12 +276,19 @@ for (const width of [1440, 390]) {
               error: "Webhook занят другим сервисом",
             },
           });
+        Object.assign(config.telegram, {
+          lastInboundAt,
+          lastOutboundAt,
+          webhookState: action === "remove" ? "inactive" : "active",
+          interactiveEnabled: action === "register",
+        });
         return r.fulfill({
           json: {
             ok: true,
+            ...(action === "check" ? {} : { config }),
             chatAccessible: true,
             botUsername: "Dmailio_bot",
-            webhookState: action === "register" ? "active" : "inactive",
+            webhookState: config.telegram.webhookState,
             detail: "Связь проверена",
           },
         });
@@ -283,8 +301,28 @@ for (const width of [1440, 390]) {
       await page.locator("[name=telegramChatId]").focus();
       await page.keyboard.press("Tab");
       await expect(host.locator(":focus-visible")).toHaveCount(1);
+      const status = host.locator("[data-connection-status]");
+      await expect(status).toContainText(
+        "Последний входящий сигнал от бота · —",
+      );
       await click("Проверить связь");
       await expect(host.getByText("Связь проверена")).toBeVisible();
+      const [inbound, outbound] = await page.evaluate(
+        (values) => values.map((t) => new Date(t).toLocaleString("ru-RU")),
+        [lastInboundAt, lastOutboundAt],
+      );
+      await expect(status).toContainText(
+        "Последний входящий сигнал от бота · " + inbound,
+      );
+      await expect(status).toContainText("Последняя отправка · " + outbound);
+      await expect(host.locator("[data-webhook]")).toHaveText("Активен");
+      await expect(
+        host.locator('[name="interactiveEnabled"]'),
+      ).not.toBeChecked();
+      await expect(
+        host.getByRole("button", { name: "Подключить Webhook" }),
+      ).toBeVisible();
+      await inspect(page, "reconnect");
       await click("Подключить Webhook");
       await expect(host.locator("[data-webhook]")).toHaveText("Активен");
       await inspect(page, "notifications");

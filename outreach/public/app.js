@@ -4400,29 +4400,33 @@ function applyAnalyticsLink(query) {
     /^\d{4}-\d{2}-\d{2}$/.test(from) &&
     /^\d{4}-\d{2}-\d{2}$/.test(to) &&
     from <= to;
-  if (!validRange && !campaign) return;
   const params = {};
   if (query.get("tz")) params.tz = query.get("tz");
   if (query.get("scope") === "all") params.scope = "all";
+  if (!validRange && !campaign && !params.tz && !params.scope) return;
   reportLink = {
     previousCampaign: analyticsCampaign,
     previousRange: customRange,
     params,
   };
   analyticsCampaign = campaign || "";
-  customRange = validRange ? { from, to } : null;
+  customRange = validRange
+    ? { from, to }
+    : params.scope || campaign
+      ? null
+      : customRange;
 }
-function reportParams(campaign) {
+function reportParams(campaign, linkParams = {}) {
   const preset =
     customRange?.rolling &&
     reportPresets().find(([name]) => name === customRange.preset);
   const range = preset ? { from: preset[1], to: preset[2] } : customRange;
   return new URLSearchParams({
     campaign,
-    ...(page === "analytics" && reportLink?.params),
+    ...linkParams,
     ...(range
       ? { from: range.from, to: range.to }
-      : page === "analytics" && reportLink?.params.scope
+      : linkParams.scope === "all"
         ? {}
         : { days: analyticsDays, period: "preset" }),
   }).toString();
@@ -5186,7 +5190,7 @@ async function analytics() {
   const request = ++analyticsRequest;
   const revision = screenRevision;
   const campaign = analyticsCampaign;
-  const params = reportParams(campaign);
+  const params = reportParams(campaign, reportLink?.params);
   const previous = root.querySelector(
     "main:not([inert]) > .analytics-header + .outreach-analytics",
   );
@@ -5202,7 +5206,7 @@ async function analytics() {
     revision !== screenRevision ||
     page !== "analytics" ||
     campaign !== analyticsCampaign ||
-    params !== reportParams(campaign)
+    params !== reportParams(campaign, reportLink?.params)
   )
     return;
   // All-time totals can arrive without the date bounds needed by the activity journal.
@@ -5598,6 +5602,9 @@ function telegramSchedule(digest) {
  <label>Часовой пояс<select name="timezone">${Array.from(zones, (z) => option(z, z, digest.timezone)).join("")}</select></label>
  <label>Если неделя пустая<select name="empty">${option("skip", "Пропускать", digest.empty)}${option("compact", "Короткий статус", digest.empty)}</select></label></fieldset>`;
 }
+function telegramConnected(tg) {
+  return tg.webhookState === "active" && tg.interactiveEnabled;
+}
 function telegramStatus(tg) {
   const state = tg.webhookState;
   const status =
@@ -5663,7 +5670,7 @@ async function renderNotifications(revision) {
         <h3>Интерактивный режим и Webhook Telegram</h3>
         <div data-connection-status>${telegramStatus(tg)}</div>
         <div class="notify-test"><button type="button" data-connection="check">Проверить связь</button>
-        <button type="button" data-connection="${tg.webhookState === "active" ? "remove" : "register"}">${tg.webhookState === "active" ? "Отключить" : "Подключить"} Webhook</button>
+        <button type="button" data-connection="${telegramConnected(tg) ? "remove" : "register"}">${telegramConnected(tg) ? "Отключить" : "Подключить"} Webhook</button>
         <output aria-live="polite"></output></div>
         ${toggle("interactiveEnabled", "Интерактивный режим", tg.interactiveEnabled)}
         <label class="check"><input type="checkbox" name="hideBody" ${checked(tg.hideBody)}>Скрывать текст писем в уведомлениях</label>
@@ -5833,13 +5840,19 @@ async function renderNotifications(revision) {
             };
           }
           if (!active()) return;
-          Object.assign(tg, result.config?.telegram);
+          let settings = result.config?.telegram;
+          if (button.dataset.connection === "check" && !settings) {
+            const latest = await api("/notifications");
+            if (!active()) return;
+            settings = latest.config.telegram;
+          }
           if (result.botUsername) tg.botUsername = result.botUsername;
           tg.webhookState = result.webhookState;
+          Object.assign(tg, settings);
           fields.interactiveEnabled.checked = tg.interactiveEnabled;
           form.querySelector("[data-connection-status]").innerHTML =
             telegramStatus(tg);
-          const activeHook = tg.webhookState === "active";
+          const activeHook = telegramConnected(tg);
           hookButton.dataset.connection = activeHook ? "remove" : "register";
           hookButton.textContent = activeHook
             ? "Отключить Webhook"
