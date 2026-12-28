@@ -72,6 +72,7 @@ const conflict = () =>
     status: 409,
   });
 export class TelegramBot {
+  cardEdits = new Map();
   constructor({
     store,
     notifications,
@@ -177,7 +178,6 @@ export class TelegramBot {
           ? "Есть интерес"
           : "",
       p.reason,
-      incoming && extractCleanReplyExcerpt(p.snippet, t),
     ];
     const card = { id: randomUUID(), entity_id: entity, kind: event };
     const payload = { chat_id: c.telegramChatId };
@@ -189,12 +189,14 @@ export class TelegramBot {
       if (!url.startsWith("https://")) lines.push(url);
       payload.reply_markup = new TelegramInteraction(this, c).keyboard(card);
     }
-    payload.text = limit(
+    const header = limit(
       lines
         .filter(Boolean)
         .map((x) => limit(String(x), 500))
         .join("\n"),
     );
+    const excerpt = incoming ? extractCleanReplyExcerpt(p.snippet, t) : "";
+    payload.text = excerpt ? limit(header + "\n" + excerpt) : header;
     const result = await this.sendMessage(
       this.store.unseal(c.telegramBotToken),
       payload,
@@ -216,7 +218,10 @@ export class TelegramBot {
           event,
           entity,
           t.interactiveEnabled
-            ? JSON.stringify({ text: this.store.seal(payload.text) })
+            ? JSON.stringify({
+                header: this.store.seal(header),
+                excerpt: excerpt ? this.store.seal(excerpt) : undefined,
+              })
             : "{}",
           now,
           now,

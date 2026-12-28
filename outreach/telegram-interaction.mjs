@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { sendInboxMessage } from "./full-inbox-api.mjs";
+import { add as addSuppression } from "./suppressions.mjs";
 import { publicUrl } from "./telegram-settings.mjs";
 
 const ttl = 30 * 60000;
 const stale = "Кнопка устарела. Откройте переписку в кабинете.";
 const unknown =
   "⚠️ Результат отправки не подтверждён. Проверьте «Отправленные» в кабинете — повторная отправка не выполнялась.";
-const duplicate = "Ответ уже отправляется или отправлен";
+const duplicate = "Подтверждение уже обработано";
 const missing = "Переписка не найдена";
 const unavailable =
   "Ящик недоступен для отправки. Проверьте «Почты» в кабинете.";
@@ -121,12 +122,54 @@ export class TelegramInteraction {
       reply_markup,
     });
   }
-  async updateCard(card, patch, keyboard) {
+  async updateCard(card, patch, keyboard, group = "") {
+    // Revoke pending confirmations immediately, even while an earlier edit is in flight.
+    this.db
+      .prepare(
+        "UPDATE telegram_actions SET consumed_at=? WHERE card_id=? AND kind IN ('suppress_email','suppress_domain','suppress_cancel') AND consumed_at IS NULL AND json_extract(payload,'$.group') IS NOT ?",
+      )
+      .run(Date.now(), card.id, group);
+    const queue = this.bot.cardEdits;
+    const previous = queue.get(card.id);
+    const render = () => this.renderCard(card.id, patch, keyboard);
+    const current = previous ? previous.then(render, render) : render();
+    queue.set(card.id, current);
+    try {
+      return await current;
+    } finally {
+      if (queue.get(card.id) === current) queue.delete(card.id);
+    }
+  }
+  async renderCard(id, patch, keyboard) {
+    const card = this.db
+      .prepare("SELECT * FROM telegram_cards WHERE id=? AND chat_id=?")
+      .get(id, this.chat);
+    if (!card) return false;
     const meta = { ...JSON.parse(card.meta), ...patch };
-    if (!meta.text) return false;
-    if (patch.status) meta.time = this.time();
+    if (!meta.header && !meta.text) return false;
+    const config = this.bot.notifications.settings();
+    if (
+      !config.telegramEnabled ||
+      !config.telegram.interactiveEnabled ||
+      config.telegramChatId !== this.chat
+    )
+      return false;
+    this.t = config.telegram;
+    if (patch.status || meta.status) {
+      const inbox = this.store.fullInbox;
+      const rows = inbox.chatIndex().byId.get(card.entity_id);
+      if (!rows) return false;
+      meta.status = inbox.chatSummary(rows).status;
+      if (patch.status) meta.time = this.time();
+    }
+    // Legacy cards store a single sealed string with no reliable excerpt boundary.
+    const hidden = "Текст скрыт настройками приватности";
     const text = [
-      this.store.unseal(meta.text),
+      meta.header && this.store.unseal(meta.header),
+      (meta.excerpt || meta.text) &&
+        (this.t.hideBody
+          ? hidden
+          : this.store.unseal(meta.excerpt || meta.text)),
       meta.status && "Статус: " + labels[meta.status] + " · " + meta.time,
       meta.block && "🚫 В стоп-листе: " + meta.block,
       keyboard && "Что заблокировать?",
@@ -139,8 +182,10 @@ export class TelegramInteraction {
       keyboard || this.keyboard(card, meta),
     );
     this.db
-      .prepare("UPDATE telegram_cards SET meta=?,updated=? WHERE id=?")
-      .run(JSON.stringify(meta), Date.now(), card.id);
+      .prepare(
+        "UPDATE telegram_cards SET meta=?,updated=? WHERE id=? AND meta=?",
+      )
+      .run(JSON.stringify(meta), Date.now(), card.id, card.meta);
     return true;
   }
   async callback(q, accept) {
@@ -240,7 +285,8 @@ export class TelegramInteraction {
       ].map(([label, kind]) => [this.button(label, kind, card, payload)]);
       return {
         notice: "Подтвердите действие",
-        run: () => this.updateCard(card, {}, { inline_keyboard: rows }),
+        run: () =>
+          this.updateCard(card, {}, { inline_keyboard: rows }, payload.group),
       };
     }
     if (p.contact !== contact || !p.group) return stale;
@@ -255,15 +301,14 @@ export class TelegramInteraction {
       a.kind === "suppress_domain"
         ? contact.slice(contact.lastIndexOf("@"))
         : contact;
-    this.store.suppress(block, "manual", "Из Telegram");
-    this.bot.notifications.record(
-      "telegram",
-      "tg_action",
-      true,
-      "Добавлено в стоп-лист",
-    );
+    const { added } = addSuppression(this.store, {
+      entry: block,
+      note: "Из Telegram",
+    });
+    const notice = added ? "Добавлено в стоп-лист" : "Уже в стоп-листе";
+    this.bot.notifications.record("telegram", "tg_action", true, notice);
     return {
-      notice: "Добавлено в стоп-лист",
+      notice,
       run: () => this.updateCard(card, { block }),
     };
   }

@@ -150,6 +150,7 @@ async function fixture(
     store.db.prepare("SELECT * FROM telegram_sessions").get();
   await n.emit(event, {
     conversationKey: id,
+    snippet: "private incoming excerpt",
     email: recipient,
     subject: "Offer",
     mailboxId: mailbox.id,
@@ -303,21 +304,23 @@ test("snippet, edit, stale preview, cancel, encrypted free text and simultaneous
   );
   assert.equal(session(), undefined);
   assert.match(screen().text, /Ответ отправлен/);
-  assert.ok(calls.some((c) => c.body.text?.includes("уже отправляется")));
+  assert.ok(calls.some((c) => c.body.text === "Подтверждение уже обработано"));
   assert.ok(n.log().some((r) => r.event === "tg_reply_sent" && r.ok));
   assert.ok(!JSON.stringify(n.log()).includes(draft));
 });
 
 for (const failure of ["unknown", "failed"])
   test("SMTP " + failure + " is terminal and safe", async (t) => {
-    const { click, screen, text, n, smtp, session, store } = await fixture(t, {
-      failure,
-    });
+    const { click, screen, text, n, smtp, session, store, calls } =
+      await fixture(t, {
+        failure,
+      });
     await click("Ответить");
     await text(draft);
     const preview = screen();
     await click("Отправить");
     await click("Отправить", preview);
+    assert.equal(calls.at(-1).body.text, "Подтверждение уже обработано");
     assert.equal(smtp.length, 1);
     assert.equal(session(), undefined);
     assert.equal(
@@ -402,6 +405,11 @@ for (const mode of [
       ["token", "chat", "remove"].includes(mode) ? 403 : 200,
     );
     assert.equal(send.mock.callCount(), 0);
+    if (mode === "suppressed") {
+      await click("Отправить", preview);
+      assert.equal(calls.at(-1).body.text, "Подтверждение уже обработано");
+      assert.equal(send.mock.callCount(), 0);
+    }
     if (mode.includes("expired") || mode === "wrong chat")
       assert.equal(changes(), before);
     if (mode.includes("expired"))
@@ -479,4 +487,96 @@ test("cabinet synchronizes later even when warm lead delivery is disabled", asyn
   assert.ok(
     calls.some((c) => c.method === "hook" && c.body.event === "warm_lead"),
   );
+});
+
+for (const entry of [recipient, "@example.test"])
+  test("Telegram preserves existing suppression " + entry, async (t) => {
+    const { store, click, screen } = await fixture(t);
+    await click("стоп-лист");
+    store.suppress(entry, "unsubscribe", "Original note");
+    const read = () =>
+      store.db.prepare("SELECT * FROM suppressions WHERE email=?").get(entry);
+    const before = read();
+    await click(entry === recipient ? recipient : "весь домен");
+    assert.deepEqual(read(), before);
+    assert.ok(screen().text.includes(entry));
+  });
+
+test("card edits apply current privacy settings to Telegram, cabinet and legacy cards", async (t) => {
+  const { n, store, click, screen, status, calls } = await fixture(t);
+  const original = screen().text;
+  assert.match(original, /private incoming excerpt/);
+  n.save({ telegram: { hideBody: true } });
+  await click("Интересно");
+  assert.ok(screen().text.includes(recipient));
+  await status("call");
+  store.db
+    .prepare("UPDATE telegram_cards SET meta=?")
+    .run(JSON.stringify({ text: store.seal(original) }));
+  await click("стоп-лист");
+  const edits = calls.filter((c) => c.method === "editMessageText");
+  assert.equal(edits.length, 3);
+  for (const { body } of edits) {
+    assert.match(body.text, /Текст скрыт настройками приватности/);
+    assert.doesNotMatch(body.text, /private incoming excerpt/);
+  }
+});
+
+test(
+  "card edits serialize delayed Telegram and cabinet status changes",
+  { timeout: 10000 },
+  async (t) => {
+    const { n, store, click, screen, status, buttons } = await fixture(t);
+    const transport = n.fetchImpl;
+    const started = Promise.withResolvers(),
+      release = Promise.withResolvers(),
+      finished = Promise.withResolvers();
+    let count = 0;
+    n.fetchImpl = async (url, options) => {
+      if (url.endsWith("/editMessageText")) {
+        const index = ++count;
+        if (index === 1) {
+          started.resolve();
+          await release.promise;
+        }
+        const result = await transport(url, options);
+        if (index === 2) finished.resolve();
+        return result;
+      }
+      return transport(url, options);
+    };
+    const first = click("Интересно");
+    await started.promise;
+    try {
+      await status("call");
+      assert.equal(count, 1);
+      n.save({ telegram: { hideBody: true } });
+    } finally {
+      release.resolve();
+      await first;
+    }
+    await finished.promise;
+    await setImmediate();
+    assert.match(screen().text, /Текст скрыт настройками приватности/);
+    assert.doesNotMatch(screen().text, /private incoming excerpt/);
+    assert.match(screen().text, /Статус: 📞 Созвон/);
+    assert.ok(!buttons().some((b) => b.text.includes("Созвон")));
+    assert.equal(
+      JSON.parse(store.db.prepare("SELECT meta FROM telegram_cards").get().meta)
+        .status,
+      "call",
+    );
+  },
+);
+
+test("cabinet keyboard replacement revokes both pending suppression choices", async (t) => {
+  const { store, click, screen, status, calls } = await fixture(t);
+  await click("стоп-лист");
+  const old = screen();
+  await status("later");
+  for (const label of [recipient, "весь домен"]) {
+    await click(label, old);
+    assert.match(calls.at(-1).body.text, /Кнопка устарела/);
+    assert.ok(!store.checkSuppression(recipient));
+  }
 });
