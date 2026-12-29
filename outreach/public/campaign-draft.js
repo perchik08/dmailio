@@ -107,6 +107,11 @@ export function editDraft(campaign, send, report) {
     get status() {
       return status;
     },
+    // A variant PATCH persists the change separately from draft autosave.
+    acceptSavedSteps(steps) {
+      if (latest.steps !== saved.steps || inFlight) return;
+      latest.steps = saved.steps = JSON.stringify(steps);
+    },
     capture(model) {
       const next = snapshot(model);
       if (fields.every((field) => next[field] === latest[field])) return;

@@ -18,6 +18,33 @@ function hostOf(url) {
   }
 }
 
+const senderDomainOf = (value) =>
+  String(value || "")
+    .trim()
+    .split("@")
+    .at(-1)
+    .toLowerCase();
+
+const contentFixes = {
+  empty_subject: "Кратко укажите в теме цель письма.",
+  short_subject: "Уточните в теме проект или вопрос для адресата.",
+  subject_caps: "Оставьте заглавные буквы в именах и аббревиатурах.",
+  subject_punctuation: "Оставьте один знак в конце предложения.",
+  link_only_body:
+    "Поясните, что получатель найдёт по ссылке и зачем она ему нужна.",
+  body_caps:
+    "Проверьте регистр предложений и уберите выделение целых фраз заглавными буквами.",
+  url_shortener: "Вставьте конечный URL без промежуточного перенаправления.",
+  ip_url: "Используйте адрес сайта, совпадающий с его TLS-сертификатом.",
+  too_many_links:
+    "Оставьте ссылку на основной материал и удалите второстепенные переходы.",
+  many_links: "Объедините материалы на одной странице.",
+  http_link: "Проверьте, открывается ли страница по HTTPS, и обновите адрес.",
+  spam_phrases:
+    "Уберите обещания гарантированного результата и призывы к срочным действиям.",
+  spam_phrase_mild: "Объясните пользу предложения для конкретного получателя.",
+};
+
 export function auditOutboundContent({
   subject = "",
   text = "",
@@ -30,16 +57,15 @@ export function auditOutboundContent({
   kind = "campaign",
   hasListUnsubscribe = true,
 } = {}) {
-  const senderDomain =
-    String(senderEmail || "")
-      .split("@")[1]
-      ?.toLowerCase() || "";
+  const senderDomain = senderDomainOf(senderEmail);
+  const htmlSlice = String(html || "").slice(0, 128000);
   const findings = [];
 
   // Reuse existing deterministic content checks from deliverability.mjs
   const base = analyzeMessageContent({
     subject,
-    body: text || html.replace(/<[^>]+>/g, " ").slice(0, 128000),
+    body: text,
+    html: htmlSlice,
     format,
     senderDomain,
   });
@@ -54,7 +80,7 @@ export function auditOutboundContent({
         confidence: "likely",
         title: factor.title,
         detail: factor.detail,
-        fix: factor.detail,
+        fix: contentFixes[factor.id] || "",
       });
     }
   }
@@ -79,23 +105,17 @@ export function auditOutboundContent({
   }
 
   // HTML structure: image-heavy / link-text spoofing check (bounded slice <= 128 KB)
-  const htmlSlice = String(html || "").slice(0, 128000);
   if (htmlSlice) {
-    const imgCount = (htmlSlice.match(/<img\b/gi) || []).length;
-    const strippedText = htmlSlice
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (imgCount >= 1 && strippedText.length < 120) {
+    const imgCount = base.imageCount;
+    const textLength = base.stats.bodyLength;
+    if ((imgCount > 1 && textLength < 120) || (imgCount === 1 && !textLength)) {
       findings.push({
         code: "image_heavy_html",
         layer: "content",
         severity: "warning",
         confidence: "likely",
         title: "В письме много картинок и слишком мало текста",
-        detail: `Найдено изображений: ${imgCount}, длина текста: ${strippedText.length} симв. Это классический триггер спам-фильтров.`,
+        detail: `Количество изображений — ${imgCount}. Длина текста — ${textLength} симв. Фильтрам трудно оценить содержание изображений.`,
         fix: "Добавьте осмысленный текст (от 150–250 символов) и уберите лишние изображения.",
       });
     }
@@ -159,7 +179,10 @@ export function analyzeDsnIncident({
 } = {}) {
   const dsn = parseDsn({ deliveryStatus, text, subject, smtpError, recipient });
   const providerLabel = PROVIDER_LABELS[dsn.provider] || PROVIDER_LABELS.other;
-  const targetEmail = dsn.finalRecipient || recipient || "";
+  const targetEmail =
+    source === "smtp_reject"
+      ? recipient
+      : dsn.finalRecipient || recipient || "";
   const findings = [];
 
   if (dsn.category === "rbl_block") {
@@ -228,13 +251,16 @@ export function analyzeDsnIncident({
       fix: "Уменьшите размер письма/вложений и уберите запрещённые типы файлов (архивы, скрипты).",
     });
   } else {
+    const codes = [dsn.smtpCode, dsn.enhancedStatus].filter(Boolean).join(" ");
     findings.push({
       code: "dsn_hard_bounce",
       layer: "recipient",
       severity: "info",
       confidence: dsn.confidence,
-      title: "Адрес получателя не существует или отключён",
-      detail: `Сервер вернул постоянную ошибку (${[dsn.smtpCode, dsn.enhancedStatus].filter(Boolean).join(" ") || "5.1.1"}). Адрес ${targetEmail || ""} добавлен в стоп-лист, чтобы не портить репутацию домена.`,
+      title: dsn.suppressLead
+        ? "Сервер не нашёл адрес получателя или домен"
+        : "Сервер отклонил письмо",
+      detail: `Сервер вернул отказ${targetEmail ? ` для ${targetEmail}` : ""}${codes ? ` (${codes})` : ""}.`,
       fix: "Проверьте корректность email-адреса в базе контактов.",
     });
   }
@@ -260,7 +286,8 @@ export function analyzeDsnIncident({
     senderIp: dsn.senderIp,
     remoteMta: dsn.remoteMta,
     recipient: targetEmail,
-    suppressedLead: dsn.suppressLead,
+    // Parsing recommends an action. Only the store can verify the suppression.
+    suppressedLead: false,
     summaryRu,
     findings,
     rawExcerpt: dsn.rawExcerpt,
@@ -503,12 +530,7 @@ export function analyzeSpamPlacementIncident({
       pauseMinutes: 0,
     },
     enrichmentHints: {
-      domain:
-        parsed.alignment.fromDomain ||
-        String(senderEmail || "")
-          .split("@")[1]
-          ?.toLowerCase() ||
-        "",
+      domain: parsed.alignment.fromDomain || senderDomainOf(senderEmail),
       dkimSelector: dkim.selector || parsed.dkimSignature.selector || "",
       senderIp: parsed.senderIp,
     },
@@ -536,6 +558,22 @@ export function mergeDnsEnrichment(diagnostic, dnsResult = {}) {
       fix: "Упростите TXT-запись SPF: уберите лишние include и замените неиспользуемые сервисы.",
     });
     severity = "critical";
+  }
+
+  if (
+    dnsResult.spf?.status === "incomplete" &&
+    !existingCodes.has("dns_spf_incomplete")
+  ) {
+    findings.push({
+      code: "dns_spf_incomplete",
+      layer: "dns",
+      severity: "warning",
+      confidence: "confirmed",
+      title: "Проверка SPF выполнена частично",
+      detail: dnsResult.spf.detail,
+      fix: "Повторите проверку DNS позже.",
+    });
+    if (severity === "info") severity = "warning";
   }
 
   if (
@@ -572,6 +610,7 @@ export function mergeDnsEnrichment(diagnostic, dnsResult = {}) {
         "Многие корпоративные и крупные почтовые серверы (Gmail, Outlook) отклоняют или отправляют в спам письма с IP без PTR.",
       fix: `Настройте PTR-запись для IP ${dnsResult.ptr.ip} в панели вашего хостинг-провайдера.`,
     });
+    if (severity === "info") severity = "warning";
   }
 
   if (dnsResult.dnsbl?.status === "listed" && dnsResult.dnsbl.listed?.length) {
@@ -601,11 +640,18 @@ export function mergeDnsEnrichment(diagnostic, dnsResult = {}) {
     category = "rbl_block";
   }
 
+  const changed =
+    severity !== diagnostic.severity || category !== diagnostic.category;
+  const top =
+    category === "rbl_block"
+      ? findings.find((f) => ["rbl_listed", "dns_rbl_listed"].includes(f.code))
+      : findings.find((f) => f.layer === "dns" && f.severity === severity);
   return {
     findings,
     severity,
     rblName,
     category,
+    summaryRu: changed && top ? top.title : diagnostic.summaryRu,
     dns: dnsResult,
   };
 }

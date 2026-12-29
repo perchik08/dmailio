@@ -200,6 +200,49 @@ test("forecast uses scheduled weekdays, follow-up delays, window and sending lim
     null,
   );
 });
+test("forecast respects each sender's pause, including partial windows, weekends and follow-up delays", () => {
+  const now = Date.parse("2026-11-27T08:00:00Z"); // Friday, 11:00 in Moscow
+  const forecast = (
+    until,
+    contacts,
+    mailbox = "a",
+    delays = [0],
+    mailboxIds = ["a"],
+  ) =>
+    remainingWorkdays(
+      {
+        status: "active",
+        mailboxIds,
+        dailyLimit: 0,
+        recentSends: 0,
+        delays,
+        schedule: {
+          start: "09:00",
+          end: "12:00",
+          interval: 30,
+          days: [1, 2, 3, 4, 5],
+          timezone: "Europe/Moscow",
+        },
+      },
+      [{ mailbox_id: mailbox, contacts, latestDue: now, step: 0 }],
+      (id) => ({
+        limit: 50,
+        remaining: 50,
+        intervalSeconds: 60,
+        nextAvailableAt: id === "a" ? Date.parse(until) : now,
+      }),
+      now,
+    );
+  assert.equal(forecast("2026-11-27T08:30:00Z", 2), 2);
+  assert.equal(forecast("2026-11-27T09:00:00Z", 1), 2);
+  assert.equal(forecast("2026-11-30T08:30:00Z", 2), 3);
+  const tuesday = "2026-12-01T06:00:00Z";
+  assert.equal(forecast(tuesday, 1, "a", [0, 1]), 4);
+  assert.equal(forecast(tuesday, 1, "a", [0], ["a", "b"]), 3);
+  assert.equal(forecast(tuesday, 2, null, [0], ["a", "b"]), 1);
+  assert.equal(forecast(tuesday, 9, null, [0], ["a", "b"]), 3);
+});
+
 test("authenticated campaign state exposes numeric successful-send counters", async (t) => {
   const { s, c, leads, message } = fixture(t);
   message(leads[0]);

@@ -79,6 +79,7 @@ export async function initializeFullInbox(c, now = Date.now()) {
         validity: String(c.mailbox.uidValidity),
         // Starting at zero preserves mail arriving during verification. The
         // timestamp baseline filters old messages during bounded background scans.
+        backfillThrough: Number(c.mailbox.uidNext || 1) - 1,
         uid: 0,
         caughtUp: Number(c.mailbox.uidNext || 1) <= 1,
       };
@@ -139,6 +140,11 @@ export async function syncFullInbox(gateway, m, onMessage) {
           : {};
         const current = {
           validity,
+          backfillThrough:
+            previous.validity === validity
+              ? (previous.backfillThrough ??
+                (previous.caughtUp === false ? max : 0))
+              : max,
           uid: previous.validity === validity ? Number(previous.uid || 0) : 0,
           caughtUp: true,
           refreshUid:
@@ -269,6 +275,15 @@ export async function syncFullInbox(gateway, m, onMessage) {
                   folder: path,
                   validity,
                   uid: msg.uid,
+                  telegramBackfill: msg.uid <= current.backfillThrough,
+                  ignoreTelegram:
+                    isJunkFolder ||
+                    folder.specialUse === "\\Trash" ||
+                    p.headers.has("list") ||
+                    /^(bulk|list|junk)$/i.test(
+                      String(p.headers.get("precedence") || ""),
+                    ),
+                  fromName: p.from?.value?.[0]?.name,
                   identity,
                   messageId: p.messageId,
                   references,
@@ -514,8 +529,9 @@ export async function sendFullMessage(gateway, m, message) {
   });
   const transport = gateway.transport(m);
   let deliveryWarning = null;
+  let result;
   try {
-    const result = await transport.sendMail({
+    result = await transport.sendMail({
       raw: compiled.message,
       envelope: {
         from: m.email,
@@ -523,9 +539,7 @@ export async function sendFullMessage(gateway, m, message) {
       },
     });
     if (!result.accepted?.length) {
-      const e = new Error("Rejected");
-      e.definitive = true;
-      throw e;
+      throw Object.assign(new Error("Rejected"), result, { definitive: true });
     }
     if (result.rejected?.length)
       deliveryWarning = `SMTP accepted delivery for ${result.accepted.length} recipient(s); rejected recipients: ${result.rejected.join(", ")}`;
@@ -600,4 +614,5 @@ export async function sendFullMessage(gateway, m, message) {
   } catch {
     /* Delivery remains accepted even when warning persistence fails. */
   }
+  return result;
 }

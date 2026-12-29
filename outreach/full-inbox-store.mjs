@@ -98,7 +98,22 @@ function attachments(values = [], outgoing = false) {
   });
 }
 
+const searchNeedle = (search) =>
+  String(search || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 1000);
+
 /** Additive full mailbox storage. Ordinary sends remain in Store.messages for shared quota accounting. */
+export const chatStatuses = [
+  "new",
+  "interested",
+  "call",
+  "later",
+  "not_interested",
+  "closed",
+  "auto",
+];
 export class FullInboxStore {
   constructor(ownerStore) {
     this.owner = ownerStore;
@@ -116,6 +131,7 @@ export class FullInboxStore {
       CREATE TABLE IF NOT EXISTS full_inbox_drafts(id TEXT PRIMARY KEY,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),input TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS full_draft_reply ON full_inbox_drafts(json_extract(input,'$.replyToId'));
       CREATE TABLE IF NOT EXISTS full_inbox_outgoing(message_id TEXT PRIMARY KEY REFERENCES messages(id),request_id TEXT NOT NULL UNIQUE,metadata TEXT NOT NULL,sent_copy_error TEXT,sent_copy_recorded INTEGER NOT NULL DEFAULT 0,attachment_count INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS full_inbox_rfc_id ON full_inbox_messages(mailbox_id,json_extract(metadata,'$.messageId'));
       CREATE INDEX IF NOT EXISTS full_inbox_reply_parent ON full_inbox_outgoing(json_extract(metadata,'$.replyToId'));
       CREATE INDEX IF NOT EXISTS full_inbox_scheduled ON messages(created,mailbox_id) WHERE status='scheduled';
       CREATE TABLE IF NOT EXISTS full_inbox_chat_labels(message_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated INTEGER NOT NULL);
@@ -561,8 +577,8 @@ export class FullInboxStore {
       SELECT m.id,m.mailbox_id,m.created,m.recipient,m.subject,'out',1,m.kind,m.campaign_id,m.lead_id,NULL,m.message_id,
         json_extract(o.metadata,'$.references'),json_extract(o.metadata,'$.inReplyTo'),m.parent,json_extract(o.metadata,'$.replyToId'),NULL
         FROM messages m LEFT JOIN full_inbox_outgoing o ON o.message_id=m.id WHERE m.direction='out' AND m.status NOT IN ('scheduled','schedule_cancelled'))
-      SELECT mail.*,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
-      LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
+      SELECT mail.*,n.updated note_updated,t.status legacy_label,s.status chat_label,s.updated label_time FROM mail
+      LEFT JOIN conversation_notes n ON n.conversation_key=mail.id LEFT JOIN full_inbox_chat_labels s ON s.message_id=mail.id LEFT JOIN thread_status t ON t.lead_id=mail.lead_id ORDER BY created,id`,
       )
       .all();
     const owners = new Map(),
@@ -666,10 +682,7 @@ export class FullInboxStore {
   chats(filters = {}) {
     const counts = { answers: 0, other: 0 },
       results = [];
-    const needle = String(filters.search || "")
-      .trim()
-      .toLowerCase()
-      .slice(0, 1000);
+    const needle = searchNeedle(filters.search);
     const matches = needle
       ? new Set(
           this.db
@@ -695,6 +708,7 @@ export class FullInboxStore {
         : thread;
       if (!rows.some((r) => r.direction === "in")) continue;
       const chat = this.chatSummary(rows);
+      chat.hasNote = thread.some((r) => r.note_updated != null);
       if (!chat.read) counts[chat.bucket]++;
       if (
         (boxes.length && !rows.some((r) => boxes.includes(r.mailbox_id))) ||
@@ -767,7 +781,30 @@ export class FullInboxStore {
       ...previews.get(item.previewMessageId || item.id),
     }));
   }
-  changeChat(id, action, status) {
+  saveNote(id, value) {
+    requireValue(
+      typeof value === "string" && value.trim().length <= 4000,
+      "Заметка должна быть строкой до 4000 символов",
+    );
+    const note = value.trim();
+    return this.owner.transaction(() => {
+      const rows = this.chatIndex().byId.get(id);
+      if (!rows) return null;
+      // Any message can open a thread. Consolidate notes when threads merge.
+      this.db
+        .prepare(
+          "DELETE FROM conversation_notes WHERE conversation_key IN (SELECT value FROM json_each(?))",
+        )
+        .run(json(rows.map((r) => r.id)));
+      const updated = note ? Date.now() : null;
+      if (note)
+        this.db
+          .prepare("INSERT INTO conversation_notes VALUES(?,?,?)")
+          .run(id, note, updated);
+      return { ok: true, note, updated };
+    });
+  }
+  changeChat(id, action, status, { fromTelegram = false } = {}) {
     const rows = this.chatIndex().byId.get(id);
     requireValue(rows, "Переписка не найдена");
     const chat = this.chatSummary(rows);
@@ -776,10 +813,7 @@ export class FullInboxStore {
       return { blocked: true };
     }
     requireValue(
-      action === "status" &&
-        ["new", "interested", "not_interested", "closed", "auto"].includes(
-          status,
-        ),
+      action === "status" && chatStatuses.includes(status),
       "Неизвестный статус диалога",
     );
     this.owner.transaction(() => {
@@ -790,8 +824,30 @@ export class FullInboxStore {
         .run(id, status, Date.now());
       const lead = rows.find((r) => r.lead_id);
       if (lead) this.owner.label(lead.lead_id, status);
+      if (chat.status !== status)
+        this.owner.notify(
+          ["interested", "call"].includes(status) ? "warm_lead" : "chat_status",
+          {
+            mailboxId: rows.find((r) => r.id === id).mailbox_id,
+            conversationKey: id,
+            email: chat.contact,
+            subject: chat.subject,
+            campaignId: chat.campaignId,
+            status,
+          },
+          Date.now(),
+          { skip: fromTelegram, threadIds: rows.map((r) => r.id) },
+        );
     });
     return { status };
+  }
+  noteFields(thread) {
+    const saved = this.db
+      .prepare(
+        "SELECT note,updated FROM conversation_notes WHERE conversation_key IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1",
+      )
+      .get(json(thread.map((r) => r.id)));
+    return { note: saved?.note ?? "", noteUpdated: saved?.updated ?? null };
   }
   conversation(id, mailboxId = "") {
     const thread = this.chatIndex().byId.get(id);
@@ -802,10 +858,9 @@ export class FullInboxStore {
     const selected = rows.find((r) => r.id === id);
     if (!selected) return null;
     const chat = this.chatSummary(rows);
-    const blocked = !!this.db
-      .prepare("SELECT 1 FROM suppressions WHERE email=?")
-      .get(chat.contact.toLowerCase());
+    const blocked = !!this.owner.checkSuppression(chat.contact.toLowerCase());
     return {
+      ...this.noteFields(thread),
       selectedId: id,
       mailboxId: selected.mailbox_id,
       chat: { ...chat, blocked },
@@ -819,6 +874,12 @@ export class FullInboxStore {
     };
   }
   sentItem(row) {
+    const mailbox = this.owner.mailbox(row.mailbox_id);
+    // Recompute on read so changing the limit immediately clears the warning.
+    const limit =
+      row.status === "scheduled" && mailbox
+        ? this.owner.dispatch.dailyLimit(mailbox)
+        : null;
     const extra = this.db
       .prepare(
         "SELECT attachment_count,sent_copy_error FROM full_inbox_outgoing WHERE message_id=?",
@@ -832,8 +893,8 @@ export class FullInboxStore {
     return {
       id: row.id,
       mailboxId: row.mailbox_id,
-      mailboxEmail: this.owner.mailbox(row.mailbox_id)?.email || "",
-      from: this.owner.mailbox(row.mailbox_id)?.email || "",
+      mailboxEmail: mailbox?.email || "",
+      from: mailbox?.email || "",
       subject: row.subject,
       created: row.created,
       folders: row.status === "scheduled" ? [] : ["Sent"],
@@ -847,7 +908,10 @@ export class FullInboxStore {
       direction: "out",
       status: row.status,
       attachments: extra?.attachment_count || 0,
-      error: row.error,
+      error:
+        limit !== null && row.quota_units > limit
+          ? `Число получателей (${row.quota_units}) превышает суточный лимит ящика (${limit}). Увеличьте лимит или верните письмо в черновики и сократите список получателей.`
+          : row.error,
       sentCopyError: extra?.sent_copy_error || null,
     };
   }
@@ -927,13 +991,14 @@ export class FullInboxStore {
         values.push(filters.kind);
       }
     }
-    if (filters.search) {
+    const needle = searchNeedle(filters.search);
+    if (needle) {
       clauses.push(
         sent
-          ? "instr(lower(subject || char(10) || body || char(10) || recipient),lower(?))>0"
-          : "instr(lower(search_text),lower(?))>0",
+          ? "instr(chat_lower(subject || char(10) || body || char(10) || recipient),?)>0"
+          : "instr(chat_lower(search_text),?)>0",
       );
-      values.push(String(filters.search).slice(0, 1000));
+      values.push(needle);
     }
     if (sent)
       clauses.push(
@@ -1152,6 +1217,17 @@ export class FullInboxStore {
         .changes > 0
     );
   }
+  outgoingContent(mailbox, value) {
+    return {
+      body: value.body,
+      format: value.format,
+      signature:
+        mailbox.signatureEnabled !== false
+          ? render(mailbox.signature || "", {}, mailbox)
+          : "",
+      signature_format: mailbox.signatureFormat || "plain",
+    };
+  }
   reserveOutgoing(input, now = Date.now()) {
     const requestId = header(input.requestId, 200);
     requireValue(requestId, "requestId обязателен");
@@ -1167,6 +1243,10 @@ export class FullInboxStore {
           reservationFresh: false,
         };
       const value = this.validateInput(input, true);
+      for (const addr of [...value.to, ...value.cc, ...value.bcc]) {
+        const block = this.owner.checkSuppression(addr);
+        requireValue(!block, "Получатель в стоп-листе: " + block?.entry);
+      }
       const scheduledAt = input.scheduledAt;
       const scheduled = scheduledAt != null;
       if (scheduled)
@@ -1218,15 +1298,7 @@ export class FullInboxStore {
         .filter((v) => typeof v === "string" && !/[\r\n\0]/.test(v))
         .slice(-50);
       if (messageId) references.push(messageId);
-      const content = {
-        body: value.body,
-        format: value.format,
-        signature:
-          mailbox.signatureEnabled !== false
-            ? render(mailbox.signature || "", {}, mailbox)
-            : "",
-        signature_format: mailbox.signatureFormat || "plain",
-      };
+      const content = this.outgoingContent(mailbox, value);
       this.owner.rendered(content);
       const row = this.owner.insertMessage(
         {
@@ -1258,21 +1330,34 @@ export class FullInboxStore {
   }
   claimScheduled(now) {
     return this.owner.transaction(() => {
-      // Only the oldest due letter from each mailbox can claim its next sending slot.
+      // Keep due order among letters that fit each mailbox's current budget.
+      const budgets = new Map();
       const due = this.db
         .prepare(
-          `SELECT id,mailbox_id,quota_units FROM (
-        SELECT id,mailbox_id,quota_units,created,row_number() OVER (PARTITION BY mailbox_id ORDER BY created,id) AS position
-        FROM messages WHERE status='scheduled' AND created<=?
-      ) WHERE position=1 ORDER BY created,id`,
+          `SELECT id,mailbox_id,quota_units,recipient FROM messages
+           WHERE status='scheduled' AND created<=? ORDER BY created,id`,
         )
-        .all(now);
+        .iterate(now);
       for (const row of due) {
         if (
-          !this.owner.dispatch.budget(row.mailbox_id, now, 1, row.quota_units)
-            .available
-        )
+          row.recipient
+            .split(",")
+            .some((addr) => this.owner.checkSuppression(addr))
+        ) {
+          this.db
+            .prepare(
+              "UPDATE messages SET status='schedule_cancelled',error='Получатель в стоп-листе' WHERE id=? AND status='scheduled'",
+            )
+            .run(row.id);
           continue;
+        }
+        if (!budgets.has(row.mailbox_id))
+          budgets.set(
+            row.mailbox_id,
+            this.owner.dispatch.budget(row.mailbox_id, now),
+          );
+        const budget = budgets.get(row.mailbox_id);
+        if (!budget.available || row.quota_units > budget.remaining) continue;
         const claimed = this.db
           .prepare(
             "UPDATE messages SET status='sending',created=? WHERE id=? AND status='scheduled'",

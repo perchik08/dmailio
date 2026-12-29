@@ -186,6 +186,8 @@ export function mountEditor(
       includeSignature: false,
     });
   let readOnly = disabled;
+  const documents = new WeakMap();
+  let initialRender;
   if (inbox && area.value && format === "plain") {
     quill.setText(area.value, "silent");
     quill.history.clear();
@@ -196,7 +198,7 @@ export function mountEditor(
       tools.inert = true;
       host.setAttribute("aria-busy", "true");
     }
-    render(area.value, format)
+    initialRender = render(area.value, format)
       .then((p) => {
         if (!host.isConnected || edited) return;
         loading = true;
@@ -453,6 +455,30 @@ export function mountEditor(
       const result = await render(body, bodyFormat);
       quill.clipboard.dangerouslyPasteHTML(result.html || "", "user");
       sync();
+    },
+    // Keep at most one Quill document per variant, with independent undo boundaries.
+    async switchDocument(from, to) {
+      await initialRender;
+      if (!host.isConnected) return;
+      documents.set(from, quill.getContents());
+      let contents = documents.get(to);
+      const nextFormat = to.format || "markdown";
+      if (!contents && to.body === area.value && nextFormat === format)
+        contents = documents.get(from);
+      if (!contents && to.body) {
+        const result = await render(to.body, nextFormat);
+        if (!host.isConnected) return;
+        contents = quill.clipboard.convert({
+          html: result.html || "",
+          text: "",
+        });
+      }
+      closeEditorPanel(panel, false);
+      if (contents !== documents.get(from))
+        quill.setContents(contents || [], "silent");
+      quill.history.clear();
+      area.value = to.body;
+      format = nextFormat;
     },
     getFormat: () => format,
     setDisabled: (value) => {

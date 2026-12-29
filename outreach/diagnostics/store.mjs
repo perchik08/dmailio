@@ -121,6 +121,10 @@ export class DiagnosticsStore {
     }
 
     const id = randomUUID();
+    const suppressedLead =
+      input.category === "hard_bounce" &&
+      input.recipient &&
+      this.owner.checkSuppression(input.recipient);
     const hints = input.enrichmentHints || {};
     const needsEnrichment =
       input.enrichmentState ||
@@ -167,7 +171,7 @@ export class DiagnosticsStore {
         String(input.senderIp || "").slice(0, 64),
         String(input.remoteMta || "").slice(0, 255),
         String(input.recipient || "").slice(0, 320),
-        input.suppressedLead ? 1 : 0,
+        suppressedLead ? 1 : 0,
         String(input.summaryRu || "").slice(0, 1000),
         JSON.stringify(Array.isArray(input.findings) ? input.findings : []),
         JSON.stringify(meta),
@@ -309,9 +313,15 @@ export class DiagnosticsStore {
 
     const policy = this.owner.dispatch.policy(mailboxId);
     const alerts = this.activeAlertsSummary(mailboxId, now);
+    const { trackingSince } = this.db
+      .prepare(
+        "SELECT min(created_at) AS trackingSince FROM delivery_diagnostics WHERE mailbox_id=?",
+      )
+      .get(mailboxId);
 
     return {
       mailboxId,
+      trackingSince,
       policy: {
         blocked: policy.blocked,
         pausedUntil: policy.pausedUntil,
@@ -338,7 +348,7 @@ export class DiagnosticsStore {
           "UPDATE delivery_diagnostics SET resolved_at=? WHERE mailbox_id=? AND source != 'inbox_junk' AND resolved_at=0",
         )
         .run(now, mailboxId);
-      this.owner.dispatch.clearSpamPolicyBlock(mailboxId, now);
+      this.owner.dispatch.clearDiagnosticBlock(mailboxId, now);
       return this.forMailbox(mailboxId, { now });
     });
   }
@@ -364,7 +374,7 @@ export class DiagnosticsStore {
     this.db
       .prepare(
         `UPDATE delivery_diagnostics
-         SET findings_json=?, severity=?, rbl_name=?, category=?, meta_json=?, enrichment_state='done'
+         SET findings_json=?, severity=?, rbl_name=?, category=?, summary_ru=coalesce(?,summary_ru), meta_json=?, enrichment_state='done'
          WHERE id=?`,
       )
       .run(
@@ -372,6 +382,7 @@ export class DiagnosticsStore {
         merged.severity,
         merged.rblName || "",
         merged.category,
+        merged.summaryRu?.slice(0, 1000) || null,
         JSON.stringify(meta),
         id,
       );
@@ -393,7 +404,8 @@ export class DiagnosticsStore {
       )
       .get(key);
     if (!row || row.expires_at <= now) return null;
-    return parseJson(row.result_json, null);
+    const value = parseJson(row.result_json, null);
+    return value ? { value, expiresAt: row.expires_at } : null;
   }
 
   setCache(key, value, now = Date.now(), ttlMs = 30 * 60 * 1000) {

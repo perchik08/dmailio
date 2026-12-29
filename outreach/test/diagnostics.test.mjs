@@ -5,11 +5,14 @@ import { Store } from "../store.mjs";
 import { MailGateway, classify } from "../mail.mjs";
 import { Worker } from "../worker.mjs";
 import { createApp } from "../server.mjs";
+import { TelegramAutomation } from "../telegram-automation.mjs";
 import { parseDsn } from "../diagnostics/dsn-parser.mjs";
 import { analyzeHeaders } from "../diagnostics/header-analyzer.mjs";
 import {
+  analyzeDsnIncident,
   analyzeSpamPlacementIncident,
   auditOutboundContent,
+  mergeDnsEnrichment,
 } from "../diagnostics/analyzer.mjs";
 import {
   checkDkimSelector,
@@ -119,6 +122,304 @@ test("parseDsn distinguishes hard bounce 5.1.1, auth fail 5.7.26, and rate limit
   assert.equal(soft.policyReason, "RATE_LIMIT");
 });
 
+test("temporary SMTP replies override policy wording, expire and survive alert acknowledgement", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const now = Date.now();
+  for (const error of [
+    { responseCode: 451, response: "451 4.7.1 Temporary policy deferral" },
+    {
+      responseCode: 454,
+      code: "EAUTH",
+      response: "Authentication temporarily blocked",
+    },
+    { response: "4.7.1 Temporarily blocked using Spamhaus" },
+    { response: "432 Spam policy" },
+  ]) {
+    s.dispatch.fail(m.id, error, now);
+    const budget = s.dispatch.budget(m.id, now);
+    assert.equal(budget.reason, "RATE_LIMIT");
+    assert.ok(budget.nextAvailableAt > now);
+    assert.equal(s.dispatch.policy(m.id).blocked, false);
+    s.diagnostics.resolveMailboxAlerts(m.id, now + 1);
+    assert.equal(
+      s.dispatch.budget(m.id, now + 1).nextAvailableAt,
+      budget.nextAvailableAt,
+    );
+    assert.equal(
+      s.dispatch.budget(m.id, budget.nextAvailableAt).available,
+      true,
+    );
+    s.markMailbox(m.id, true);
+  }
+  assert.equal(
+    parseDsn({ smtpError: "451 4.7.1 Temporarily blocked using Spamhaus" })
+      .category,
+    "soft_bounce",
+  );
+});
+
+test("synchronous RBL rejection uses the same mailbox block as a correlated DSN", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  s.dispatch.fail(m.id, {
+    responseCode: 550,
+    response: "550 5.7.1 Client host blocked using Spamhaus",
+  });
+  const { policy } = s.diagnostics.forMailbox(m.id);
+  assert.equal(policy.blocked, true);
+  assert.equal(policy.reason, "SPAM_RBL_BLOCK");
+  assert.equal(s.dispatch.budget(m.id).reason, "SPAM_RBL_BLOCK");
+  assert.equal(s.diagnostics.resolveMailboxAlerts(m.id).policy.blocked, false);
+});
+
+test("trackingSince is the mailbox's first recorded incident, regardless of limits and resolution", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  const other = s.saveMailbox({
+    ...baseMailbox,
+    email: "other@winsolutions.ru",
+  });
+  const now = Date.now(),
+    first = now - 40 * 86400000;
+  s.diagnostics.record({ mailboxId: other.id }, first - 1000);
+  assert.equal(s.diagnostics.forMailbox(m.id).trackingSince, null);
+  s.diagnostics.record({ mailboxId: m.id }, first);
+  s.diagnostics.resolveMailboxAlerts(m.id, first + 1000);
+  s.diagnostics.record({ mailboxId: m.id }, now);
+  const data = s.diagnostics.forMailbox(m.id, { limit: 1, now });
+  assert.equal(data.incidents[0].createdAt, now);
+  assert.equal(data.trackingSince, first);
+});
+
+test("resolving diagnostics clears warnings and preserves the provider deadline", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  const now = Date.now();
+  s.diagnostics.record({ mailboxId: m.id, severity: "critical" }, now);
+  s.dispatch.fail(m.id, { responseCode: 451 }, now);
+  const before = s.diagnostics.forMailbox(m.id, { now });
+  assert.equal(before.alerts.critical, 1);
+  assert.equal(before.policy.reason, "RATE_LIMIT");
+  assert.ok(before.policy.pausedUntil > now);
+  const after = s.diagnostics.resolveMailboxAlerts(m.id, now + 1000);
+  assert.equal(after.alerts.critical, 0);
+  assert.deepEqual(after.policy, before.policy);
+});
+
+test("resolving diagnostic blocks never verifies a connection or clears AUTH_REQUIRED", (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const checked = s.dispatch.policy(m.id).checkedAt;
+  const now = checked + 60000;
+  s.dispatch.fail(m.id, { response: "550 5.7.1 Rejected by policy" }, now);
+  assert.equal(s.dispatch.policy(m.id).reason, "POLICY_BLOCK");
+  s.diagnostics.resolveMailboxAlerts(m.id, now);
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+  assert.equal(s.dispatch.policy(m.id).checkedAt, checked);
+  s.dispatch.fail(m.id, { code: "EAUTH", responseCode: 535 }, now);
+  const auth = s.dispatch.policy(m.id);
+  assert.equal(auth.reason, "AUTH_REQUIRED");
+  s.diagnostics.resolveMailboxAlerts(m.id, now);
+  assert.deepEqual(s.dispatch.policy(m.id), auth);
+  s.diagnostics.record({
+    mailboxId: m.id,
+    category: "rbl_block",
+    severity: "critical",
+  });
+  s.dispatch.recordAsyncPolicyEvent(m.id, {
+    pauseMailbox: "block",
+    policyReason: "SPAM_RBL_BLOCK",
+  });
+  s.dispatch.fail(m.id, { responseCode: 451 }, now);
+  assert.equal(
+    s.diagnostics.resolveMailboxAlerts(m.id, now).alerts.critical,
+    0,
+  );
+  assert.deepEqual(s.dispatch.policy(m.id), auth);
+});
+
+test("SMTP 5.1.1 suppresses a campaign recipient and records the actual suppression", async (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const c = s.saveCampaign({
+    name: "Direct rejection",
+    mailboxIds: [m.id],
+    schedule: {
+      days: [0, 1, 2, 3, 4, 5, 6],
+      start: "00:00",
+      end: "23:59",
+      timezone: "UTC",
+      interval: 1,
+    },
+    steps: [{ subject: "Проект", body: "Предлагаю обсудить сроки", delay: 0 }],
+  });
+  const recipient = "missing@example.test";
+  s.importContacts(c.id, [{ email: recipient, fields: {} }]);
+  s.setCampaignStatus(c.id, "active");
+  const message = s.reserve(
+    Date.parse("2026-12-14T12:00:00Z"),
+    new Set([m.id]),
+  );
+  const response = "550 5.1.1 No such user";
+  const parsed = analyzeDsnIncident({ smtpError: response, recipient });
+  assert.equal(parsed.recommendedPolicy.suppressLead, true);
+  assert.equal(parsed.suppressedLead, false);
+  assert.doesNotMatch(parsed.findings[0].detail, /добавлен в стоп-лист/);
+  const g = new MailGateway(s, "https://example.test");
+  g.transport = () => ({
+    close() {},
+    async sendMail() {
+      throw Object.assign(new Error("Rejected"), {
+        responseCode: 550,
+        response,
+      });
+    },
+  });
+  const result = await new Worker(s, g).deliver(message);
+  assert.equal(result.status, "failed");
+  assert.equal(s.campaign(c.id).leads[0].status, "bounced");
+  assert.equal(
+    s.db.prepare("SELECT reason FROM suppressions WHERE email=?").get(recipient)
+      .reason,
+    "bounce",
+  );
+  const diag = s.diagnostics.forLocalMessage(message.id);
+  assert.equal(diag.category, "hard_bounce");
+  assert.equal(diag.suppressedLead, true);
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+});
+
+for (const partial of [true, false]) {
+  test(`SMTP ${partial ? "partial" : "total"} rejection suppresses only the permanent per-recipient error`, async (t) => {
+    const s = new Store(":memory:", KEY);
+    t.after(() => s.close());
+    const m = s.saveMailbox(baseMailbox);
+    s.markMailbox(m.id, true);
+    const good = "good@example.test",
+      soft = "wait@example.test",
+      hard = "gone@example.test";
+    const message = s.fullInbox.reserveOutgoing({
+      requestId: "mixed",
+      mailboxId: m.id,
+      to: partial ? [good] : [soft],
+      cc: partial ? [soft] : [],
+      bcc: [hard],
+      subject: "Сроки",
+      body: "Обновление",
+    });
+    const g = new MailGateway(s, "https://example.test");
+    g.transport = () => ({
+      close() {},
+      async sendMail() {
+        const rejection = {
+          rejected: [soft, hard],
+          rejectedErrors: [
+            {
+              recipient: soft,
+              command: "RCPT TO",
+              responseCode: 451,
+              response: "451 4.7.1 Temporary policy deferral",
+            },
+            {
+              recipient: hard,
+              command: "RCPT TO",
+              responseCode: 550,
+              response: "550 5.1.1 User unknown",
+            },
+          ],
+        };
+        if (partial) return { accepted: [good], ...rejection };
+        throw Object.assign(
+          new Error("Rejected"),
+          {
+            code: "EENVELOPE",
+            responseCode: 550,
+            response: "550 5.1.1 User unknown",
+          },
+          rejection,
+        );
+      },
+    });
+    g.imap = () => ({
+      connect: async () => {},
+      list: async () => [],
+      close() {},
+    });
+    const result = await new Worker(s, g).deliver(message);
+    assert.equal(result.status, partial ? "sent" : "failed");
+    if (partial)
+      assert.match(s.fullInbox.get(message.id).deliveryWarning, /gone@example/);
+    assert.deepEqual(
+      s.db
+        .prepare("SELECT email FROM suppressions")
+        .all()
+        .map((row) => row.email),
+      [hard],
+    );
+    const { incidents } = s.diagnostics.forMailbox(m.id);
+    assert.equal(incidents.length, 2);
+    assert.equal(
+      incidents.find((d) => d.recipient === hard).suppressedLead,
+      true,
+    );
+    const temporary = incidents.find((d) => d.recipient === soft);
+    assert.equal(temporary.category, "soft_bounce");
+    assert.equal(temporary.suppressedLead, false);
+    assert.equal(s.dispatch.policy(m.id).reason, "RATE_LIMIT");
+  });
+}
+
+test("ambiguous and policy rejections do not suppress recipients", async (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const m = s.saveMailbox(baseMailbox);
+  for (const [recipient, response] of [
+    ["a@example.test, b@example.test", "550 5.1.1 No such user"],
+    ["a@example.test", "550 5.7.1 Recipient address rejected by policy"],
+    ["a@example.test", "550 Unspecified error"],
+  ]) {
+    const message = s.insertMessage(
+      {
+        mailbox_id: m.id,
+        kind: "manual",
+        recipient,
+        subject: "Hi",
+        body: "Hi",
+      },
+      Date.now(),
+    );
+    const worker = new Worker(s, {
+      async send() {
+        throw Object.assign(new Error("Rejected"), {
+          definitive: true,
+          responseCode: 550,
+          response,
+        });
+      },
+    });
+    await worker.deliver(message);
+    assert.equal(
+      s.diagnostics.forLocalMessage(message.id).suppressedLead,
+      false,
+    );
+  }
+  assert.equal(
+    s.db.prepare("SELECT count(*) AS n FROM suppressions").get().n,
+    0,
+  );
+});
+
 test("classify catches non-standard mailer-daemon NDR without multipart/report", async () => {
   const raw = [
     "From: Mail Delivery Subsystem <mailer-daemon@mx.winsolutions.ru>",
@@ -195,9 +496,91 @@ test("auditOutboundContent flags tracking domain mismatch and phishing link mism
   });
   const codes = new Set(findings.map((f) => f.code));
   assert.ok(codes.has("tracking_domain_mismatch"));
-  assert.ok(codes.has("image_heavy_html"));
+  assert.ok(!codes.has("image_heavy_html"));
   assert.ok(codes.has("link_href_mismatch"));
   assert.ok(codes.has("missing_list_unsubscribe"));
+});
+
+test("HTML-only diagnostics retain href targets, From fallback and distinct actionable fixes", () => {
+  const diag = analyzeSpamPlacementIncident({
+    headers: "From: Sender <sender@company.test>",
+    subject: "Итоги",
+    html: '<p><a href="https://bit.ly/agenda">Повестка</a> и <a href="http://192.0.2.1/doc">документы</a></p>',
+    publicURL: "https://tracker.external.test",
+    trackOpens: true,
+  });
+  const codes = diag.findings.map((f) => f.code);
+  for (const code of [
+    "content_url_shortener",
+    "content_ip_url",
+    "content_http_link",
+    "tracking_domain_mismatch",
+  ])
+    assert.ok(codes.includes(code), code);
+  for (const factor of diag.findings.filter((f) =>
+    f.code.startsWith("content_"),
+  )) {
+    assert.ok(factor.fix);
+    assert.notEqual(factor.detail, factor.fix);
+  }
+});
+
+test("one signature logo plus tracking pixels is not image-heavy, but a gallery or image-only mail is", () => {
+  const heavy = (html) =>
+    auditOutboundContent({ subject: "График", html }).some(
+      (f) => f.code === "image_heavy_html",
+    );
+  const logo = '<img src="cid:logo">';
+  const pixels = '<img width="1" height="1"><img style="width:1px;height:1px">';
+  assert.equal(heavy("<p>До завтра!</p>" + pixels), false);
+  assert.equal(heavy("<p>До завтра!</p>" + logo + pixels), false);
+  assert.equal(heavy("<p>До завтра!</p>" + logo.repeat(3)), true);
+  assert.equal(heavy(logo), true);
+});
+
+test("DNS enrichment replaces stale summaries only when severity or category changes", () => {
+  const diag = analyzeSpamPlacementIncident({ placement: "promotions" });
+  assert.equal(mergeDnsEnrichment(diag, {}).summaryRu, diag.summaryRu);
+  const spf = mergeDnsEnrichment(diag, {
+    spf: { exceeded: true, lookups: 12 },
+  });
+  assert.equal(spf.severity, "critical");
+  assert.match(spf.summaryRu, /SPF.*12/);
+  const rbl = mergeDnsEnrichment(spf, {
+    dnsbl: {
+      status: "listed",
+      ip: "192.0.2.42",
+      listed: [{ name: "Spamhaus" }],
+    },
+  });
+  assert.equal(rbl.category, "rbl_block");
+  assert.match(rbl.summaryRu, /192\.0\.2\.42.*Spamhaus/);
+});
+
+test("SPF nested timeouts and temporary failures are incomplete, not an all-clear", async () => {
+  for (const code of ["ETIMEOUT", "ESERVFAIL"]) {
+    const resolver = {
+      async resolveTxt(domain) {
+        if (domain === "parent.test")
+          return [["v=spf1 include:nested.test mx -all"]];
+        if (domain === "nested.test")
+          return [["v=spf1 include:timeout.test ~all"]];
+        if (code === "ETIMEOUT") return new Promise(() => {});
+        throw Object.assign(Error(), { code });
+      },
+    };
+    const spf = await inspectSpfLookups("parent.test", {
+      resolver,
+      timeoutMs: 10,
+    });
+    assert.equal(spf.status, "incomplete");
+    assert.equal(spf.lookups, 3);
+    assert.equal(spf.exceeded, false);
+    assert.match(spf.detail, /DNS.*вложенной/);
+    const result = mergeDnsEnrichment({ severity: "info" }, { spf });
+    assert.equal(result.severity, "warning");
+    assert.equal(result.findings[0].code, "dns_spf_incomplete");
+  }
 });
 
 test("correlated Spamhaus 5.7.1 bounce does NOT suppress valid lead and automatically pauses mailbox; hard 5.1.1 bounce still suppresses", () => {
@@ -420,6 +803,36 @@ test("inspectWarmupPlacement fetches headers only for spam/promotions and attrib
   s.close();
 });
 
+test("reloading incomplete or unavailable SPF from SQLite preserves the original expiration", async (t) => {
+  const s = new Store(":memory:", KEY);
+  t.after(() => s.close());
+  const now = Date.now();
+  for (const status of ["unavailable", "incomplete"]) {
+    const domain = status + ".test";
+    let calls = 0;
+    const service = createDnsReputationService({
+      diagnosticsStore: s.diagnostics,
+      resolver: {
+        async resolveTxt(host) {
+          calls++;
+          if (host === domain && status === "incomplete")
+            return [["v=spf1 include:nested.test -all"]];
+          throw Object.assign(new Error("Timeout"), { code: "ETIMEOUT" });
+        },
+      },
+    });
+    const inspect = async (offset) =>
+      (await service.inspect({ domain }, { now: now + offset })).spf.status;
+    assert.equal(await inspect(0), status);
+    const initial = calls;
+    service.clearMemory();
+    assert.equal(await inspect(119999), status);
+    assert.equal(calls, initial);
+    assert.equal(await inspect(120000), status);
+    assert.equal(calls, initial * 2);
+  }
+});
+
 test("DNS reputation inspects SPF >10 lookups, DKIM selector, PTR, DNSBL public-resolver protection, and caches results", async () => {
   let txtCalls = 0;
   const mockResolver = {
@@ -533,6 +946,11 @@ test("DNS reputation inspects SPF >10 lookups, DKIM selector, PTR, DNSBL public-
   assert.equal(enriched.enrichmentState, "done");
   assert.equal(enriched.severity, "critical");
   assert.equal(enriched.rblName, "Barracuda");
+  assert.match(enriched.summaryRu, /176\.108\.243\.114.*Barracuda/);
+  assert.equal(
+    s.diagnostics.activeAlertsSummary(m.id).latestCritical.summaryRu,
+    enriched.summaryRu,
+  );
   assert.ok(enriched.findings.some((f) => f.code === "dns_spf_permerror"));
   assert.ok(
     enriched.findings.some((f) => f.code === "dns_dkim_selector_invalid"),
@@ -621,6 +1039,7 @@ test("diagnostics HTTP API returns mailbox diagnostics, rechecks DNS, and resolv
     assert.equal(diagBody.policy.reason, "SPAM_RBL_BLOCK");
     assert.equal(diagBody.alerts.critical, 1);
     assert.equal(diagBody.incidents.length, 1);
+    assert.equal(diagBody.trackingSince, diagBody.incidents[0].createdAt);
 
     const recheckRes = await fetch(
       `${base}/api/mailboxes/${m.id}/diagnostics/recheck`,
@@ -1070,5 +1489,76 @@ test("regression Bug 5 + Leads flags + SQLite recipient index: sync Spamhaus set
     .join(" ");
   assert.match(plan, /idx_diag_recipient_time/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
+  s.close();
+});
+
+test("Telegram integration: SPAM_RBL_BLOCK triggers mailbox_alert while third-party inbox_junk does not trigger spam_spike", async () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const sentMessages = [];
+  s.notifications.fetchImpl = async (_url, init) => {
+    sentMessages.push(JSON.parse(init.body));
+    return Response.json({
+      ok: true,
+      result: { message_id: sentMessages.length },
+    });
+  };
+  s.notifications.save({
+    telegramEnabled: true,
+    telegramBotToken: "123456:TEST_TOKEN_VALUE",
+    telegramChatId: "999999",
+    telegram: {
+      events: {
+        spamRblBlock: true,
+        policyBlock: true,
+        spamSpike: true,
+      },
+    },
+  });
+
+  const now = Date.now();
+  // 1. Third-party incoming Junk spam (3 messages) must NOT fire Telegram spam_spike
+  for (let i = 0; i < 3; i++) {
+    s.ingestAll(
+      m.id,
+      {
+        uid: 1000 + i,
+        validity: "1",
+        folder: "Spam",
+        isJunkFolder: true,
+        remoteId: `Spam:1:${1000 + i}`,
+        messageId: `<stranger-${i}@shady.test>`,
+        from: `spammer${i}@shady.test`,
+        to: [m.email],
+        subject: "Free money",
+        text: "Click now",
+        type: "reply",
+        headerLines: [
+          {
+            key: "authentication-results",
+            line: "Authentication-Results: mx.winsolutions.ru; spf=fail; dkim=fail; dmarc=fail",
+          },
+          { key: "from", line: `From: spammer${i}@shady.test` },
+        ],
+        internalDate: now - 1000,
+      },
+      now - 1000,
+    );
+  }
+  const automation = new TelegramAutomation(s);
+  await automation.tick(now);
+  assert.equal(sentMessages.length, 0);
+
+  // 2. Confirmed Spamhaus 5.7.1 block triggers Telegram SPAM_RBL_BLOCK alert immediately
+  s.dispatch.recordAsyncPolicyEvent(
+    m.id,
+    { pauseMailbox: "block", policyReason: "SPAM_RBL_BLOCK" },
+    now,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(sentMessages.length, 1);
+  assert.match(sentMessages[0].text, /SPAM_RBL_BLOCK/);
+  assert.match(sentMessages[0].text, /sender@winsolutions\.ru/);
   s.close();
 });

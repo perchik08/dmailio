@@ -56,3 +56,35 @@ test("draft edits survive a failed save and reload, including a revert during a 
     else delete globalThis.localStorage;
   }
 });
+
+test("variant PATCH does not trigger a redundant steps write or swallow later edits", async () => {
+  const campaign = {
+    id: "ab",
+    name: "Draft",
+    steps: [
+      {
+        variants: [
+          { id: "A", enabled: true },
+          { id: "B", enabled: true },
+        ],
+      },
+    ],
+  };
+  const writes = [];
+  const draft = editDraft(
+    campaign,
+    async (_, patch) => writes.push(patch),
+    () => {},
+  );
+  campaign.steps[0].variants[1].enabled = false;
+  draft.acceptSavedSteps(campaign.steps);
+  campaign.name = "Changed";
+  draft.capture(campaign);
+  await draft.flush();
+  assert.deepEqual(writes, [{ name: "Changed" }]);
+  campaign.steps[0].variants[0].subject = "New";
+  draft.capture(campaign);
+  draft.acceptSavedSteps(campaign.steps);
+  await draft.flush();
+  assert.deepEqual(writes[1], { steps: campaign.steps });
+});

@@ -11,12 +11,19 @@ import {
 } from "/draft-review.js";
 import {
   dayUnit,
+  selectedLetter,
+  selectVariant,
+  hasVariants,
+  syncLetter,
+  mountVariants,
+  variantToggle,
   bindOptionalVariable,
   bindPreparedLetter,
   mountScheduleCalendar,
   mountSequencePreview,
   moveSequenceStep,
   renderSequenceSidebar,
+  sidebarSubject,
   updateSequenceDelay,
 } from "/sequence.js";
 import {
@@ -144,6 +151,7 @@ function beginDraft() {
       : null;
 }
 function captureDraft() {
+  if (root.querySelector("#domainCap:invalid")) return;
   if (current?.status !== "draft" || current.id !== draftEditor?.id) return;
   readEditor();
   draftEditor.capture(current);
@@ -157,10 +165,10 @@ window.addEventListener("online", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && current?.status === "draft") draftEditor?.flush();
 });
-async function api(path, data) {
+async function api(path, data, method = data === undefined ? "GET" : "POST") {
   if (data !== undefined) progressRevision++;
   const r = await fetch("/api" + path, {
-    method: data === undefined ? "GET" : "POST",
+    method,
     headers: data === undefined ? {} : { "Content-Type": "application/json" },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -181,6 +189,10 @@ async function api(path, data) {
 let noticeTimer;
 const campaignActionsPending = new Set();
 let campaignBulkBusy = false;
+function clearNotice() {
+  clearTimeout(noticeTimer);
+  document.querySelector("#notice").textContent = "";
+}
 function notice(text, kind = "info") {
   const el = document.querySelector("#notice");
   clearTimeout(noticeTimer);
@@ -189,9 +201,7 @@ function notice(text, kind = "info") {
   el.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
   el.setAttribute("aria-atomic", "true");
   el.textContent = text;
-  noticeTimer = setTimeout(() => {
-    el.textContent = "";
-  }, 6000);
+  noticeTimer = setTimeout(clearNotice, 6000);
 }
 function action(fn) {
   return async (e) => {
@@ -420,17 +430,21 @@ customElements.define("screen-skeleton", ScreenSkeleton);
 function skeleton(layout) {
   return `<screen-skeleton layout="${layout}"></screen-skeleton>`;
 }
+const sectionsWithHash = new Set([
+  "inbox",
+  "analytics",
+  "suppressions",
+  "notifications",
+  "mailboxes",
+]);
 function loadingRoute() {
-  const hash = location.hash;
-  if (hash.startsWith("#lists")) return "lead-list";
-  if (hash === "#inbox" || hash === "#analytics") return hash.slice(1);
+  if (location.hash.startsWith("#lists")) return "lead-list";
   if (current)
     return current.status === "draft"
       ? "campaign-detail-draft"
       : "campaign-detail";
   if (mailboxDetailId) return "mailbox-detail";
-  if (page === "mailboxes") return "mailboxes";
-  return "campaign-list";
+  return sectionsWithHash.has(page) ? page : "campaign-list";
 }
 let screenRevision = 0;
 function loadingFailure(node, err, retry) {
@@ -454,6 +468,7 @@ async function navigateSection(destination, back = false) {
   const inbox = root.querySelector("#full-mail-root");
   if (inbox?.prepareInboxExit && !(await inbox.prepareInboxExit())) return;
   if (current?.status === "draft") await draftEditor?.flush();
+  clearNotice();
   if (back) sectionTrail.pop();
   else if (destination !== page) sectionTrail.push(page);
   detailTrail.length = 0;
@@ -467,7 +482,7 @@ async function navigateSection(destination, back = false) {
     ? `#marketing/${page.slice("marketing-".length)}`
     : page === "lead-lists"
       ? "#lists"
-      : ["inbox", "analytics"].includes(page)
+      : sectionsWithHash.has(page)
         ? "#" + page
         : "";
   history.pushState(null, "", location.pathname + location.search + hash);
@@ -485,9 +500,11 @@ function createWorkspace(outreach) {
   root.innerHTML = `<div class="shell ${outreach ? "outreach-workspace" : ""}"><aside class="sidebar">${outreach ? `<div class="sidebar-heading"><div class="logo" aria-label="dmailio">d<span>mailio</span></div><button class="sidebar-toggle" type="button" aria-controls="workspace-nav"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/><path class="sidebar-chevron" d="m16.5 9-3 3 3 3"/></svg></button></div>` : '<div class="logo">dmailio</div>'}${outreach ? '<button class="outreach-menu" type="button" aria-expanded="false" aria-controls="workspace-nav">Меню</button>' : '<div class="subtle">Аутрич для вашей команды</div>'}<nav id="workspace-nav">${[
     ["campaigns", "Кампании", "bullhorn"],
     ["lead-lists", "Списки", "file-table"],
+    ["suppressions", "Стоп-лист", "ban"],
     ["inbox", "Инбокс", "inbox"],
     ["analytics", "Аналитика", "chart-bar"],
     ["mailboxes", "Почты", "envelope"],
+    ["notifications", "Уведомления", "bell"],
     ["marketing-contacts", "Контакты", "address-book"],
     ["marketing-lists", "Списки рассылки", "list-ul"],
     ["marketing-letters", "Письма рассылок", "file-lines"],
@@ -562,27 +579,6 @@ function bindSidebarToggle() {
     }
   }
   toggle.onclick = toggleSidebar;
-  const sidebar = toggle.closest(".sidebar");
-  const workspace = sidebar.parentElement;
-  workspace.addEventListener("click", (event) => {
-    if (!matchMedia("(min-width: 721px)").matches) return;
-    if (sidebarCollapsed) {
-      if (
-        sidebar.contains(event.target) &&
-        !event.target.closest("button, summary, a")
-      )
-        toggleSidebar();
-      return;
-    }
-    if (
-      event.target !== workspace &&
-      event.target !== workspace.querySelector("main")
-    )
-      return;
-    const { right, width } = sidebar.getBoundingClientRect();
-    if (event.clientX >= right && event.clientX < right + width)
-      toggleSidebar();
-  });
 }
 function selectNavigation() {
   for (const button of root.querySelectorAll("[data-nav]")) {
@@ -666,9 +662,29 @@ function login() {
     await refresh({ transition: true });
   });
 }
-async function refresh({ transition = false } = {}) {
+async function refresh({ transition = false, hashChanged = false } = {}) {
   const revision = ++screenRevision;
   progressRevision++;
+  const [path, rawQuery] = location.hash.slice(1).split("?", 2);
+  const query = new URLSearchParams(rawQuery);
+  const detail = path.match(/^(mailboxes|campaigns)\/([\w-]+)$/);
+  const hash = detail?.[1] || path;
+  const section =
+    hash === "campaigns" || sectionsWithHash.has(hash) ? hash : null;
+  if (hashChanged || (section && section !== page)) {
+    page = section || "campaigns";
+    current = null;
+    mailboxDetailId = "";
+  }
+  if (hashChanged) {
+    detailTrail.length = 0;
+    campaignOriginMessage = null;
+  }
+  if (detail && page === "mailboxes" && !mailboxDetailId) {
+    mailboxDetailId = detail[2];
+    mailboxDetailTab = "stats";
+  }
+  if (transition) applyAnalyticsLink(page === "analytics" ? query : null);
   if (transition && !location.hash.startsWith("#marketing/"))
     beginScreenLoad(loadingRoute(), revision);
   else clearTimeout(screenLoadingTimer);
@@ -683,14 +699,6 @@ async function refresh({ transition = false } = {}) {
     if (revision !== screenRevision) return;
     state = next;
     workspaceLoaded = true;
-    if (location.hash === "#analytics") {
-      page = "analytics";
-      current = null;
-    }
-    if (location.hash === "#inbox") {
-      page = "inbox";
-      current = null;
-    }
     if (location.hash.startsWith("#marketing/")) {
       current = null;
       page = location.hash.startsWith("#marketing/senders")
@@ -744,14 +752,18 @@ async function refresh({ transition = false } = {}) {
       openedLeadList = null;
       importSession = null;
     }
+    if (detail && page === "campaigns" && !current)
+      return openInboxCampaign(detail[2]);
     if (current) return renderCampaign();
+    if (page === "suppressions") renderSuppressions();
+    if (page === "notifications") await renderNotifications(revision);
     if (page === "campaigns") campaigns();
     if (page === "lead-lists") renderLeadLists();
     if (page === "mailboxes") {
       if (mailboxDetailId) return renderMailboxDetail();
       mailboxes();
     }
-    if (page === "inbox") await inbox();
+    if (page === "inbox") await inbox(query);
     if (page === "analytics") await analytics();
   } catch (err) {
     if (revision !== screenRevision) return;
@@ -761,17 +773,15 @@ async function refresh({ transition = false } = {}) {
 }
 window.addEventListener(
   "hashchange",
-  action(async () => {
+  action(async (event) => {
     const inbox = root.querySelector("#full-mail-root");
     if (inbox?.prepareInboxExit && !(await inbox.prepareInboxExit())) {
-      history.replaceState(
-        null,
-        "",
-        location.pathname + location.search + "#inbox",
-      );
+      history.replaceState(null, "", event.oldURL);
       return;
     }
-    return refresh({ transition: true });
+    if (current?.status === "draft") await draftEditor?.flush();
+    clearNotice();
+    return refresh({ transition: true, hashChanged: true });
   }),
 );
 let progressBusy = false;
@@ -1345,8 +1355,11 @@ function readEditor() {
   const title = document.querySelector("#campaign-name");
   if (title) current.name = title.value;
   if (document.querySelector("#subject")) {
-    current.steps[stepIndex].subject = document.querySelector("#subject").value;
-    current.steps[stepIndex].body = document.querySelector("#body").value;
+    const step = current.steps[stepIndex];
+    const letter = selectedLetter(step);
+    letter.subject = document.querySelector("#subject").value;
+    letter.body = document.querySelector("#body").value;
+    syncLetter(step);
   }
   document.querySelectorAll("[data-step-delay]").forEach((input) => {
     if (input.value !== "")
@@ -1360,7 +1373,11 @@ function readEditor() {
     current.mailboxIds = [
       ...document.querySelectorAll("[name=sender]:checked"),
     ].map((e) => e.value);
+    const cap = document.querySelector("#domainCap");
+    if (!cap.reportValidity())
+      throw new Error("Введите целое число от 0 до 1000");
     current.schedule = {
+      domainCap: Number(cap.value),
       start: document.querySelector("#schedule-start").value,
       end: document.querySelector("#schedule-end").value,
       timezone: document.querySelector("#timezone").value,
@@ -1384,6 +1401,9 @@ async function saveCampaign() {
     if (target.status === "draft") await draftEditor?.flush();
     const saved = await api("/campaigns", target);
     if (current?.id === target.id) {
+      saved.steps.forEach((step, i) =>
+        selectVariant(step, selectedLetter(target.steps[i])?.id),
+      );
       current = saved;
       changedCampaign = null;
     }
@@ -2462,6 +2482,7 @@ function renderCampaign() {
   click("back", async () => {
     if (current?.status === "draft") await draftEditor?.flush();
     current = null;
+    exitCampaignLink();
     await refresh();
   });
   click("save", saveCampaign);
@@ -2544,6 +2565,8 @@ function renderCampaignTab(motion) {
     const importForm = `<p class="hint">Загрузите CSV или Excel (.xlsx) до 25 МБ. Сопоставьте колонки с полями и переменными писем. Проверяется формат email и повторы в этой таблице и других кампаниях; существующая цепочка меняется только по вашему выбору. <a href="/api/template.csv">Скачать CSV-шаблон</a></p>${editable ? `<div id="campaign-import-controls">${importControls(true)}</div>` : ""}`;
     const showImportPanel = !hasRecipients || !editable;
     box.innerHTML = `${showImportPanel ? `<section class="panel campaign-import"><h2>Импорт контактов</h2>${importForm}</section>` : ""}<div class="panel" id="lead-browser"></div>`;
+    if (hasRecipients && current.id)
+      mountCampaignCheck(box.querySelector("#lead-browser"), true);
     mountLeads(
       box.querySelector("#lead-browser"),
       current,
@@ -2566,7 +2589,8 @@ function renderCampaignTab(motion) {
       mountAudienceList(box.querySelector("#lead-browser"), current);
   }
   if (activeTab === "sequence") {
-    const s = current.steps[stepIndex] || current.steps[0];
+    const sequenceStep = current.steps[stepIndex] || current.steps[0];
+    const s = selectedLetter(sequenceStep);
     const variables = [
       ...new Set([
         ...(parsed?.headers || [
@@ -2591,25 +2615,38 @@ function renderCampaignTab(motion) {
           )
           .join("")}</div></details>`
       : "";
-    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
+    box.innerHTML = `<div class="steps"><aside aria-label="Шаги цепочки">${renderSequenceSidebar(current.steps, stepIndex, editable, escape)}${editable ? '<button id="add-step">+ Добавить письмо</button>' : ""}</aside><div class="panel editor" id="sequence-editor"><h2 tabindex="-1">Письмо ${stepIndex + 1}</h2><div class="ab-variants-bar"></div><fieldset ${editable ? "" : "disabled"}><label>Тема<input id="subject" value="${escape(s.subject)}" placeholder="${stepIndex ? "Пустая — тема предыдущего письма" : "{{Тема цепочки}}"}"></label>${subjectVariables}<label for="body">Текст письма</label><textarea id="body" placeholder="Введите текст или {{Письмо 1}}">${escape(s.body)}</textarea><p class="hint">Переменные подставляются из строки получателя. Ротация фраз: {Привет|Здравствуйте} — для каждого письма выбирается один вариант. Варианты могут содержать {{Имя}}; вложенные группы не поддерживаются. Предпросмотр показывает пример, при отправке выбор делается заново и сохраняется. Отправитель закрепляется за контактом, пока выбран в настройках. Если убрать его из кампании, следующие письма пойдут с выбранных ящиков.</p><div class="variables" role="group" aria-label="Вставить переменную в текст письма">${variables.map((v) => `<button type="button" data-variable="${escape(v)}">${escape(v)}</button>`).join("")}</div></fieldset><div class="actions">${editable && current.steps.length > 1 ? '<button id="remove-step" class="danger">Удалить шаг</button>' : ""}<button id="preview" ${current.id ? "" : "disabled"}>${editable ? "Сохранить и проверить письмо" : "Предпросмотр письма"}</button></div></div></div>`;
+    if (current.id) mountCampaignCheck(box.querySelector(".steps"), false);
     const bodyEditor = mountEditor(document.querySelector("#body"), {
       api,
       notify: notice,
       format: s.format || "plain",
       disabled: !editable,
       onFormat: (value) => {
-        s.format = value;
+        selectedLetter(sequenceStep).format = value;
       },
       signature: true,
-      includeSignature: s.includeSignature !== false,
+      includeSignature: sequenceStep.includeSignature !== false,
       onSignature: (value) => {
-        s.includeSignature = value;
+        sequenceStep.includeSignature = value;
       },
       previewPayload: () => ({
         mailboxId: current.mailboxIds[0],
-        includeSignature: s.includeSignature !== false,
+        includeSignature: sequenceStep.includeSignature !== false,
       }),
+      onBusy: (busy) => {
+        box.querySelector(".ab-variants-bar").inert = busy;
+      },
     });
+    mountVariants(
+      box,
+      sequenceStep,
+      editable,
+      bodyEditor,
+      readEditor,
+      escape,
+      notice,
+    );
     document.querySelectorAll("[data-step]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -2673,9 +2710,7 @@ function renderCampaignTab(motion) {
         subject.focus();
       });
     subject.addEventListener("input", (event) => {
-      const text =
-        event.target.value ||
-        (stepIndex ? "Тема предыдущего письма" : "Без темы");
+      const text = sidebarSubject(sequenceStep, stepIndex, event.target.value);
       const preview = box.querySelector(
         ".sequence-card.selected .sequence-subject",
       );
@@ -2738,7 +2773,7 @@ function renderCampaignTab(motion) {
   }
   if (activeTab === "settings") {
     const s = current.schedule;
-    box.innerHTML = `<fieldset ${settingsEditable ? "" : "disabled"}><div class="panel"><p class="hint">Изменения после сохранения применяются к следующим отправкам. Кампания продолжает работать. Уже отправленные письма не меняются.</p><label>Название<input id="campaign-name" value="${escape(current.name)}"></label><h2>Отправители</h2>${state.mailboxes.length ? state.mailboxes.map((m) => `<label class="check"><input name="sender" type="checkbox" value="${m.id}" ${current.mailboxIds.includes(m.id) ? "checked" : ""}>${escape(m.email)} · ${m.verified ? "подключён" : "не проверен"}</label>`).join("") : '<p class="hint">Сначала добавьте почту в разделе «Почты».</p>'}</div><div class="panel"><h2>Расписание</h2><div class="row">${["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"].map((d, i) => `<label class="check"><input type="checkbox" name="weekday" value="${i}" ${s.days.includes(i) ? "checked" : ""}>${d}</label>`).join("")}</div><div class="grid"><label>Начиная с<input id="schedule-start" type="time" value="${s.start}"></label><label>Заканчивая в<input id="schedule-end" type="time" value="${s.end}"></label><label>Часовой пояс<input id="timezone" value="${escape(s.timezone)}"></label><label>Лимит писем кампании за 24 часа (0 — без дополнительного лимита)<input id="daily-limit" type="number" min="0" max="1000000" value="${current.dailyLimit ?? 0}"></label><label>Минимум минут между отправками с ящика<input id="interval" type="number" min="1" value="${s.interval}"></label></div><label class="check"><input id="track" type="checkbox" ${current.trackOpens ? "checked" : ""}>Отслеживать открытия</label><label class="check"><input id="track-clicks" type="checkbox" ${current.trackClicks ? "checked" : ""}>Отслеживать переходы по ссылкам</label><p class="hint">Открытие — сигнал загрузки пикселя, а не гарантия прочтения. Лимит ящика общий для всех кампаний, ручных ответов и прогрева, за последние 24 часа.</p></div></fieldset>`;
+    box.innerHTML = `<fieldset ${settingsEditable ? "" : "disabled"}><div class="panel"><p class="hint">Изменения после сохранения применяются к следующим отправкам. Кампания продолжает работать. Уже отправленные письма не меняются.</p><label>Название<input id="campaign-name" value="${escape(current.name)}"></label><h2>Отправители</h2>${state.mailboxes.length ? state.mailboxes.map((m) => `<label class="check"><input name="sender" type="checkbox" value="${m.id}" ${current.mailboxIds.includes(m.id) ? "checked" : ""}>${escape(m.email)} · ${m.verified ? "подключён" : "не проверен"}</label>`).join("") : '<p class="hint">Сначала добавьте почту в разделе «Почты».</p>'}</div><div class="panel"><h2>Расписание</h2><div class="row">${["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"].map((d, i) => `<label class="check"><input type="checkbox" name="weekday" value="${i}" ${s.days.includes(i) ? "checked" : ""}>${d}</label>`).join("")}</div><div class="grid"><label>Начиная с<input id="schedule-start" type="time" value="${s.start}"></label><label>Заканчивая в<input id="schedule-end" type="time" value="${s.end}"></label><label>Часовой пояс<input id="timezone" value="${escape(s.timezone)}"></label><label>Лимит писем кампании за 24 часа (0 — без дополнительного лимита)<input id="daily-limit" type="number" min="0" max="1000000" value="${current.dailyLimit ?? 0}"></label><label>Лимит на один домен получателя в сутки<input id="domainCap" type="number" min="0" max="1000" value="${escape(s.domainCap ?? 0)}" aria-describedby="cap-help"><span id="cap-help" class="hint">0 — без ограничения. Рекомендуется 2–3 письма в день на одну компанию, чтобы не попадать в корпоративный спам.</span></label><label>Минимум минут между отправками с ящика<input id="interval" type="number" min="1" value="${s.interval}"></label></div><label class="check"><input id="track" type="checkbox" ${current.trackOpens ? "checked" : ""}>Отслеживать открытия</label><label class="check"><input id="track-clicks" type="checkbox" ${current.trackClicks ? "checked" : ""}>Отслеживать переходы по ссылкам</label><p class="hint">Открытие — сигнал загрузки пикселя, а не гарантия прочтения. Лимит ящика общий для всех кампаний, ручных ответов и прогрева, за последние 24 часа.</p></div></fieldset>`;
   }
   if (activeTab === "results") {
     box.innerHTML = current.id
@@ -2752,7 +2787,7 @@ function renderCampaignTab(motion) {
             activeTab === "results" &&
             current?.id === a.campaign
           )
-            box.innerHTML = analyticsBody(a);
+            renderCampaignReport(box, a);
         })
         .catch((e) => {
           if (box.querySelector("screen-skeleton"))
@@ -2827,6 +2862,7 @@ async function preview(
   click("preview-edit", () => {
     if (current?.id !== c.id || current.status !== "draft") return;
     editorPreviewRecipient = lead.value;
+    selectVariant(current.steps[step], variantId);
     lead.closest("dialog").close();
     activeTab = "sequence";
     stepIndex = step;
@@ -2894,11 +2930,45 @@ async function preview(
   const position = document.querySelector("#preview-position");
   const previous = document.querySelector("#preview-prev");
   const next = document.querySelector("#preview-next");
+  let variantId;
+  if (hasVariants(c.steps[step])) {
+    const variants = c.steps[step].variants;
+    const selected = selectedLetter(target.steps[step])?.id;
+    variantId =
+      variants.find((v) => v.id === selected)?.id ||
+      selectedLetter(c.steps[step]).id;
+    const picker = document.createElement("div");
+    picker.className = "ab-options ab-preview";
+    picker.setAttribute("role", "group");
+    picker.setAttribute("aria-label", "Вариант письма");
+    picker.innerHTML =
+      "Вариант " +
+      variants
+        .map(
+          (v) =>
+            `<button type="button" data-variant="${escape(v.id)}" aria-pressed="${v.id === variantId}">${escape(v.id)}</button>`,
+        )
+        .join("");
+    source.before(picker);
+    picker.onclick = (event) => {
+      const id = event.target.dataset.variant;
+      if (!id || id === variantId) return;
+      variantId = id;
+      for (const option of picker.children)
+        option.setAttribute(
+          "aria-pressed",
+          String(option.dataset.variant === id),
+        );
+      resetOverview?.();
+      update();
+    };
+  }
   const fetchMail = (leadId, selectedStep = step) =>
     api(`/campaigns/${c.id}/preview`, {
       leadId,
       mailboxId: sender.value,
       step: selectedStep,
+      ...(selectedStep === step && variantId ? { variantId } : {}),
     });
   const resetOverview =
     c.status === "draft"
@@ -2908,6 +2978,7 @@ async function preview(
             api(`/campaigns/${c.id}/subject-overview`, {
               offset,
               step,
+              variantId,
               mailboxId: sender.value,
             }),
           (id) => {
@@ -3053,30 +3124,57 @@ function dialog(content) {
   click("close-dialog", () => el.close());
   el.addEventListener("close", () => el.remove());
 }
+
+function mailboxBlockInfo(policy) {
+  if (!policy?.blocked) return null;
+  if (policy.reason === "AUTH_REQUIRED")
+    return {
+      label: "На паузе: ошибка авторизации",
+      detail:
+        "Ошибка подключения SMTP/IMAP. Проверьте учётные данные на вкладке «Настройки».",
+      requiresAuth: true,
+    };
+  if (policy.reason === "SPAM_RBL_BLOCK")
+    return {
+      label: "На паузе: IP в чёрном списке",
+      detail: "IP в чёрном списке (RBL)",
+    };
+  return {
+    label: "На паузе: спам-блокировка",
+    detail: "Спам-блокировка (5.7.x)",
+  };
+}
+
+async function resolveMailboxDiagnostics(id) {
+  const { diagnostics } = await api(`/mailboxes/${id}/diagnostics/resolve`, {});
+  await refresh();
+  const { blocked, pausedUntil } = diagnostics.policy;
+  let message = "Предупреждения сняты.";
+  if (!blocked && pausedUntil > Date.now())
+    message += ` Отправка возобновится ${date(pausedUntil)}.`;
+  notice(message);
+}
+
 function mailboxDirectoryMarkup(connectedMailboxes, warmupRows, averageWarmup) {
   return `<div class="top"><div><h1>Почты</h1><p class="hint">Подключения, прогрев и техническое состояние ящиков</p></div><button id="add-mailbox" class="primary icon-button">${icon("plus")}Подключить почту</button></div>${
     connectedMailboxes.length
       ? `<div class="mailbox-summary" aria-label="Сводка по почтам"><div><span>Всего ящиков</span><strong>${connectedMailboxes.length}</strong></div><div><span>Прогрев включён</span><strong>${warmupRows}</strong></div><div><span>Средний прогрев</span><strong>${averageWarmup}%</strong></div></div><div class="alert warmup-note"><strong>Автопрогрев</strong> рассчитан на 14 активных дней: Dmailio сам плавно увеличивает объём с 2 до 10 писем в день. Процент учитывает активные дни, выполнение плана, успешную отправку и получение писем. Это ориентир готовности, а не гарантия попадания во входящие.</div><section class="mailbox-panel"><div class="mailbox-toolbar"><label class="mailbox-search">Поиск<input id="mailbox-search" type="search" placeholder="Имя или адрес почты"></label><div class="bulk-actions"><span id="selected-count" class="selection-count">Ничего не выбрано</span><button id="bulk-start" class="primary" disabled>Включить прогрев</button><button id="bulk-pause" disabled>Поставить на паузу</button></div></div><div class="table-scroll"><table class="mailbox-table"><thead><tr><th class="select-cell"><input id="select-all-mailboxes" type="checkbox" aria-label="Выбрать все почты"></th><th class="switch-cell">Прогрев</th><th>Ящик</th><th class="num">Прогрето</th><th class="num">Отправлено</th><th class="num">Ответы</th><th class="num">Здоровье</th><th>Действия</th></tr></thead><tbody>${connectedMailboxes
           .map((m) => {
-            const blocked = Boolean(m.dispatchPolicy?.blocked);
+            const block = mailboxBlockInfo(m.dispatchPolicy);
             const paused =
-              !blocked &&
-              Number(m.dispatchPolicy?.pausedUntil || 0) > Date.now();
+              !block && Number(m.dispatchPolicy?.pausedUntil || 0) > Date.now();
             const critCount = Number(m.diagnostics?.critical || 0);
-            const alertPill = blocked
-              ? `<small class="diag-pill critical">${escape(
-                  m.dispatchPolicy.reason === "AUTH_REQUIRED"
-                    ? "Ошибка SMTP-авторизации"
-                    : m.dispatchPolicy.reason === "SPAM_RBL_BLOCK"
-                      ? "На паузе: IP в чёрном списке"
-                      : "На паузе: спам-блокировка",
-                )}</small>`
+            const alertLabel = block
+              ? block.label
               : critCount > 0
-                ? `<small class="diag-pill critical">Проблема доставляемости (${critCount})</small>`
+                ? `Проблема доставляемости (${critCount})`
                 : paused
-                  ? `<small class="diag-pill warning">Временная пауза (лимит)</small>`
+                  ? "Временная пауза (лимит)"
                   : "";
-            return `<tr data-mailbox-row data-search="${escape(`${m.email} ${m.name} ${m.surname}`.toLowerCase())}"><td class="select-cell"><input data-select-mailbox="${m.id}" type="checkbox" aria-label="Выбрать ${escape(m.email)}" ${selectedMailboxes.has(m.id) ? "checked" : ""}></td><td class="switch-cell"><label class="switch" title="${!m.verified ? "Сначала проверьте почту" : !m.enabled ? "Ящик отключён" : "Включить или приостановить прогрев"}"><input data-warmup-toggle="${m.id}" type="checkbox" ${m.warmup?.enabled ? "checked" : ""} ${!m.verified || !m.enabled ? "disabled" : ""}><span></span><b class="sr-only">Прогрев ${escape(m.email)}</b></label></td><td><button class="mailbox-name" data-mailbox-detail="${m.id}"><strong>${escape(m.email)}</strong><small>${escape([m.name, m.surname].filter(Boolean).join(" ") || "Без имени отправителя")}</small>${alertPill}</button></td><td class="num"><button class="warmup-score" data-mailbox-detail="${m.id}" aria-label="${escape(m.email)} прогрет на ${m.warmupProgress.score} процентов"><span class="warmup-score-head"><strong>${m.warmupProgress.score}%</strong><b>${escape(m.warmupProgress.label)}</b></span><span class="progress"><span style="width:${m.warmupProgress.score}%"></span></span><small>${m.warmupStatus === "warming" ? `день ${m.warmupProgress.day} из 14 · ${m.currentWarmupLimit} ${mailWord(m.currentWarmupLimit)}/день` : escape(labels[m.warmupStatus] || m.warmupStatus)}</small>${m.error ? `<small class="error-note">${escape(m.error)}</small>` : ""}</button></td><td class="num"><strong class="stat-number">${m.warmupStats.sent}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.sent24h}</small></td><td class="num"><strong class="stat-number">${m.warmupStats.replies}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.replies24h}</small></td><td class="num"><button class="health-score ${m.health.score >= 85 ? "healthy" : m.health.score >= 60 ? "warning" : "critical"}" data-mailbox-detail="${m.id}" aria-label="Техническое здоровье ${escape(m.email)}: ${m.health.score} из 100">${m.health.score}<span>/100</span></button></td><td><div class="row-actions"><button data-signature-mailbox="${m.id}" class="icon-button" title="Подпись" aria-label="Подпись">${icon("signature")}</button><button data-mailbox-settings="${m.id}" class="icon-button" title="Настройки" aria-label="Настройки">${icon("gear")}</button><button data-verify="${m.id}" class="icon-button" title="${m.verified ? "Перепроверить" : "Проверить"}" aria-label="${m.verified ? "Перепроверить" : "Проверить"}">${icon("circle-check")}</button><button data-disconnect-mailbox="${m.id}" class="icon-button mailbox-disconnect" title="Удалить" aria-label="Удалить">${icon("trash")}</button></div></td></tr>`;
+            const alertPill = alertLabel
+              ? `<button type="button" data-mailbox-detail="${m.id}" class="diag-pill ${block || critCount > 0 ? "critical" : "warning"}" title="Открыть разбор доставляемости">${escape(alertLabel)}</button>`
+              : "";
+            return `<tr data-mailbox-row data-search="${escape(`${m.email} ${m.name} ${m.surname}`.toLowerCase())}"><td class="select-cell"><input data-select-mailbox="${m.id}" type="checkbox" aria-label="Выбрать ${escape(m.email)}" ${selectedMailboxes.has(m.id) ? "checked" : ""}></td><td class="switch-cell"><label class="switch" title="${!m.verified ? "Сначала проверьте почту" : !m.enabled ? "Ящик отключён" : "Включить или приостановить прогрев"}"><input data-warmup-toggle="${m.id}" type="checkbox" ${m.warmup?.enabled ? "checked" : ""} ${!m.verified || !m.enabled ? "disabled" : ""}><span></span><b class="sr-only">Прогрев ${escape(m.email)}</b></label></td><td><button class="mailbox-name" data-mailbox-detail="${m.id}"><strong>${escape(m.email)}</strong><small>${escape([m.name, m.surname].filter(Boolean).join(" ") || "Без имени отправителя")}</small></button>${alertPill}</td><td class="num"><button class="warmup-score" data-mailbox-detail="${m.id}" aria-label="${escape(m.email)} прогрет на ${m.warmupProgress.score} процентов"><span class="warmup-score-head"><strong>${m.warmupProgress.score}%</strong><b>${escape(m.warmupProgress.label)}</b></span><span class="progress"><span style="width:${m.warmupProgress.score}%"></span></span><small>${m.warmupStatus === "warming" ? `день ${m.warmupProgress.day} из 14 · ${m.currentWarmupLimit} ${mailWord(m.currentWarmupLimit)}/день` : escape(labels[m.warmupStatus] || m.warmupStatus)}</small>${m.error ? `<small class="error-note">${escape(m.error)}</small>` : ""}</button></td><td class="num"><strong class="stat-number">${m.warmupStats.sent}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.sent24h}</small></td><td class="num"><strong class="stat-number">${m.warmupStats.replies}</strong><small class="cell-note">за 24 ч.: ${m.warmupStats.replies24h}</small></td><td class="num"><button class="health-score ${m.health.score >= 85 ? "healthy" : m.health.score >= 60 ? "warning" : "critical"}" data-mailbox-detail="${m.id}" aria-label="Техническое здоровье ${escape(m.email)}: ${m.health.score} из 100">${m.health.score}<span>/100</span></button></td><td><div class="row-actions"><button data-signature-mailbox="${m.id}" class="icon-button" title="Подпись" aria-label="Подпись">${icon("signature")}</button><button data-mailbox-settings="${m.id}" class="icon-button" title="Настройки" aria-label="Настройки">${icon("gear")}</button><button data-verify="${m.id}" class="icon-button" title="${m.verified ? "Перепроверить" : "Проверить"}" aria-label="${m.verified ? "Перепроверить" : "Проверить"}">${icon("circle-check")}</button><button data-disconnect-mailbox="${m.id}" class="icon-button mailbox-disconnect" title="Удалить" aria-label="Удалить">${icon("trash")}</button></div></td></tr>`;
           })
           .join("")}</tbody></table></div></section>`
       : '<div class="empty"><h2>Подключите первый ящик</h2><p>SMTP отправляет письма, IMAP получает ответы. Потребуется пароль приложения вашего почтового провайдера.</p></div>'
@@ -3236,7 +3334,9 @@ function mailboxes() {
     button.onclick = action(async () => {
       detailTrail.length = 0;
       mailboxDetailId = button.dataset.mailboxDetail;
-      mailboxDetailTab = "stats";
+      mailboxDetailTab = button.classList.contains("diag-pill")
+        ? "diagnostics"
+        : "stats";
       await renderMailboxDetail();
     });
   });
@@ -3334,33 +3434,30 @@ const diagCategoryLabels = {
 
 let visibleMailboxDetail;
 function mailboxDetailMarkup(m, pane = "") {
-  const isAuthBlock =
-    Boolean(m.dispatchPolicy?.blocked) &&
-    m.dispatchPolicy.reason === "AUTH_REQUIRED";
-  const isSpamBlock = Boolean(m.dispatchPolicy?.blocked) && !isAuthBlock;
+  const block = mailboxBlockInfo(m.dispatchPolicy);
   const diagAlertCount = Math.max(
     Number(m.diagnostics?.critical || 0),
-    isSpamBlock ? 1 : 0,
+    block ? 1 : 0,
   );
-  const bannerTitle = isAuthBlock
-    ? "Отправка с ящика приостановлена: ошибка SMTP-авторизации"
-    : m.dispatchPolicy?.reason === "SPAM_RBL_BLOCK"
-      ? "Отправка с ящика приостановлена: IP в чёрном списке (RBL)"
-      : isSpamBlock
-        ? "Отправка с ящика приостановлена из-за спам-блокировки"
-        : "Обнаружены критические проблемы доставляемости";
-  const bannerDetail = isAuthBlock
-    ? "Проверьте пароль приложения SMTP/IMAP и повторно проверьте подключение ящика."
+  const bannerTitle = block?.requiresAuth
+    ? block.label
+    : block
+      ? "Отправка с ящика приостановлена из-за спам-блокировки"
+      : "Обнаружены критические проблемы доставляемости";
+  const bannerText = block?.requiresAuth
+    ? block.detail
     : m.diagnostics?.latestCritical?.summaryRu ||
       "Почтовые серверы отклоняют письма с этого ящика. Проверьте вкладку «Доставляемость».";
-  const bannerActions = isAuthBlock
-    ? `<button id="banner-verify-mailbox" class="primary">Проверить подключение</button>`
-    : `<button id="banner-open-diagnostics">Открыть разбор</button><button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>`;
   const topBanner =
-    m.dispatchPolicy?.blocked || m.diagnostics?.critical > 0
-      ? `<div class="diag-banner critical"><div><strong>${escape(bannerTitle)}</strong><p>${escape(bannerDetail)}</p></div><div class="actions">${bannerActions}</div></div>`
+    diagAlertCount > 0
+      ? `<div class="diag-banner critical" ${mailboxDetailTab === "diagnostics" ? "hidden" : ""}>
+          <div><strong>${escape(bannerTitle)}</strong><p>${escape(bannerText)}</p></div>
+          <div class="actions"><button id="banner-open-diagnostics">Открыть разбор</button>
+            ${block?.requiresAuth ? '<button id="banner-verify-mailbox" class="primary">Проверить подключение</button>' : '<button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>'}
+          </div>
+        </div>`
       : "";
-  return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p></div><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div>${topBanner}<div class="tabs detail-tabs">${[
+  return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p>${m.manualPaused ? '<span class="manual-pause-badge">На ручной паузе</span>' : ""}</div><div class="mailbox-controls"><button id="detail-manual-pause" title="Управляет отправкой писем с ящика">${m.manualPaused ? "Снять с паузы" : "Поставить на паузу"}</button><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div></div>${topBanner}<div class="tabs detail-tabs">${[
     ["stats", "Статистика прогрева"],
     [
       "diagnostics",
@@ -3384,7 +3481,15 @@ async function renderMailboxDetail() {
   try {
     detail = await api(`/mailboxes/${mailboxDetailId}/detail`);
   } catch (err) {
-    if (revision === screenRevision) screenLoadFailed(err, renderMailboxDetail);
+    if (revision !== screenRevision) return;
+    if (err.status === 404 || err.message === "Ящик не найден") {
+      mailboxDetailId = "";
+      shell(
+        '<section class="panel"><h1 role="alert">Почтовый ящик не найден</h1><a href="#mailboxes">К списку почт</a></section>',
+      );
+      return;
+    }
+    screenLoadFailed(err, renderMailboxDetail);
     return;
   }
   if (revision !== screenRevision) return;
@@ -3393,22 +3498,50 @@ async function renderMailboxDetail() {
   visibleMailboxDetail = detail;
   shell(mailboxDetailMarkup(m));
   click("mailbox-back", () => {
+    if (location.hash.startsWith("#mailboxes/"))
+      history.pushState(null, "", "#mailboxes");
     mailboxDetailId = "";
     mailboxes();
   });
-  click("banner-open-diagnostics", async () => {
-    mailboxDetailTab = "diagnostics";
-    await renderMailboxDetail();
+  function selectTab(tab) {
+    if (mailboxDetailTab === tab) return;
+    detailTrail.push({ tab: mailboxDetailTab });
+    mailboxDetailTab = tab;
+    return showMailboxTab(detail);
+  }
+  click("banner-open-diagnostics", () => {
+    root.querySelector('[data-detail-tab="diagnostics"]').focus();
+    return selectTab("diagnostics");
   });
   click("banner-verify-mailbox", async () => {
     await api(`/mailboxes/${m.id}/verify`, {});
     await refresh();
     notice("Подключение SMTP/IMAP проверено");
   });
-  click("banner-resolve-diagnostics", async () => {
-    await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
-    await refresh();
-    notice("Пауза и критические предупреждения сняты");
+  click("banner-resolve-diagnostics", () => resolveMailboxDiagnostics(m.id));
+  click("detail-manual-pause", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await api(`/mailboxes/${m.id}/manual-pause`, {
+        paused: !m.manualPaused,
+        expectedRevision: m.manualPauseRev,
+      });
+      await refresh();
+      document.getElementById("detail-manual-pause")?.focus();
+      notice(
+        result.paused
+          ? "Ящик на ручной паузе"
+          : result.blocked
+            ? "Пауза снята. Блокировка отправки сохраняется"
+            : "Ручная пауза снята",
+      );
+    } catch (err) {
+      if (err.status === 409) await refresh();
+      throw err;
+    } finally {
+      button.disabled = false;
+    }
   });
   click("detail-warmup-toggle", async () => {
     const enabled = !m.warmup.enabled;
@@ -3428,12 +3561,7 @@ async function renderMailboxDetail() {
     notice(enabled ? "Прогрев включён" : "Прогрев поставлен на паузу");
   });
   document.querySelectorAll("[data-detail-tab]").forEach((button) => {
-    button.onclick = action(async () => {
-      if (mailboxDetailTab === button.dataset.detailTab) return;
-      detailTrail.push({ tab: mailboxDetailTab });
-      mailboxDetailTab = button.dataset.detailTab;
-      await showMailboxTab(detail);
-    });
+    button.onclick = action(() => selectTab(button.dataset.detailTab));
   });
   await showMailboxTab(detail);
 }
@@ -3442,6 +3570,8 @@ let mailboxPaneRevision = 0;
 async function showMailboxTab(detail) {
   const revision = ++mailboxPaneRevision;
   const m = detail.mailbox;
+  const banner = root.querySelector(".diag-banner");
+  if (banner) banner.hidden = mailboxDetailTab === "diagnostics";
   for (const button of root.querySelectorAll("[data-detail-tab]")) {
     const selected = mailboxDetailTab === button.dataset.detailTab;
     button.classList.toggle("selected", selected);
@@ -3462,7 +3592,10 @@ async function showMailboxTab(detail) {
   if (detailContent !== previous) previous.replaceWith(detailContent);
   detailContent.dataset.view = mailboxDetailTab;
   if (mailboxDetailTab === "stats") renderMailboxStats(detail);
-  if (mailboxDetailTab === "diagnostics") await renderMailboxDiagnostics(m);
+  if (mailboxDetailTab === "diagnostics") {
+    await renderMailboxDiagnostics(detail, detailContent, revision);
+    if (revision !== mailboxPaneRevision) return;
+  }
   if (mailboxDetailTab === "settings" && !cached) {
     renderMailboxSettings(m);
     mailboxSettingsPanes.set(detail, detailContent);
@@ -3470,35 +3603,99 @@ async function showMailboxTab(detail) {
   detailContent.classList.add("mailbox-pane-enter");
 }
 
-async function renderMailboxDiagnostics(m) {
-  const content = document.querySelector("#mailbox-detail-content");
+function diagnosticCheckSummary({ spf, dkim, ptr, dnsbl }) {
+  const labels = {
+    ok: "ок",
+    missing: "не найден",
+    clean: "чисто",
+    unavailable: "недоступно",
+    incomplete: "проверка неполная",
+    skipped: "проверка пропущена",
+    listed: "в чёрном списке",
+    revoked: "ключ отозван",
+    invalid: "некорректная запись",
+    permerror: "ошибка настройки",
+  };
+  const parts = [];
+  function add(name, check, context, extra) {
+    if (!check) return;
+    const status = check.exceeded
+      ? "превышен лимит"
+      : Object.hasOwn(labels, check.status)
+        ? labels[check.status]
+        : "нет данных";
+    const title = context ? `${name} (${context})` : name;
+    parts.push(`${title}: ${status}${extra ? " · " + extra : ""}`);
+  }
+  add(
+    "SPF",
+    spf,
+    "",
+    ["ok", "permerror", "incomplete"].includes(spf?.status) &&
+      Number.isFinite(spf.lookups)
+      ? `DNS-запросы ${spf.lookups}/10`
+      : "",
+  );
+  add("DKIM", dkim, dkim?.selector);
+  add("PTR", ptr, ptr?.ip, ptr?.hostnames?.join(", "));
+  add("DNSBL", dnsbl, dnsbl?.ip, dnsbl?.listed?.map((x) => x.name).join(", "));
+  return parts;
+}
+
+async function renderMailboxDiagnostics(detail, content, revision) {
+  const m = detail.mailbox;
+  const isCurrent = () =>
+    revision === mailboxPaneRevision &&
+    mailboxDetailTab === "diagnostics" &&
+    mailboxDetailId === m.id &&
+    content.isConnected;
+  content.setAttribute("aria-busy", "true");
   content.innerHTML =
-    '<div class="panel"><p>Загружаем диагностику доставляемости и спама…</p></div>';
-  const data = await api(`/mailboxes/${m.id}/diagnostics?limit=50`);
-  if (mailboxDetailTab !== "diagnostics" || mailboxDetailId !== m.id) return;
-  const blocked = Boolean(data.policy?.blocked);
-  const isAuthBlock = blocked && data.policy.reason === "AUTH_REQUIRED";
-  const isSpamBlock = blocked && !isAuthBlock;
-  const paused = !blocked && Number(data.policy?.pausedUntil || 0) > Date.now();
-  const statusLabel = isAuthBlock
+    '<div class="panel"><p role="status">Загружаем диагностику доставляемости и спама…</p></div>';
+  let data;
+  try {
+    data = await api(`/mailboxes/${m.id}/diagnostics?limit=50`);
+  } catch (err) {
+    if (isCurrent())
+      loadingFailure(
+        content,
+        err.status
+          ? err
+          : new Error(
+              "Не удалось загрузить диагностику. Проверьте подключение к сети.",
+            ),
+        () => showMailboxTab(detail),
+      );
+    return;
+  } finally {
+    content.removeAttribute("aria-busy");
+  }
+  if (!isCurrent()) return;
+  const firstIncident = data.trackingSince && new Date(data.trackingSince);
+  const trackingNote =
+    firstIncident && Number.isFinite(firstIncident.getTime())
+      ? `<p class="hint">Первый зарегистрированный инцидент: ${firstIncident.toLocaleDateString("ru-RU")}.</p>`
+      : "";
+  const block = mailboxBlockInfo(data.policy);
+  const paused = !block && Number(data.policy?.pausedUntil || 0) > Date.now();
+  const statusLabel = block?.requiresAuth
     ? "Ошибка авторизации"
-    : isSpamBlock
+    : block
       ? "На паузе (блокировка)"
       : paused
         ? "Временная пауза"
         : "Активен";
-  const statusClass = blocked ? "critical" : paused ? "warning" : "healthy";
-  const statusSub = isAuthBlock
-    ? "Требуется проверка SMTP-подключения"
-    : isSpamBlock
-      ? data.policy.reason === "SPAM_RBL_BLOCK"
-        ? "IP в чёрном списке (RBL)"
-        : "Спам-блокировка (5.7.x)"
-      : paused
-        ? `До ${date(data.policy.pausedUntil)}`
-        : "Ограничений нет";
+  const statusClass = block ? "critical" : paused ? "warning" : "healthy";
+  const statusDetail = block
+    ? block.detail
+    : paused
+      ? `До ${date(data.policy.pausedUntil)}`
+      : "Ограничений нет";
+  const canResolve =
+    !block?.requiresAuth &&
+    (Boolean(block) || paused || data.alerts.critical > 0);
   content.innerHTML = `<div class="detail-metrics">
-    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(statusSub)}</small></div>
+    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(statusDetail)}</small></div>
     <div class="detail-metric"><span>Спам-отказы (7 дн.)</span><strong>${data.alerts.spamRejects7d}</strong><small>5.7.x / RBL / DNS</small></div>
     <div class="detail-metric"><span>Попадания в «Спам» (7 дн.)</span><strong>${data.alerts.spamPlacements7d}</strong><small>По заголовкам в папке Junk</small></div>
     <div class="detail-metric"><span>Битые адреса (7 дн.)</span><strong>${data.alerts.hardBounces7d}</strong><small>Добавлены в стоп-лист</small></div>
@@ -3508,27 +3705,26 @@ async function renderMailboxDiagnostics(m) {
       <div><h2>Управление и проверка репутации</h2><p class="hint">Проверяет лимит SPF-запросов (RFC 7208), DKIM-селектор, PTR-запись и кэш чёрных списков</p></div>
       <div class="actions">
         <button id="diag-recheck">Перепроверить DNS / IP</button>
-        ${isAuthBlock ? '<button id="diag-verify" class="primary">Проверить подключение SMTP</button>' : ""}
-        ${isSpamBlock || paused || data.alerts.critical > 0 ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
+        ${block?.requiresAuth ? '<button id="diag-verify" class="primary">Проверить подключение SMTP</button>' : ""}
+        ${canResolve ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
       </div>
     </div>
-    <div id="diag-recheck-result"></div>
+    <div id="diag-recheck-result" role="status"></div>
   </section>
-  <section class="panel">
-    <h2>Разрез по провайдерам (30 дней)</h2>
-    ${
-      data.providers.length
-        ? `<div class="table-scroll"><table class="diag-table"><thead><tr><th>Провайдер</th><th class="num">Отклонено спам-фильтром</th><th class="num">В папке «Спам»</th><th class="num">Несуществующий адрес</th><th class="num">Временные</th></tr></thead><tbody>${data.providers
-            .map(
-              (p) =>
-                `<tr><td><strong>${escape(providerNames[p.provider] || p.provider)}</strong></td><td class="num">${p.blocked}</td><td class="num">${p.spamFolder}</td><td class="num">${p.hardBounce}</td><td class="num">${p.softBounce}</td></tr>`,
-            )
-            .join("")}</tbody></table></div>`
-        : '<div class="soft-empty">За последние 30 дней спам-инцидентов и отказов не зафиксировано.</div>'
-    }
-  </section>
+  ${
+    data.providers.length
+      ? `<section class="panel"><h2>Разрез по провайдерам (30 дней)</h2>
+        <div class="table-scroll"><table class="diag-table"><thead><tr><th>Провайдер</th><th class="num">Отклонено спам-фильтром</th><th class="num">В папке «Спам»</th><th class="num">Несуществующий адрес</th><th class="num">Временные</th></tr></thead><tbody>${data.providers
+          .map(
+            (p) =>
+              `<tr><td><strong>${escape(providerNames[p.provider] || p.provider)}</strong></td><td class="num">${p.blocked}</td><td class="num">${p.spamFolder}</td><td class="num">${p.hardBounce}</td><td class="num">${p.softBounce}</td></tr>`,
+          )
+          .join("")}</tbody></table></div></section>`
+      : ""
+  }
   <section class="panel">
     <h2>Журнал спама и отказов доставки</h2>
+    ${trackingNote}
     <p class="hint">При спам-блокировках (5.7.x, Spamhaus и др.) живые адреса клиентов не попадают в чёрный список.</p>
     ${
       data.incidents.length
@@ -3582,7 +3778,7 @@ async function renderMailboxDiagnostics(m) {
               </article>`;
             })
             .join("")}</div>`
-        : '<div class="soft-empty">Инцидентов пока нет — всё чисто.</div>'
+        : '<div class="soft-empty">В журнале диагностики отказов и спам-инцидентов пока нет.</div>'
     }
   </section>`;
 
@@ -3591,30 +3787,24 @@ async function renderMailboxDiagnostics(m) {
     await refresh();
     notice("Подключение SMTP/IMAP проверено");
   });
-  click("diag-resolve", async () => {
-    await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
-    await refresh();
-    notice("Пауза и предупреждения сняты");
-  });
-  click("diag-recheck", async () => {
-    const out = document.querySelector("#diag-recheck-result");
+  click("diag-resolve", () => resolveMailboxDiagnostics(m.id));
+  click("diag-recheck", async (event) => {
+    const button = event.currentTarget;
+    const out = content.querySelector("#diag-recheck-result");
+    button.disabled = true;
     out.innerHTML = '<p class="hint">Выполняем проверку DNS / PTR…</p>';
-    const res = await api(`/mailboxes/${m.id}/diagnostics/recheck`, {});
-    const parts = [];
-    if (res.spf)
-      parts.push(
-        `SPF: ${res.spf.status === "ok" ? `ОК (${res.spf.lookups}/10 lookups)` : res.spf.exceeded ? `ПРЕВЫШЕН ЛИМИТ (${res.spf.lookups}/10 lookups)` : res.spf.status}`,
-      );
-    if (res.dkim) parts.push(`DKIM (${res.dkim.selector}): ${res.dkim.status}`);
-    if (res.ptr)
-      parts.push(
-        `PTR (${res.ptr.ip}): ${res.ptr.status === "ok" ? res.ptr.hostnames.join(", ") : res.ptr.status}`,
-      );
-    if (res.dnsbl)
-      parts.push(
-        `DNSBL (${res.dnsbl.ip}): ${res.dnsbl.status === "listed" ? res.dnsbl.listed.map((x) => x.name).join(", ") : res.dnsbl.status}`,
-      );
-    out.innerHTML = `<div class="diag-recheck-box">${parts.length ? parts.map((p) => `<span class="diag-chip">${escape(p)}</span>`).join("") : '<span class="hint">Нет данных для проверки</span>'}</div>`;
+    try {
+      const res = await api(`/mailboxes/${m.id}/diagnostics/recheck`, {});
+      if (!isCurrent()) return;
+      const parts = diagnosticCheckSummary(res);
+      out.innerHTML = `<div class="diag-recheck-box">${parts.length ? parts.map((p) => `<span class="diag-chip">${escape(p)}</span>`).join("") : '<span class="hint">Нет данных для проверки</span>'}</div>
+        ${res.spf?.detail ? `<p class="hint">${escape(res.spf.detail)}</p>` : ""}`;
+    } catch (err) {
+      if (isCurrent())
+        out.innerHTML = `<p class="error-note" role="alert">Не удалось проверить DNS / IP. ${escape(err.status ? err.message : "Проверьте подключение к сети и повторите попытку.")}</p>`;
+    } finally {
+      button.disabled = false;
+    }
   });
 }
 
@@ -4059,9 +4249,14 @@ function mailboxDialog(
     }
   });
 }
+function exitCampaignLink() {
+  if (location.hash.startsWith("#campaigns/"))
+    history.pushState(null, "", "#campaigns");
+}
 async function openInboxCampaign(id, messageId = null) {
+  clearNotice();
   campaignOriginMessage = messageId;
-  if (location.hash === "#inbox")
+  if (location.hash.split("?")[0] === "#inbox")
     history.pushState(null, "", location.pathname + location.search);
   page = "campaigns";
   progressRevision++;
@@ -4077,8 +4272,12 @@ async function openInboxCampaign(id, messageId = null) {
   try {
     result = await api("/campaigns/" + id);
   } catch (err) {
-    if (revision === screenRevision)
-      screenLoadFailed(err, () => openInboxCampaign(id, messageId));
+    if (revision !== screenRevision) return;
+    if (err.status === 404 || err.message === "Кампания не найдена")
+      return shell(
+        '<section class="panel"><h1 role="alert">Кампания не найдена</h1><a href="#campaigns">К списку кампаний</a></section>',
+      );
+    screenLoadFailed(err, () => openInboxCampaign(id, messageId));
     return;
   }
   if (revision !== screenRevision) return;
@@ -4091,13 +4290,15 @@ async function openInboxCampaign(id, messageId = null) {
   importSession = null;
   renderCampaign();
 }
-async function inbox() {
+async function inbox(query = new URLSearchParams()) {
   shell('<div id="full-mail-root"></div>');
   await mountFullInbox({
     api,
     root: document.querySelector("#full-mail-root"),
     openCampaign: openInboxCampaign,
     restoreMessage: campaignOriginMessage,
+    initialThreadId: query.get("thread"),
+    initialStatus: query.get("status") || "",
     mailboxes: state.mailboxes,
     campaigns: state.campaigns,
     escape,
@@ -4231,16 +4432,50 @@ function loadJournal() {
       notice(error.message, "error");
     });
 }
-function reportParams(campaign) {
+let reportLink;
+function applyAnalyticsLink(query) {
+  if (reportLink) {
+    analyticsCampaign = reportLink.previousCampaign;
+    customRange = reportLink.previousRange;
+    reportLink = null;
+  }
+  if (!query) return;
+  const from = query.get("from"),
+    to = query.get("to"),
+    campaign = query.get("campaign");
+  const validRange =
+    /^\d{4}-\d{2}-\d{2}$/.test(from) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(to) &&
+    from <= to;
+  const params = {};
+  if (query.get("tz")) params.tz = query.get("tz");
+  if (query.get("scope") === "all") params.scope = "all";
+  if (!validRange && !campaign && !params.tz && !params.scope) return;
+  reportLink = {
+    previousCampaign: analyticsCampaign,
+    previousRange: customRange,
+    params,
+  };
+  analyticsCampaign = campaign || "";
+  customRange = validRange
+    ? { from, to }
+    : params.scope || campaign
+      ? null
+      : customRange;
+}
+function reportParams(campaign, linkParams = {}) {
   const preset =
     customRange?.rolling &&
     reportPresets().find(([name]) => name === customRange.preset);
   const range = preset ? { from: preset[1], to: preset[2] } : customRange;
   return new URLSearchParams({
     campaign,
+    ...linkParams,
     ...(range
       ? { from: range.from, to: range.to }
-      : { days: analyticsDays, period: "preset" }),
+      : linkParams.scope === "all"
+        ? {}
+        : { days: analyticsDays, period: "preset" }),
   }).toString();
 }
 const dayMs = 86400000;
@@ -4303,6 +4538,7 @@ function reportPresets(today = iso(Date.now())) {
     ["Прошлая неделя", before(week + 7), before(week + 1)],
     ["Этот месяц", dateKey(y, m), today],
     ["Последние 30 дней", before(30), before(1)],
+    ["Последние 90 дней", before(90), before(1)],
     ["Прошлый месяц", dateKey(y, m - 1), dateKey(y, m, 0)],
     ["Этот квартал", dateKey(y, quarter), today],
     ["Прошлый квартал", dateKey(y, quarter - 3), dateKey(y, quarter, 0)],
@@ -4858,6 +5094,126 @@ class DailyActivity extends HTMLElement {
   }
 }
 customElements.define("daily-activity", DailyActivity);
+const variantChanges = new Map();
+
+function renderCampaignReport(box, report, update = false) {
+  box.innerHTML = analyticsBody(report, update);
+  const anchor = box.querySelector(".analytics-steps");
+  loadVariantResults(anchor, current);
+}
+
+async function loadVariantResults(anchor, campaign) {
+  const id = campaign.id;
+  const path = "/campaigns/" + encodeURIComponent(id);
+  const valid = () =>
+    anchor.isConnected && current?.id === id && activeTab === "results";
+  let steps;
+  try {
+    if (
+      campaign.status === "draft" &&
+      draftEditor &&
+      !(await draftEditor.flush())
+    )
+      return;
+    await variantChanges.get(id);
+    if (!valid()) return;
+    ({ steps } = await api(path + "/ab-stats"));
+    if (!valid() || !Array.isArray(steps)) return;
+    steps = steps.filter((s) => Number.isInteger(s?.step) && hasVariants(s));
+    if (!steps.length) return;
+  } catch (error) {
+    if (valid() && campaign.steps.some(hasVariants))
+      notice(
+        "Не удалось загрузить результаты A/B-теста. " + error.message,
+        "error",
+      );
+    return;
+  }
+
+  const card = document.createElement("section");
+  card.className = "panel ab-results";
+  anchor.after(card);
+  const metric = (value, rate) =>
+    rate == null ? escape(value ?? "—") : `${escape(value)} (${escape(rate)}%)`;
+  function draw() {
+    card.innerHTML = `<div class="analytics-section-head"><h2>Результаты A/B-теста</h2><p class="hint">За всё время</p></div>${steps
+      .map(
+        ({ step, variants }) =>
+          `<table data-ab-step="${Number(step)}"><caption>Письмо ${Number(step) + 1}</caption>
+        <thead><tr><th>Вариант</th><th>Статус</th><th>Отправлено</th><th>Открытия</th><th>Ответы</th><th>Отказы</th><th>Действие</th></tr></thead>
+        <tbody>${variants
+          .map(
+            (v) => `<tr>
+          <th scope="row"><div class="ab-name"><span class="ab-badge">${escape(v.id)}</span><span title="${escape(v.subject)}">${escape(v.subject || "Тема предыдущего письма")}</span>${v.isWinner === true ? '<span class="badge sent">Лидер</span>' : ""}</div></th>
+          <td data-label="Статус">${v.enabled ? "Активен" : "Выключен"}</td>
+          <td data-label="Отправлено">${metric(v.sent)}</td>
+          <td data-label="Открытия">${metric(v.opens, v.openRate)}</td>
+          <td data-label="Ответы">${metric(v.replies, v.replyRate)}</td>
+          <td data-label="Отказы">${metric(v.bounced)}</td>
+          <td>${variantToggle(variants, v, escape)}</td></tr>`,
+          )
+          .join("")}</tbody>
+      </table>`,
+      )
+      .join("")}`;
+  }
+  draw();
+  card.onclick = async (event) => {
+    const button = event.target.closest("[data-toggle-variant]");
+    if (!button || button.disabled || variantChanges.has(id)) return;
+    const index = Number(button.closest("table").dataset.abStep);
+    const row = steps.find((s) => s.step === index);
+    const variant = row.variants.find(
+      (v) => v.id === button.dataset.toggleVariant,
+    );
+    const enabled = !variant.enabled;
+    const step = campaign.steps[index];
+    card.setAttribute("aria-busy", "true");
+    card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    const change = api(
+      `${path}/steps/${index}/variants/${encodeURIComponent(variant.id)}`,
+      { enabled },
+      "PATCH",
+    );
+    variantChanges.set(id, change);
+    try {
+      const result = await change;
+      if (!result.ok || !Array.isArray(result.variants))
+        throw new Error("Не удалось изменить вариант");
+      const apply = (variants) => {
+        for (const v of variants) {
+          const saved = result.variants.find((item) => item.id === v.id);
+          if (saved) v.enabled = saved.enabled;
+        }
+      };
+      apply(row.variants);
+      if (step === campaign.steps[index] && hasVariants(step)) {
+        apply(step.variants);
+        syncLetter(step);
+        if (current === campaign && campaign.status === "draft")
+          draftEditor?.acceptSavedSteps(campaign.steps);
+      }
+      if (valid())
+        notice(
+          `Вариант ${variant.id} ${enabled ? "включён" : "выключен"}`,
+          "success",
+        );
+    } catch (error) {
+      if (valid()) notice(error.message, "error");
+    } finally {
+      variantChanges.delete(id);
+      card.removeAttribute("aria-busy");
+      if (valid()) {
+        draw();
+        card
+          .querySelectorAll("table")
+          [steps.indexOf(row)].querySelectorAll("button")
+          [row.variants.indexOf(variant)].focus({ preventScroll: true });
+      }
+    }
+  };
+}
+
 function analyticsBody(a, update = false) {
   loadJournal();
   return `<section class="outreach-analytics" data-motion="${update ? "update" : "enter"}">${analyticsChart(a)}<h2 class="analytics-overview">Сводка <small>За выбранный период</small></h2><dl class="analytics-totals">${[
@@ -4881,7 +5237,7 @@ async function analytics() {
   const request = ++analyticsRequest;
   const revision = screenRevision;
   const campaign = analyticsCampaign;
-  const params = reportParams(campaign);
+  const params = reportParams(campaign, reportLink?.params);
   const previous = root.querySelector(
     "main:not([inert]) > .analytics-header + .outreach-analytics",
   );
@@ -4897,12 +5253,19 @@ async function analytics() {
     revision !== screenRevision ||
     page !== "analytics" ||
     campaign !== analyticsCampaign ||
-    params !== reportParams(campaign)
+    params !== reportParams(campaign, reportLink?.params)
   )
     return;
+  // All-time totals can arrive without the date bounds needed by the activity journal.
+  if (reportLink?.params.scope === "all" && a.daily?.length) {
+    a.campaign ??= campaign;
+    a.from ??= a.daily[0].date;
+    a.to ??= a.daily.at(-1).date;
+  }
   displayedReport = { data: a, params };
   if (previous?.isConnected) {
     previous.outerHTML = analyticsBody(a, true);
+    mountAnalyticsExtras(params, revision);
     const filter = root.querySelector("#analytics-filter");
     const choice = Array.from(
       filter.querySelectorAll("[data-filter-value]"),
@@ -4921,6 +5284,7 @@ async function analytics() {
   shell(
     `<div class="top analytics-header"><h1>Аналитика</h1><div class="analytics-tools"><button type="button" id="export" class="icon-button" aria-label="Экспорт JSON" title="Экспорт JSON">${icon("file-export")}</button><button type="button" id="export-xlsx" class="icon-button" aria-label="Экспорт Excel" title="Экспорт Excel">${icon("file-table")}</button>${campaignFilter("analytics-filter", campaign)}</div></div>${analyticsBody(a)}`,
   );
+  mountAnalyticsExtras(params, revision);
   bindCampaignFilter("analytics-filter", async (value) => {
     root
       .querySelector("#analytics-filter .campaign-filter-trigger")
@@ -5005,6 +5369,9 @@ root.addEventListener(
   action(async (event) => {
     const previous = customRange;
     customRange = event.detail;
+    const link = reportLink;
+    const scope = link?.params.scope;
+    if (link) delete link.params.scope;
     try {
       await updateReport(event.target.querySelector(".range-trigger"));
       try {
@@ -5017,6 +5384,7 @@ root.addEventListener(
         .querySelector("report-calendar .range-trigger")
         ?.focus({ preventScroll: true });
     } catch (err) {
+      if (scope) link.params.scope = scope;
       customRange = previous;
       throw err;
     }
@@ -5038,10 +5406,7 @@ async function updateReport(button) {
         params === reportParams(id) &&
         activeTab === "results"
       )
-        document.querySelector("#campaign-content").innerHTML = analyticsBody(
-          result,
-          true,
-        );
+        renderCampaignReport(previous.parentElement, result, true);
     } else await analytics();
   } finally {
     if (current && activeTab === "results")
@@ -5146,6 +5511,7 @@ async function backWithinApp() {
       if (current.status === "draft") await draftEditor?.flush();
       current = null;
       if (campaignOriginMessage) {
+        clearNotice();
         history.replaceState(
           null,
           "",
@@ -5158,6 +5524,7 @@ async function backWithinApp() {
         }
         return;
       }
+      exitCampaignLink();
       await refresh();
       root.querySelector(`[data-campaign="${CSS.escape(id)}"]`)?.focus();
     } else {
@@ -5191,6 +5558,9 @@ window.addEventListener(
   action(async (event) => {
     if (
       event.key !== "Escape" ||
+      root.querySelector(
+        "#stop-menu:popover-open,#snippet-picker:popover-open",
+      ) ||
       event.defaultPrevented ||
       event.isComposing ||
       event.altKey ||
@@ -5229,3 +5599,836 @@ window.addEventListener(
     await escapeNavigation;
   }),
 );
+
+const telegramGroups = [
+  [
+    "Входящие и продажи",
+    {
+      newReply: "Ответы на аутрич-кампании",
+      inboxIncoming: "Новые входящие в Инбокс",
+      warmLead: "Тёплый лид (смена статуса в кабинете)",
+    },
+  ],
+  [
+    "Отчёты и кампании",
+    {
+      weeklyDigest: "Еженедельный отчёт (Weekly Digest)",
+      campaignCompleted: "Завершение кампании",
+    },
+  ],
+  [
+    "Ящики и система",
+    {
+      authRequired: "Ошибка входа (AUTH_REQUIRED)",
+      spamRblBlock: "Спам-блокировка (RBL)",
+      policyBlock: "Блокировка политикой",
+      syncError: "Длительный сбой IMAP",
+      bounceSpike: "Всплеск отказов (bounce)",
+      spamSpike: "Попадания в спам",
+      warmupComplete: "Прогрев ≥ 14 дней",
+      workerHealth: "Остановка воркера",
+    },
+  ],
+];
+const telegramEvents = Object.assign(
+  {},
+  ...telegramGroups.map(([, events]) => events),
+);
+function telegramSchedule(digest) {
+  const zones = new Set([
+    digest.timezone,
+    "Europe/Moscow",
+    "UTC",
+    ...(Intl.supportedValuesOf?.("timeZone") || []),
+  ]);
+  const option = (value, label, current) =>
+    `<option value="${escape(value)}" ${value === current ? "selected" : ""}>${escape(label)}</option>`;
+  return `<fieldset class="notify-schedule"><legend>Расписание отчёта</legend>
+ <label>День недели<select name="weekday">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((day, index) => option(index + 1, day, digest.weekday)).join("")}</select></label>
+ <label>Время<input type="time" required name="time" value="${escape(digest.time)}"></label>
+ <label>Часовой пояс<select name="timezone">${Array.from(zones, (z) => option(z, z, digest.timezone)).join("")}</select></label>
+ <label>Если неделя пустая<select name="empty">${option("skip", "Пропускать", digest.empty)}${option("compact", "Короткий статус", digest.empty)}</select></label></fieldset>`;
+}
+function telegramConnected(tg) {
+  return tg.webhookState === "active" && tg.interactiveEnabled;
+}
+function telegramStatus(tg) {
+  const state = tg.webhookState;
+  const status =
+    state === "active"
+      ? "Активен"
+      : state === "conflict"
+        ? "Конфликт"
+        : "Не подключён";
+  return `<p><strong data-webhook="${escape(state)}">${status}</strong> ${tg.botUsername ? " · @" + escape(tg.botUsername) : ""}</p>
+ <div class="hint">Последняя отправка · ${date(tg.lastOutboundAt)}<br>Последний входящий сигнал от бота · ${date(tg.lastInboundAt)}</div>
+ ${tg.lastError ? `<p data-ok="false">${escape(tg.lastError)}</p>` : ""}`;
+}
+
+const notificationEvents = {
+  newReply: "Новый ответ лида",
+  warmLead: "Тёплый лид (статус «Интересно» или «Созвон»)",
+  mailboxAlert: "Авария почтового ящика (ошибка входа, спам-блокировка)",
+};
+function notificationLog(log) {
+  if (!log.length)
+    return '<p class="hint">Отправок пока нет. Проверьте канал кнопкой «Отправить тест».</p>';
+  const labels = {
+    ...telegramEvents,
+    weeklyDigest: "Еженедельный отчёт",
+    campaignCompleted: "Кампания завершена",
+    warmupComplete: "Прогрев от 14 дней",
+    syncError: "Сбой синхронизации IMAP",
+    bounceSpike: "Рост отказов",
+    spamSpike: "Попадания в спам",
+    workerHealth: "Сбой воркера",
+    test: "Тест",
+    tgReplySent: "Ответ из Telegram",
+    tgAction: "Действие в Telegram",
+    inboxIncoming: "Входящее в Инбокс",
+    newReply: "Новый ответ лида",
+    warmLead: "Тёплый лид",
+    mailboxAlert: "Авария почтового ящика",
+  };
+  return `<table aria-label="Последние отправки"><thead><tr><th>Дата и время</th><th>Канал</th><th>Событие</th><th>Статус</th><th>Детали</th></tr></thead><tbody>${log
+    .map((row) => {
+      const event = row.event.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+      return `<tr><td>${escape(date(row.created))}</td><td>${row.channel === "telegram" ? "Telegram" : "Webhook"}</td><td>${escape(labels[event] || row.event)}</td><td data-ok="${Boolean(row.ok)}">${row.ok ? "Доставлено" : "Ошибка"}</td><td>${escape(row.detail)}</td></tr>`;
+    })
+    .join("")}</tbody></table>`;
+}
+
+async function renderNotifications(revision) {
+  shell(`<div class="top"><div><h1>Уведомления</h1><div class="hint">Мгновенные оповещения о новых ответах лидов и сбоях почтовых ящиков</div></div></div>
+    <div class="notifications"><p role="status">Загружаем настройки…</p></div>`);
+  const host = root.querySelector(".notifications");
+  const active = () => host.isConnected && screenRevision === revision;
+  const testButton = (channel) =>
+    `<div class="notify-test"><button type="button" data-test-channel="${channel}">Отправить тест</button><output></output></div>`;
+  function draw({ config, log }) {
+    const checked = (value) => (value ? "checked" : "");
+    const tg = config.telegram;
+    const toggle = (key, label, value) =>
+      `<label class="check"><input type="checkbox" role="switch" name="${key}" ${checked(value)}>${label}</label>`;
+    host.innerHTML = `<form>
+    <section class="panel notify-channels">
+      <div aria-label="Telegram">
+        <h2>Telegram-бот</h2>
+        <label class="check"><input type="checkbox" role="switch" name="telegramEnabled" ${checked(config.telegramEnabled)}>Включить уведомления в Telegram</label>
+        <label>Bot Token<input type="password" autocomplete="new-password" name="telegramBotToken" placeholder="${config.hasTelegramToken ? "Токен сохранён (введите новый для замены)" : "Токен от BotFather"}"></label>
+        ${config.hasTelegramToken ? '<button type="button" name="clearTelegramToken" aria-pressed="false">Очистить токен</button>' : ""}
+        <label>Chat ID<input name="telegramChatId" value="${escape(config.telegramChatId)}" aria-describedby="chat-hint"></label>
+        <small class="hint" id="chat-hint">Например, 123456789 или -100... для группы</small>
+        ${testButton("telegram")}
+      </div>
+      ${
+        tg
+          ? `<div>
+        <h3>Интерактивный режим и Webhook Telegram</h3>
+        <div data-connection-status>${telegramStatus(tg)}</div>
+        <div class="notify-test"><button type="button" data-connection="check">Проверить связь</button>
+        <button type="button" data-connection="${telegramConnected(tg) ? "remove" : "register"}">${telegramConnected(tg) ? "Отключить" : "Подключить"} Webhook</button>
+        <output aria-live="polite"></output></div>
+        ${toggle("interactiveEnabled", "Интерактивный режим", tg.interactiveEnabled)}
+        <label class="check"><input type="checkbox" name="hideBody" ${checked(tg.hideBody)}>Скрывать текст писем в уведомлениях</label>
+        <small class="hint">В Telegram придут только тема, отправитель и ссылка в кабинет — удобно для общих чатов.</small>
+      </div>`
+          : '<p class="hint">Интерактивный режим недоступен в этой версии сервера.</p>'
+      }
+    </section>
+    ${
+      tg
+        ? `<section class="panel"><h2>События Telegram</h2><div class="notify-groups">${telegramGroups
+            .map(
+              ([title, events]) =>
+                `<div><h3>${title}</h3>${Object.entries(events)
+                  .map(([key, label]) =>
+                    toggle("tg-" + key, label, tg.events[key]),
+                  )
+                  .join(
+                    "",
+                  )}${events.weeklyDigest ? telegramSchedule(tg.digest) : ""}</div>`,
+            )
+            .join("")}</div></section>`
+        : ""
+    }
+    <section class="panel" aria-label="Webhook">
+        <h2>Внешний HTTP Webhook</h2><div class="notify-channels"><div>
+        <label class="check"><input type="checkbox" role="switch" name="webhookEnabled" ${checked(config.webhookEnabled)}>Включить Webhook</label>
+        <label>URL<input type="url" name="webhookUrl" placeholder="https://..." value="${escape(config.webhookUrl)}"></label>
+        <label>Секрет подписи (HMAC-SHA256, опционально)<input type="password" autocomplete="new-password" name="webhookSecret" placeholder="${config.hasWebhookSecret ? "Секрет сохранён" : "Необязательно"}"></label>
+        ${config.hasWebhookSecret ? '<button type="button" name="clearWebhookSecret" aria-pressed="false">Очистить</button>' : ""}
+        ${testButton("webhook")}
+      </div><div><h3>Какие события отправлять</h3>
+      ${Object.entries(notificationEvents)
+        .map(
+          ([key, label]) =>
+            `<label class="check"><input type="checkbox" name="${key}" ${checked(config.events[key])}>${label}</label>`,
+        )
+        .join("")}
+      </div></div></section>
+      <div class="notify-save"><button class="primary">Сохранить настройки</button><output></output></div>
+    </form>
+    <section class="panel"><h2>Последние отправки</h2><div data-log>${notificationLog(log)}</div></section>`;
+    const form = host.querySelector("form");
+    const fields = form.elements;
+    const message = form.querySelector(".notify-save output");
+    const tests = form.querySelectorAll("[data-test-channel]");
+    const connections = form.querySelectorAll("[data-connection]");
+    const hookButton = form.querySelector(
+      "[data-connection]:not([data-connection=check])",
+    );
+    const actions = [...tests, ...connections];
+    let dirty = false,
+      busy = false;
+    function update() {
+      for (const button of actions) button.disabled = dirty || busy;
+      message.removeAttribute("data-ok");
+      message.textContent = dirty
+        ? "Сохраните изменения перед проверкой или подключением."
+        : "";
+    }
+    form.oninput = () => {
+      dirty = true;
+      update();
+    };
+    const secrets = {
+      clearTelegramToken: "telegramBotToken",
+      clearWebhookSecret: "webhookSecret",
+    };
+    for (const [flag, name] of Object.entries(secrets)) {
+      const button = fields[flag];
+      if (!button) continue;
+      const field = fields[name],
+        label = button.textContent,
+        placeholder = field.placeholder;
+      button.onclick = () => {
+        const clear = !field.disabled;
+        field.disabled = clear;
+        field.value = "";
+        field.placeholder = clear ? "Будет удалён при сохранении" : placeholder;
+        button.setAttribute("aria-pressed", String(clear));
+        button.textContent = clear ? "Отменить очистку" : label;
+        form.oninput();
+      };
+    }
+    async function runRequest(output, task) {
+      if (busy || !active()) return;
+      busy = true;
+      form.inert = true;
+      form.setAttribute("aria-busy", "true");
+      update();
+      output.removeAttribute("data-ok");
+      output.textContent = "Подождите…";
+      try {
+        await task();
+      } catch (error) {
+        if (active()) {
+          output.dataset.ok = "false";
+          output.textContent = error.message;
+        }
+      } finally {
+        busy = false;
+        form.inert = false;
+        form.removeAttribute("aria-busy");
+        for (const button of actions) button.disabled = dirty;
+      }
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const data = {
+        telegramEnabled: fields.telegramEnabled.checked,
+        telegramChatId: fields.telegramChatId.value.trim(),
+        webhookEnabled: fields.webhookEnabled.checked,
+        webhookUrl: fields.webhookUrl.value.trim(),
+        events: Object.fromEntries(
+          Object.keys(notificationEvents).map((key) => [
+            key,
+            fields[key].checked,
+          ]),
+        ),
+      };
+      if (tg)
+        data.telegram = {
+          interactiveEnabled: fields.interactiveEnabled.checked,
+          hideBody: fields.hideBody.checked,
+          events: Object.fromEntries(
+            Object.keys(telegramEvents).map((key) => [
+              key,
+              fields["tg-" + key].checked,
+            ]),
+          ),
+          digest: {
+            weekday: Number(fields.weekday.value),
+            time: fields.time.value,
+            timezone: fields.timezone.value,
+            empty: fields.empty.value,
+          },
+        };
+      for (const [flag, name] of Object.entries(secrets)) {
+        if (fields[name].disabled) data[flag] = true;
+        else if (fields[name].value.trim()) data[name] = fields[name].value;
+      }
+      runRequest(message, async () => {
+        const result = await api("/notifications", data, "PUT");
+        if (!active()) return;
+        if (!result.ok) throw new Error("Не удалось сохранить настройки");
+        draw({ config: result.config, log });
+        const saved = host.querySelector(".notify-save output");
+        saved.dataset.ok = "true";
+        saved.textContent = "Настройки уведомлений сохранены";
+      });
+    };
+    for (const button of connections)
+      button.onclick = () => {
+        const output = button.parentElement.querySelector("output");
+        runRequest(output, async () => {
+          let result;
+          try {
+            result = await api("/telegram/connection", {
+              action: button.dataset.connection,
+            });
+          } catch (err) {
+            if (err.code !== "WEBHOOK_CONFLICT") throw err;
+            result = {
+              ok: false,
+              webhookState: "conflict",
+              detail: err.message,
+            };
+          }
+          if (!active()) return;
+          let settings = result.config?.telegram;
+          if (button.dataset.connection === "check" && !settings) {
+            const latest = await api("/notifications");
+            if (!active()) return;
+            settings = latest.config.telegram;
+          }
+          if (result.botUsername) tg.botUsername = result.botUsername;
+          tg.webhookState = result.webhookState;
+          Object.assign(tg, settings);
+          fields.interactiveEnabled.checked = tg.interactiveEnabled;
+          form.querySelector("[data-connection-status]").innerHTML =
+            telegramStatus(tg);
+          const activeHook = telegramConnected(tg);
+          hookButton.dataset.connection = activeHook ? "remove" : "register";
+          hookButton.textContent = activeHook
+            ? "Отключить Webhook"
+            : "Подключить Webhook";
+          output.dataset.ok = String(result.ok);
+          output.textContent = [
+            result.detail || (result.ok ? "Готово" : "Ошибка подключения"),
+            result.chatAccessible === false
+              ? "Чат недоступен"
+              : result.chatTitle,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        });
+      };
+    for (const button of tests)
+      button.onclick = () => {
+        const output = button.nextElementSibling;
+        runRequest(output, async () => {
+          const result = await api("/notifications/test", {
+            channel: button.dataset.testChannel,
+          });
+          if (!active()) return;
+          output.dataset.ok = String(result.ok);
+          output.textContent = result.ok
+            ? ["Доставлено", result.detail].filter(Boolean).join(" · ")
+            : result.detail?.trim() || "Ошибка отправки";
+          if (result.ok && tg && button.dataset.testChannel === "telegram") {
+            const sent = result.log.find(
+              (row) =>
+                row.channel === "telegram" && row.ok && row.event === "test",
+            );
+            if (sent) tg.lastOutboundAt = sent.created;
+            form.querySelector("[data-connection-status]").innerHTML =
+              telegramStatus(tg);
+          }
+          log = result.log;
+          host.querySelector("[data-log]").innerHTML = notificationLog(log);
+        });
+      };
+  }
+  try {
+    const data = await api("/notifications");
+    if (active()) draw(data);
+  } catch (error) {
+    if (active())
+      loadingFailure(host, error, () => renderNotifications(revision));
+  }
+}
+
+function renderSuppressions() {
+  const reasons = {
+    bounce: "Отказ доставки",
+    unsubscribe: "Отписка",
+    manual: "Вручную",
+  };
+  const filters = (key, labels) =>
+    `<div class="stop-filters" role="group" aria-label="${key === "scope" ? "Тип" : "Причина"}">${Object.entries(
+      labels,
+    )
+      .map(
+        ([value, label]) =>
+          `<button data-key="${key}" value="${value}" aria-pressed="${value === "all"}">${label} <span class="badge"></span></button>`,
+      )
+      .join("")}</div>`;
+  shell(`<div class="top"><div><h1>Стоп-лист</h1><div class="hint">Заблокированные адреса и домены исключаются из всех кампаний</div></div><a href="/api/suppressions/export.csv" download>Скачать CSV</a></div>
+<form class="panel stop-add"><label>Адреса или домены, по одному в строке<textarea required rows="2" placeholder="user@company.ru&#10;@competitor.ru"></textarea></label><label>Заметка (необязательно)<input placeholder="Просил не писать"></label><button class="primary">Добавить в стоп-лист</button><output role="alert"></output></form>
+<section class="panel stop-list"><input type="search" placeholder="Поиск по адресу, домену или заметке" aria-label="Поиск по адресу, домену или заметке">${filters("scope", { all: "Все", email: "Адреса", domain: "Домены" })}${filters("reason", { all: "Все причины", ...reasons })}<div class="stop-results" aria-live="polite"></div></section>`);
+  const form = root.querySelector(".stop-add"),
+    list = root.querySelector(".stop-list"),
+    results = list.querySelector(".stop-results"),
+    search = list.querySelector("input");
+  let revision = 0,
+    timer;
+  const query = { scope: "", reason: "", limit: 50, offset: 0 };
+  function reload(delay = 0, offset = 0) {
+    clearTimeout(timer);
+    const token = ++revision;
+    query.offset = offset;
+    results.textContent = "Загружаем стоп-лист…";
+    timer = setTimeout(async () => {
+      if (!list.isConnected) return;
+      try {
+        const { items, total, counts } = await api(
+          "/suppressions?" +
+            new URLSearchParams({ ...query, q: search.value.trim() }),
+        );
+        if (token !== revision || !list.isConnected) return;
+        if (!items.length && offset)
+          return reload(0, Math.max(0, offset - query.limit));
+        for (const b of list.querySelectorAll("[data-key]"))
+          b.querySelector("span").textContent = counts[b.value];
+        results.innerHTML = items.length
+          ? `<table><thead><tr><th>Адрес или домен</th><th>Причина</th><th>Заметка</th><th>Дата добавления</th><th></th></tr></thead><tbody>${items.map((i) => `<tr><td>${escape(i.entry)} ${i.scope === "domain" ? '<span class="badge">Домен</span>' : ""}</td><td><span class="badge ${i.reason === "bounce" ? "failed" : ""}">${escape(reasons[i.reason] || i.reason)}</span></td><td>${escape(i.note || "")}</td><td>${i.created > 0 ? new Date(i.created).toLocaleDateString("ru-RU") : ""}</td><td><button data-remove="${escape(i.entry)}">Удалить</button></td></tr>`).join("")}</tbody></table>${total > query.limit ? `<div class="row"><button data-page="-1" ${offset ? "" : "disabled"}>Назад</button>${offset + 1}–${offset + items.length} из ${total}<button data-page="1" ${offset + items.length >= total ? "disabled" : ""}>Далее</button></div>` : ""}`
+          : `<p class="hint">${search.value || query.reason || query.scope ? "Нет совпадений. Измените поиск или фильтры." : "Стоп-лист пуст. Добавьте адрес или домен выше."}</p>`;
+      } catch (err) {
+        if (token === revision)
+          loadingFailure(results, err, () => reload(0, offset));
+      }
+    }, delay);
+  }
+  search.oninput = () => reload(250);
+  list.onclick = action(async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const { key, remove, page } = b.dataset;
+    if (key) {
+      query[key] = b.value === "all" ? "" : b.value;
+      for (const option of list.querySelectorAll("[data-key=" + key + "]"))
+        option.setAttribute("aria-pressed", String(b === option));
+      reload();
+    } else if (page) reload(0, query.offset + Number(page) * query.limit);
+    else if (
+      remove &&
+      confirm(
+        "Удалить запись из стоп-листа? Правило блокировки будет снято (уже отписанные контакты и блокировки по домену не изменятся).",
+      )
+    ) {
+      b.disabled = true;
+      try {
+        const result = await api(
+          "/suppressions/" + encodeURIComponent(remove),
+          undefined,
+          "DELETE",
+        );
+        if (list.isConnected) {
+          notice(result.removed ? "Запись удалена" : "Запись уже отсутствует");
+          reload(0, query.offset);
+        }
+      } finally {
+        b.disabled = false;
+      }
+    }
+  });
+  form.onsubmit = action(async (e) => {
+    e.preventDefault();
+    const [field, note, submit] = form.elements,
+      output = form.querySelector("output");
+    const entries = field.value
+      .split(/[\n,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    output.textContent = "";
+    if (!entries.length) {
+      output.textContent = "Введите адрес или домен с @";
+      field.focus();
+      return;
+    }
+    field.disabled = note.disabled = submit.disabled = true;
+    try {
+      const { added, skipped, invalid } = await api("/suppressions", {
+        entries,
+        note: note.value.trim(),
+        reason: "manual",
+      });
+      if (!form.isConnected) return;
+      field.value = invalid.join("\n");
+      if (invalid.length)
+        output.textContent =
+          "Проверьте адреса и домены (@company.ru): " + invalid.join(", ");
+      else note.value = "";
+      notice(
+        `Добавлено: ${added}. Пропущено: ${skipped}`,
+        added ? "success" : "info",
+      );
+      reload();
+    } finally {
+      field.disabled = note.disabled = submit.disabled = false;
+    }
+  });
+  reload();
+}
+
+function checkBadge(label, tone) {
+  const color =
+    {
+      high: "sent",
+      medium: "waiting",
+      low: "failed",
+      critical: "failed",
+      error: "failed",
+      warn: "waiting",
+    }[tone] || "";
+  return `<span class="badge ${color}">${escape(label)}</span>`;
+}
+function healthReport({
+  counts: c,
+  issues,
+  checkedDns,
+  checkedDomains,
+  truncatedDomains,
+}) {
+  const labels = {
+    suppressed: "В стоп-листе",
+    role: "Ролевой адрес",
+    no_mx: "Нет MX",
+    null_mx: "Null MX",
+    implicit_mx: "Без MX (есть A)",
+    dns_unavailable: "DNS недоступен",
+    invalid: "Некорректный адрес",
+  };
+  const summary = [
+    checkBadge(
+      "В стоп-листе: " + c.suppressed,
+      c.suppressed ? "critical" : "idle",
+    ),
+    checkBadge("Ролевые: " + c.role, c.role ? "warn" : "idle"),
+  ];
+  if (checkedDns) {
+    summary.push(
+      checkBadge("Нет MX / Null MX: " + (c.noMx + c.nullMx), "idle"),
+      checkBadge("Без MX (есть A): " + c.implicitMx, "idle"),
+    );
+    if (c.dnsUnavailable)
+      summary.push(checkBadge("DNS недоступен: " + c.dnsUnavailable, "warn"));
+    summary.push(
+      "Проверено доменов: " +
+        checkedDomains +
+        (truncatedDomains ? " (частичная проверка)" : ""),
+    );
+  }
+  return [
+    summary.join(" "),
+    issues
+      .map(
+        (i) =>
+          `<p><strong>${escape(i.email)}</strong> ${i.flags.map((f) => checkBadge(labels[f] || f, i.severity)).join(" ")} ${escape(i.detail)}</p>`,
+      )
+      .join(""),
+  ];
+}
+function sequenceReport(data) {
+  const factors = (items) =>
+    items
+      .map(
+        (f) =>
+          `<p>${checkBadge(f.label + (f.delta ? ` (${f.delta > 0 ? "+" : ""}${f.delta})` : ""), f.severity)} ${escape(f.detail)}</p>`,
+      )
+      .join("");
+  const score = (i) =>
+    checkBadge(i.score == null ? "Нет оценки" : i.score + "%", i.level);
+  const senders = data.senders
+    .map(
+      (m) =>
+        `<p>${escape(m.email)} ${checkBadge(m.ok ? "Готов" : "Требует внимания", m.ok ? "high" : "critical")} ${escape(m.issues.join(", "))}</p>`,
+    )
+    .join("");
+  return [
+    score(data) + " " + escape(data.summary),
+    senders +
+      factors(data.factors) +
+      data.steps
+        .map(
+          (s, i) =>
+            `<p><strong>Шаг ${i + 1}</strong> ${score(s)} ${escape(s.subject)}</p>${factors(s.factors || [])}${Array.isArray(s.variants) ? s.variants.map((v) => `<p>${escape(v.label || "Вариант " + v.id)} ${score(v)} ${escape(v.subject)}</p>`).join("") : ""}`,
+        )
+        .join(""),
+  ];
+}
+function mountCampaignCheck(anchor, health) {
+  const campaign = current;
+  const panel = document.createElement("section");
+  panel.className = "panel campaign-audit";
+  panel.innerHTML = `<div class="row"><strong>${health ? "Качество базы перед запуском" : "Доставляемость цепочки"}</strong><span role="status"></span><button type="button"></button></div><details hidden><summary>Подробнее</summary><div></div></details>`;
+  anchor.before(panel);
+  const status = panel.querySelector("[role=status]"),
+    button = panel.querySelector("button"),
+    details = panel.querySelector("details");
+  let revision = 0,
+    timer;
+  function check(mx = false, delay = 0) {
+    clearTimeout(timer);
+    const token = ++revision;
+    button.disabled = true;
+    button.textContent = mx
+      ? "Проверяем MX…"
+      : health
+        ? "Проверить MX доменов"
+        : "Проверяем…";
+    status.textContent = health && !mx ? "Загрузка…" : "";
+    details.hidden = true;
+    const valid = () =>
+      panel.isConnected && token === revision && current?.id === campaign.id;
+    timer = setTimeout(async () => {
+      if (!valid()) return;
+      try {
+        const base = "/campaigns/" + encodeURIComponent(campaign.id);
+        const data = health
+          ? await api(base + "/leads-health?checkDns=" + Number(mx))
+          : await api(base + "/deliverability", {
+              steps: current.steps,
+              mailboxes: current.mailboxIds,
+            });
+        if (!valid()) return;
+        const [summary, body] = health
+          ? healthReport(data)
+          : sequenceReport(data);
+        status.innerHTML = summary;
+        details.querySelector("div").innerHTML = body;
+        details.hidden = !body;
+        button.textContent = health ? "Проверить MX доменов" : "Обновить";
+        button.onclick = () => check(health);
+      } catch (err) {
+        if (!valid()) return;
+        status.textContent = "Проверка недоступна. " + err.message;
+        button.textContent = "Повторить";
+        button.onclick = () => check(mx);
+      } finally {
+        if (valid()) button.disabled = false;
+      }
+    }, delay);
+  }
+  if (!health) {
+    anchor.addEventListener("input", () => check(false, 600));
+  }
+  check();
+}
+
+let responderStatus = "all";
+function funnelMarkup(f) {
+  const percent = (value) => Math.min(100, Math.max(0, Number(value) || 0));
+  const stages = [
+    ["Отправлено", f.sent, f.sent > 0 ? 100 : 0, ""],
+    [
+      "Доставлено",
+      f.delivered,
+      f.sent > 0 ? percent((f.delivered / f.sent) * 100) : 0,
+      `Отказы: ${f.bounced} (${f.bounceRate}%)`,
+    ],
+    ["Ответили", f.replied, percent(f.replyRate), ""],
+    [
+      "Тёплые лиды",
+      f.warm,
+      percent(f.warmRate),
+      `Интересно: ${f.interested} · Созвон: ${f.call}`,
+    ],
+  ];
+  return `<div class="analytics-section-head"><h2>Воронка ответов</h2>
+    <div class="responder-tools" role="group" aria-label="Экспорт ответивших">
+      <select aria-label="Статус ответивших">
+        <option value="all">Все ответившие</option>
+        <option value="warm">Только тёплые (Интересно + Созвон)</option>
+        <option value="interested">Интересно</option>
+        <option value="call">Созвон</option>
+        <option value="later">Позже</option>
+      </select>
+      <a download data-format="csv">Экспорт CSV</a><a download data-format="xlsx">Экспорт XLSX</a>
+    </div></div>
+    ${stages
+      .map(
+        ([
+          name,
+          count,
+          rate,
+          note,
+        ]) => `<div class="funnel-row"><span>${name}</span><strong>${escape(count)}</strong>
+      <progress aria-hidden="true" max="100" value="${rate}"></progress>
+      <span>${f.sent ? Math.round(rate * 10) / 10 + "%" : "—"}</span><small>${escape(note)}</small></div>`,
+      )
+      .join("")}`;
+}
+
+function mailboxHealthLabel(m) {
+  if (m.blocked) return '<span class="box-blocked">Заблокирован</span>';
+  if (!m.enabled) return "Выключен";
+  if (!m.verified) return "Не проверен";
+  if (new Date(m.pausedUntil) > new Date()) return "На паузе";
+  return '<span class="box-active">Активен</span>';
+}
+
+function breakdownMarkup(rows, mailbox = false) {
+  const title = mailbox ? "По почтовым ящикам" : "По кампаниям";
+  const metrics = [
+    ["Отправлено", "sent"],
+    ["Отказы", "bounced", "bounceRate"],
+    ["Ответы", "replied", "replyRate"],
+    ["Тёплых", "warm", mailbox ? null : "warmRate"],
+  ];
+  return `<section class="panel breakdown"><h2>${title}</h2>${
+    !rows.length
+      ? '<p class="hint">За выбранный период данных нет.</p>'
+      : `<table aria-label="${title}"><thead><tr><th>${mailbox ? "Ящик" : "Кампания"}</th><th>Статус</th>${metrics.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead>
+    <tbody>${rows
+      .map(
+        (
+          r,
+        ) => `<tr><td><button data-open-${mailbox ? "box" : "campaign"}="${escape(r.id)}">${escape(mailbox ? r.email : r.name)}</button></td>
+    <td>${mailbox ? mailboxHealthLabel(r) : campaignBadge(r.status)}</td>
+    ${metrics.map(([label, key, rate]) => `<td data-label="${label}">${escape(r[key])}${rate ? ` <span>(${escape(r[rate])}%)</span>` : ""}</td>`).join("")}</tr>`,
+      )
+      .join("")}</tbody></table>`
+  }</section>`;
+}
+
+const mailboxReasonLabels = new Map([
+  ["SPAM_RBL_BLOCK", "Спам-блокировка (RBL)"],
+  ["POLICY_BLOCK", "Блокировка политикой провайдера"],
+  ["AUTH_REQUIRED", "Ошибка авторизации"],
+  ["RATE_LIMIT", "Временная пауза по лимиту"],
+]);
+
+function mailboxHealthErrors(m) {
+  const messages = [m.blockedReason, m.lastError]
+    .filter(Boolean)
+    .map((reason) => mailboxReasonLabels.get(reason) || reason);
+  return [...new Set(messages)]
+    .map((message) => `<div class="box-blocked">${escape(message)}</div>`)
+    .join("");
+}
+
+function healthMarkup({ status, worker, mailboxes: m }) {
+  const stopped = worker?.running === false;
+  const warning = stopped || status === "degraded" || m.blocked > 0;
+  const issues = [];
+  if (stopped) issues.push("Воркер остановлен");
+  else if (worker?.stale) issues.push("Воркер задержался");
+  if (m.blocked) issues.push("Заблокировано ящиков: " + m.blocked);
+  if (status === "degraded" && worker?.lastError) issues.push(worker.lastError);
+  const label = warning
+    ? issues.join(" · ") || "Сервис работает с перебоями"
+    : worker
+      ? "Воркер активен · последний цикл " + date(worker.lastTickAt)
+      : "Сервис работает";
+  return `<span class="health-line ${warning ? "warning" : ""}">${escape(label)} · Ящиков активно: ${escape(m.active)}/${escape(m.total)}</span>`;
+}
+
+function mountAnalyticsExtras(params, revision) {
+  const dashboard = root.querySelector(
+    ".analytics-header + .outreach-analytics",
+  );
+  const currentScreen = () =>
+    dashboard.isConnected && revision === screenRevision;
+  const query = new URLSearchParams(params);
+  query.delete("period");
+  dashboard.querySelector(".analytics-overview").insertAdjacentHTML(
+    "beforebegin",
+    `
+    <details class="panel system-health"><summary><span class="sr-only">Состояние системы и воркера. </span><span role="status">Проверяем состояние системы…</span></summary>
+    <div class="health-list"></div><button disabled>Обновить статус</button></details>
+    <section class="panel response-funnel">Загружаем воронку…</section>`,
+  );
+  const health = dashboard.querySelector(".system-health");
+  const refresh = health.querySelector("button");
+  const summary = health.querySelector("[role=status]");
+  const list = health.querySelector(".health-list");
+  async function loadHealth() {
+    refresh.disabled = true;
+    summary.textContent = "Проверяем состояние системы…";
+    try {
+      const data = await api("/system/health");
+      if (!currentScreen()) return;
+      summary.innerHTML = healthMarkup(data);
+      list.innerHTML =
+        data.mailboxesList
+          .map(
+            (
+              m,
+            ) => `<div><strong>${escape(m.email)}</strong> · ${mailboxHealthLabel(m)} · Синхронизация: ${escape(date(m.lastSyncAt))}
+        ${mailboxHealthErrors(m)}</div>`,
+          )
+          .join("") || "Нет подключённых ящиков";
+    } catch {
+      if (!currentScreen()) return;
+      summary.textContent = "Не удалось проверить состояние системы";
+      list.replaceChildren();
+    } finally {
+      if (currentScreen()) refresh.disabled = false;
+    }
+  }
+  refresh.onclick = loadHealth;
+  void loadHealth();
+  const funnel = dashboard.querySelector(".response-funnel");
+  async function loadOverview() {
+    funnel.textContent = "Загружаем воронку…";
+    try {
+      const data = await api("/analytics/overview?" + query);
+      if (!currentScreen()) return;
+      funnel.innerHTML = funnelMarkup(data.funnel);
+      const select = funnel.querySelector("select");
+      select.value = responderStatus;
+      select.onchange = () => {
+        responderStatus = select.value;
+        const filters = new URLSearchParams(query);
+        filters.set("status", responderStatus);
+        for (const link of funnel.querySelectorAll("[data-format]"))
+          link.href =
+            "/api/analytics/responders." + link.dataset.format + "?" + filters;
+      };
+      select.onchange();
+      dashboard
+        .querySelector(".analytics-steps")
+        .insertAdjacentHTML(
+          "beforebegin",
+          (query.get("campaign") ? "" : breakdownMarkup(data.byCampaign)) +
+            breakdownMarkup(data.byMailbox, true),
+        );
+      for (const button of dashboard.querySelectorAll(".breakdown button")) {
+        button.onclick = action(async () => {
+          const hash = button.dataset.openBox ? "#mailboxes" : "";
+          history.pushState(
+            null,
+            "",
+            location.pathname + location.search + hash,
+          );
+          if (button.dataset.openCampaign)
+            return openInboxCampaign(button.dataset.openCampaign);
+          page = "mailboxes";
+          detailTrail.length = 0;
+          mailboxDetailId = button.dataset.openBox;
+          mailboxDetailTab = "stats";
+          await renderMailboxDetail();
+        });
+      }
+    } catch {
+      if (!currentScreen()) return;
+      funnel.innerHTML =
+        "Не удалось загрузить воронку и разбивку. <button>Повторить</button>";
+      funnel.querySelector("button").onclick = loadOverview;
+    }
+  }
+  void loadOverview();
+}

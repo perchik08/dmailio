@@ -1,3 +1,11 @@
+import { systemHealth } from "./system-health.mjs";
+import {
+  overviewRange,
+  analyticsOverview,
+  exportResponders,
+} from "./analytics-overview.mjs";
+import * as suppressions from "./suppressions.mjs";
+import { campaignScore, leadsHealth } from "./campaign-checks.mjs";
 import { createServer } from "node:http";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
@@ -97,6 +105,11 @@ export function createApp({
     typeof password === "string" && password.length >= 16,
     "DMAILIO_PASSWORD: минимум 16 символов",
   );
+  store.notifications.telegramBot.verifyMailbox = (id) =>
+    verifyMailbox(store, gateway, id);
+  store.notifications.telegramBot.worker = worker;
+  store.notifications.telegramBot.getHealth = () =>
+    systemHealth(store, worker, false, false, (data) => data);
   const scoreDeliverability = createDeliverabilityScorer({
     dnsChecker,
     mxResolver,
@@ -141,7 +154,15 @@ export function createApp({
       const url = new URL(req.url, origin);
       const path = url.pathname;
       const method = req.method;
-      if (path === "/healthz") return send({ ok: true });
+      const health = (details) =>
+        systemHealth(
+          store,
+          worker,
+          details,
+          url.searchParams.get("strict") === "1",
+          send,
+        );
+      if (path === "/healthz") return health(false);
       if (path.startsWith("/marketing-countdown/") && method === "GET") {
         try {
           const image = countdowns.get(path);
@@ -213,7 +234,19 @@ export function createApp({
           "image/gif",
         );
       }
-      if (!["GET", "HEAD"].includes(method) && req.headers.origin !== origin)
+      const telegramWebhook =
+        method === "POST" && path === "/api/telegram/webhook";
+      const secret = req.headers["x-telegram-bot-api-secret-token"];
+      if (
+        telegramWebhook &&
+        !store.notifications.telegramBot.authorized(secret)
+      )
+        return send({ ok: false, error: "Forbidden" }, 403);
+      if (
+        !telegramWebhook &&
+        !["GET", "HEAD"].includes(method) &&
+        req.headers.origin !== origin
+      )
         return send(
           path.startsWith("/api/marketing/")
             ? errorBody(
@@ -235,22 +268,29 @@ export function createApp({
           path === "/api/marketing/imports/preview" ||
           path === "/api/marketing/imports" ||
           /\/api\/campaigns\/[^/]+\/import$/.test(path);
-        const maxRequestBytes = importRoute
-          ? MAX_IMPORT_REQUEST_BYTES
-          : path.startsWith("/api/mailbox/")
-            ? 12_500_000
-            : 11_000_000;
+        const maxRequestBytes = telegramWebhook
+          ? 256 * 1024
+          : importRoute
+            ? MAX_IMPORT_REQUEST_BYTES
+            : path.startsWith("/api/mailbox/")
+              ? 12_500_000
+              : 11_000_000;
         const chunks = [];
         for await (const chunk of req) {
           size += chunk.length;
           if (size > maxRequestBytes) {
             send({ error: "Файл слишком большой" }, 413);
-            req.destroy();
+            if (!telegramWebhook) req.destroy();
             return;
           }
           chunks.push(chunk);
         }
         const raw = Buffer.concat(chunks).toString();
+        if (telegramWebhook) {
+          const update = JSON.parse(raw);
+          await store.notifications.telegramBot.receive(update, secret);
+          return send({ ok: true });
+        }
         data = raw ? JSON.parse(raw) : {};
       }
       for (const [key, value] of sessions)
@@ -300,12 +340,42 @@ export function createApp({
         );
         return send({ ok: true });
       }
+      if (path === "/api/system/health" && method === "GET")
+        return health(true);
+      if (path === "/api/snippets" && method === "GET")
+        return send({ items: store.snippets() });
+      const snippet = path.match(/^\/api\/snippets\/([^/]+)$/);
+      if (
+        (path === "/api/snippets" && method === "POST") ||
+        (snippet && method === "PUT")
+      ) {
+        const item = store.saveSnippet(data, snippet?.[1]);
+        return item
+          ? send({ ok: true, item })
+          : send({ error: "Шаблон не найден" }, 404);
+      }
+      if (snippet && method === "DELETE")
+        return send({ ok: true, removed: store.removeSnippet(snippet[1]) });
+      const alerts = store.notifications;
+      if (path === "/api/telegram/connection" && method === "POST")
+        return send(await alerts.telegramBot.connection(data));
+      if (path === "/api/notifications") {
+        if (method === "GET")
+          return send({ config: alerts.config(), log: alerts.log() });
+        if (method === "PUT")
+          return send({ ok: true, config: alerts.save(data) });
+      }
+      if (path === "/api/notifications/test" && method === "POST")
+        return send({
+          ...(await alerts.test(data?.channel)),
+          log: alerts.log(),
+        });
       if (path === "/api/state" && method === "GET")
         return send({
           mailboxes: store.mailboxOverview(),
           campaigns: store.campaigns(),
           leadLists: store.leadLists(),
-          workerError: worker.lastError || "",
+          workerError: worker?.lastError || "",
         });
       if (
         await marketing.handle({
@@ -358,10 +428,14 @@ export function createApp({
         return send(store.mailboxOverview());
       }
       const mailboxPage = path.match(
-        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings|diagnostics)$/,
+        /^\/api\/mailboxes\/([^/]+)\/(detail|dns|settings|diagnostics|manual-pause)$/,
       );
       if (mailboxPage) {
         const [, id, action] = mailboxPage;
+        if (action === "manual-pause" && method === "POST")
+          return send(
+            store.setManualPause(id, data.paused, data.expectedRevision),
+          );
         if (action === "detail" && method === "GET")
           return send(store.mailboxDetail(id));
         if (action === "settings" && method === "POST")
@@ -534,6 +608,44 @@ export function createApp({
         }
         return send({ ...tableInfo, preview });
       }
+      if (path === "/api/suppressions") {
+        if (method === "GET")
+          return send(suppressions.list(store, url.searchParams));
+        if (method === "POST") return send(suppressions.add(store, data));
+      }
+      if (path === "/api/suppressions/export.csv" && method === "GET") {
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="suppressions.csv"',
+        );
+        return send(suppressions.csv(store), 200, "text/csv; charset=utf-8");
+      }
+      const removal = path.match(/^\/api\/suppressions\/([^/]+)$/);
+      if (removal && method === "DELETE") {
+        const key = suppressions.normalizeEntry(decodeURIComponent(removal[1]));
+        return send({
+          ok: true,
+          removed: !!store.db
+            .prepare("DELETE FROM suppressions WHERE email=?")
+            .run(key).changes,
+        });
+      }
+      const checks = path.match(
+        /^\/api\/campaigns\/([^/]+)\/(deliverability|leads-health)$/,
+      );
+      if (checks?.[2] === "deliverability" && method === "POST")
+        return send(
+          await campaignScore(store, checks[1], data, scoreDeliverability),
+        );
+      if (checks?.[2] === "leads-health" && method === "GET")
+        return send(
+          await leadsHealth(
+            store,
+            checks[1],
+            url.searchParams.get("checkDns") === "1",
+            scoreDeliverability,
+          ),
+        );
       if (path === "/api/template.csv" && method === "GET") {
         res.setHeader(
           "Content-Disposition",
@@ -594,6 +706,20 @@ export function createApp({
       );
       if (retryLead && method === "POST")
         return send(store.retryBlockedLead(retryLead[1], retryLead[2]));
+      const toggle = path.match(
+        /^\/api\/campaigns\/([^/]+)\/steps\/([^/]+)\/variants\/([^/]+)$/,
+      );
+      if (toggle && method === "PATCH")
+        return send(
+          store.setVariantEnabled(
+            toggle[1],
+            /^\d+$/.test(toggle[2]) ? Number(toggle[2]) : -1,
+            toggle[3],
+            data?.enabled,
+          ),
+        );
+      const stats = path.match(/^\/api\/campaigns\/([^/]+)\/ab-stats$/);
+      if (stats && method === "GET") return send(store.abStats(stats[1]));
       const campaign = path.match(
         /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );
@@ -666,6 +792,7 @@ export function createApp({
                 data.leadId,
                 data.mailboxId,
                 Number(data.step) || 0,
+                data.variantId,
               ),
             );
         }
@@ -700,6 +827,9 @@ export function createApp({
           "/api/analytics",
           "/api/analytics.xlsx",
           "/api/analytics/journal",
+          "/api/analytics/overview",
+          "/api/analytics/responders.csv",
+          "/api/analytics/responders.xlsx",
         ].includes(path) &&
         method === "GET"
       ) {
@@ -713,8 +843,39 @@ export function createApp({
         const campaign = url.searchParams.get("campaign") || "";
         const params = url.searchParams;
         const ranged =
-          params.has("from") || params.has("to") || params.has("period");
-        const range = reportRange(params);
+          params.has("from") ||
+          params.has("to") ||
+          params.has("period") ||
+          (campaign && params.get("scope") === "all");
+        const range = overviewRange(store, params, reportRange(params));
+        if (path.endsWith("/overview") || path.includes("/responders.")) {
+          if (!ranged && since) {
+            requireValue(since < range.until, "Некорректная дата");
+            range.since = since;
+            range.days = Math.ceil((range.until - since) / 86400000);
+          }
+          const args = { campaign, since: range.since, until: range.until };
+          if (path.endsWith("/overview"))
+            return send(analyticsOverview(store, args, range.days, range));
+          const ext = path.endsWith(".csv") ? "csv" : "xlsx";
+          const data = await exportResponders(
+            store,
+            args,
+            params.get("status") || "all",
+            ext,
+          );
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="dmailio-responders.' + ext + '"',
+          );
+          return send(
+            data,
+            200,
+            ext === "csv"
+              ? "text/csv; charset=utf-8"
+              : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          );
+        }
         if (path.endsWith("/journal"))
           return send(activityJournal(store, campaign, range, params));
         const report = ranged
@@ -835,7 +996,14 @@ export function createApp({
       if (!res.headersSent)
         send(
           {
-            ...(e.code === "MAILBOX_BUSY" ? { code: e.code } : {}),
+            ...([
+              "REVISION_CONFLICT",
+              "MAILBOX_BUSY",
+              "WEBHOOK_CONFLICT",
+              "TELEGRAM_ERROR",
+            ].includes(e.code)
+              ? { code: e.code }
+              : {}),
             ...(e.missingVariable
               ? { missingVariable: e.missingVariable }
               : {}),
@@ -848,7 +1016,11 @@ export function createApp({
                 ? "Некорректный JSON"
                 : e.message || "Ошибка запроса",
           },
-          e.status === 409 ? 409 : 400,
+          e.code === "TELEGRAM_ERROR"
+            ? 502
+            : [404, 409].includes(e.status)
+              ? e.status
+              : 400,
         );
     }
   });
@@ -936,15 +1108,14 @@ if (
     password: process.env.DMAILIO_PASSWORD,
     marketing,
   });
-  const timer = setInterval(() => worker.tick(), 60000);
-  timer.unref();
+  worker.start();
   app.listen(port, process.env.HOST || "127.0.0.1", () =>
     console.log(`Dmailio outreach: ${publicURL}`),
   );
   const stop = () => {
-    clearInterval(timer);
+    worker.stop();
     app.close(async () => {
-      while (worker.running)
+      while (worker.inFlight)
         await new Promise((resolve) => setTimeout(resolve, 100));
       store.close();
       await marketing.close?.();

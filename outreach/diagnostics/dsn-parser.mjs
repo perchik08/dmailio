@@ -276,6 +276,17 @@ export function isNonStandardBounce(parsed) {
   return false;
 }
 
+// Nodemailer exposes the reply code separately and often repeats it in response.
+export function smtpReply(error) {
+  const code = String(error.responseCode || "");
+  const text = String(error.response || error.message || "")
+    .trim()
+    .slice(0, MAX_DIAG_LEN);
+  return /^[45]\d\d$/.test(code) && !text.startsWith(code)
+    ? [code, text].filter(Boolean).join(" ")
+    : text;
+}
+
 export function parseDsn({
   deliveryStatus = "",
   text = "",
@@ -382,8 +393,8 @@ function classifyDsn({
     enhancedStatus.startsWith("4.") ||
     /^4\d\d$/.test(smtpCode);
 
-  // 1. IP / Domain RBL blocklist (e.g. 550 5.7.1 blocked using Spamhaus)
-  if (rblName) {
+  // A temporary reply takes precedence even when it mentions a blocklist or SPF.
+  if (!is4xx && rblName) {
     return {
       category: "rbl_block",
       severity: "critical",
@@ -398,12 +409,13 @@ function classifyDsn({
 
   // 2. Authentication / DNS configuration rejection by recipient MTA
   if (
-    ["5.7.26", "5.7.25", "5.7.23", "5.7.27", "5.7.24"].includes(
+    !is4xx &&
+    (["5.7.26", "5.7.25", "5.7.23", "5.7.27", "5.7.24"].includes(
       enhancedStatus,
     ) ||
-    /\b(?:dmarc\s+fail|dkim\s+(?:fail|signature|required)|spf\s+(?:fail|check)|reverse\s+dns|ptr\s+record|missing\s+ptr|unauthenticated\s+email|550[- ]5\.7\.2[3567])\b/i.test(
-      sample,
-    )
+      /\b(?:dmarc\s+fail|dkim\s+(?:fail|signature|required)|spf\s+(?:fail|check)|reverse\s+dns|ptr\s+record|missing\s+ptr|unauthenticated\s+email|550[- ]5\.7\.2[3567])\b/i.test(
+        sample,
+      ))
   ) {
     const authIssue = /dmarc/i.test(sample)
       ? "DMARC"
@@ -455,9 +467,10 @@ function classifyDsn({
     ["5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10", "5.4.4"].includes(
       enhancedStatus,
     ) ||
-    /\b(?:user\s+unknown|no\s+such\s+user|does\s+not\s+exist|mailbox\s+(?:unavailable|not\s+found|disabled)|unknown\s+(?:user|recipient)|recipient\s+(?:not\s+found|address\s+rejected)|invalid\s+recipient|bad\s+destination\s+mailbox)\b/i.test(
-      sample,
-    )
+    ((!enhancedStatus || enhancedStatus === "5.0.0") &&
+      /\b(?:user\s+unknown|no\s+such\s+user|does\s+not\s+exist|mailbox\s+(?:unavailable|not\s+found|disabled)|unknown\s+(?:user|recipient)|recipient\s+not\s+found|invalid\s+recipient|bad\s+destination\s+mailbox)\b/i.test(
+        sample,
+      ))
   ) {
     return {
       category: "hard_bounce",
@@ -509,12 +522,12 @@ function classifyDsn({
     };
   }
 
-  // 7. Generic unclassified 5xx bounce — preserve legacy suppression safety for unknown hard failures
+  // A generic refusal alone does not establish that the address is invalid.
   return {
     category: "hard_bounce",
     severity: "info",
     confidence: "likely",
-    suppressLead: true,
+    suppressLead: false,
     pauseMailbox: "none",
     policyReason: "",
     pauseMinutes: 0,

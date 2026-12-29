@@ -15,7 +15,10 @@ export async function handleFullInbox({
 }) {
   if (!path.startsWith("/api/mailbox/")) return false;
   const inbox = store.fullInbox;
-  if (path === "/api/mailbox/chats" && method === "GET") {
+  if (
+    ["/api/mailbox/chats", "/api/mailbox/conversations"].includes(path) &&
+    method === "GET"
+  ) {
     send(inbox.chats(Object.fromEntries(url.searchParams)));
     return true;
   }
@@ -23,9 +26,15 @@ export async function handleFullInbox({
     send(inbox.list(Object.fromEntries(url.searchParams)));
     return true;
   }
-  const conversation = path.match(
-    /^\/api\/mailbox\/messages\/([^/]+)\/conversation$/,
-  );
+  const note = path.match(/^\/api\/mailbox\/conversations\/([^/]+)\/note$/);
+  if (note && method === "PUT") {
+    const saved = inbox.saveNote(decodeURIComponent(note[1]), data?.note);
+    send(saved || { error: "Переписка не найдена" }, saved ? 200 : 404);
+    return true;
+  }
+  const conversation =
+    path.match(/^\/api\/mailbox\/conversations\/([^/]+)$/) ||
+    path.match(/^\/api\/mailbox\/messages\/([^/]+)\/conversation$/);
   if (conversation && method === "GET") {
     const result = inbox.conversation(
       decodeURIComponent(conversation[1]),
@@ -147,7 +156,7 @@ export async function handleFullInbox({
       bcc: Array.isArray(data?.bcc) ? data.bcc.slice(0, 50) : [],
       subject: String(data?.subject || "").slice(0, 2000),
       body: bodyText,
-      format: data?.format === "markdown" ? "markdown" : "plain",
+      format: data?.format,
       attachments: Array.isArray(data?.attachments)
         ? data.attachments.slice(0, 30).map((item) => ({
             name: String(item?.name || "").slice(0, 255),
@@ -175,15 +184,21 @@ export async function handleFullInbox({
       schedule === (data.scheduledAt != null),
       "Укажите время для отложенной отправки",
     );
-    const reserved = inbox.reserveOutgoing(data);
-    if (!schedule && reserved.reservationFresh) await worker.deliver(reserved);
-    send({
-      ...store.message(reserved.id),
-      sentCopyError: inbox.outgoing(reserved.id)?.sentCopyError || "",
-      deliveryWarning: inbox.outgoing(reserved.id)?.deliveryWarning || "",
-    });
+    send(await sendInboxMessage(store, worker, data));
     return true;
   }
   send({ error: "Метод не найден" }, 404);
   return true;
+}
+
+export async function sendInboxMessage(store, worker, data) {
+  const inbox = store.fullInbox;
+  const reserved = inbox.reserveOutgoing(data);
+  if (data.scheduledAt == null && reserved.reservationFresh)
+    await worker.deliver(reserved);
+  return {
+    ...store.message(reserved.id),
+    sentCopyError: inbox.outgoing(reserved.id)?.sentCopyError || "",
+    deliveryWarning: inbox.outgoing(reserved.id)?.deliveryWarning || "",
+  };
 }

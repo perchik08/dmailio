@@ -72,12 +72,18 @@ export function activityReport(store, campaign, range) {
     count(*) FILTER (WHERE action='unknown') AS uncertain FROM activity`).get(
       args,
     );
-  const groups =
-    query(`SELECT strftime('%Y-%m-%d',time/1000,'unixepoch') AS date,${metrics}
-    FROM activity GROUP BY date`).all(args);
+  const timezone = range.timezone || "UTC";
+  const local = timezone !== "UTC";
+  const dateExpression = local
+    ? "report_day(time,$timezone)"
+    : "strftime('%Y-%m-%d',time/1000,'unixepoch')";
+  const groups = query(`SELECT ${dateExpression} AS date,${metrics}
+    FROM activity GROUP BY date`).all(local ? { ...args, timezone } : args);
   const dates = new Map(groups.map((row) => [row.date, row]));
+  // Advance calendar labels independently of 23- or 25-hour local days.
+  const firstDay = range.from ? Date.parse(range.from) : range.since;
   const daily = Array.from({ length: range.days }, (_, i) => {
-    const date = isoDay(range.since + i * day);
+    const date = isoDay(firstDay + i * day);
     return (
       dates.get(date) || {
         date,
@@ -104,7 +110,7 @@ export function activityReport(store, campaign, range) {
     from: daily[0].date,
     to: daily.at(-1).date,
     days: range.days,
-    timezone: "UTC",
+    timezone,
     daily,
     steps,
     senders,

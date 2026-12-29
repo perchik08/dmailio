@@ -1,10 +1,13 @@
+import { item, normalizeEntry } from "./suppressions.mjs";
 import { DatabaseSync } from "node:sqlite";
+import { timezoneFormatter } from "./telegram-settings.mjs";
 import { leadSelection, queryLeads } from "./leads.mjs";
 import { isCustomVariableName } from "./import.mjs";
 import { Dispatch } from "./dispatch.mjs";
 import { remainingWorkdays } from "./campaign-forecast.mjs";
 import { MailboxConnections } from "./mailbox-connections.mjs";
-import { FullInboxStore } from "./full-inbox-store.mjs";
+import { Notifications } from "./notifications.mjs";
+import { FullInboxStore, chatStatuses } from "./full-inbox-store.mjs";
 import { CampaignDelivery } from "./campaign-delivery.mjs";
 import { DiagnosticsStore } from "./diagnostics/store.mjs";
 import {
@@ -34,6 +37,13 @@ import {
   renderWarmupText,
 } from "./warmup-scenarios.mjs";
 
+import {
+  abStats,
+  activeVariants,
+  normalizeVariants,
+  previewVariant,
+  withVariant,
+} from "./campaign-variants.mjs";
 const json = JSON.stringify;
 function sequenceDigest(steps) {
   requireValue(
@@ -49,6 +59,7 @@ function sequenceDigest(steps) {
           step.delay,
           contentFormat(step.format),
           step.includeSignature !== false,
+          ...(step.variants?.length ? [step.variants] : []),
         ]),
       ),
     )
@@ -89,6 +100,14 @@ export class Store {
     );
     this.key = Buffer.from(key, "hex");
     this.db = new DatabaseSync(path);
+    let lastZone, formatter;
+    this.db.function("report_day", { deterministic: true }, (time, zone) => {
+      if (zone !== lastZone) {
+        formatter = timezoneFormatter(zone);
+        lastZone = zone;
+      }
+      return formatter.format(time);
+    });
     this.db.function("report_lower", { deterministic: true }, (value) =>
       String(value ?? "").toLowerCase(),
     );
@@ -101,9 +120,32 @@ export class Store {
       CREATE TABLE IF NOT EXISTS leads(id TEXT PRIMARY KEY,campaign_id TEXT NOT NULL REFERENCES campaigns(id),email TEXT NOT NULL,fields TEXT NOT NULL,mailbox_id TEXT REFERENCES mailboxes(id),step INTEGER DEFAULT 0,status TEXT DEFAULT 'pending',due INTEGER DEFAULT 0, UNIQUE(campaign_id,email));
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),campaign_id TEXT REFERENCES campaigns(id),lead_id TEXT REFERENCES leads(id),step INTEGER,kind TEXT NOT NULL,direction TEXT NOT NULL,status TEXT NOT NULL,recipient TEXT NOT NULL,subject TEXT NOT NULL,body TEXT NOT NULL,parent TEXT,created INTEGER NOT NULL,sent INTEGER,error TEXT DEFAULT '',remote_id TEXT,token TEXT UNIQUE NOT NULL, UNIQUE(mailbox_id,remote_id),UNIQUE(mailbox_id,direction,message_id));
       CREATE UNIQUE INDEX IF NOT EXISTS automatic_step ON messages(lead_id,step) WHERE kind='campaign' AND direction='out';
+      CREATE INDEX IF NOT EXISTS leads_by_domain ON leads(substr(email,instr(email,'@'))) WHERE status IN ('pending','sending');
       CREATE INDEX IF NOT EXISTS due_leads ON leads(status,due);
       CREATE INDEX IF NOT EXISTS leads_by_address ON leads(email COLLATE NOCASE,campaign_id);
       CREATE TABLE IF NOT EXISTS suppressions(email TEXT PRIMARY KEY,reason TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_notes(conversation_key TEXT PRIMARY KEY,note TEXT NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS reply_snippets(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,shortcut TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_warmup_state(mailbox_id TEXT PRIMARY KEY,notified_at INTEGER,snooze_until INTEGER,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_schedule_state(key TEXT PRIMARY KEY,last_slot TEXT NOT NULL,last_sent INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS telegram_actions(
+        token TEXT PRIMARY KEY, chat_id TEXT NOT NULL, kind TEXT NOT NULL,
+        card_id TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '{}', expires_at INTEGER NOT NULL, consumed_at INTEGER);
+      CREATE INDEX IF NOT EXISTS telegram_actions_exp ON telegram_actions(expires_at);
+      CREATE TABLE IF NOT EXISTS telegram_sessions(
+        id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, user_id TEXT NOT NULL, state TEXT NOT NULL,
+        conversation_key TEXT NOT NULL, full_message_id TEXT NOT NULL, mailbox_id TEXT NOT NULL,
+        recipient TEXT NOT NULL, subject TEXT NOT NULL, draft_sealed TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL, prompt_message_id INTEGER, preview_message_id INTEGER,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_sessions_chat ON telegram_sessions(chat_id,user_id,state);
+      CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,chat_id TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_updates_created ON telegram_updates(created);
+      CREATE TABLE IF NOT EXISTS telegram_cards(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,meta TEXT NOT NULL DEFAULT '{}',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS telegram_cards_entity ON telegram_cards(kind,entity_id);
+      CREATE TABLE IF NOT EXISTS notification_settings(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS notification_log(id INTEGER PRIMARY KEY AUTOINCREMENT,channel TEXT NOT NULL,event TEXT NOT NULL,ok INTEGER NOT NULL,detail TEXT NOT NULL,created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_status(lead_id TEXT PRIMARY KEY REFERENCES leads(id),status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),kind TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(message_id,kind));
       CREATE TABLE IF NOT EXISTS tracked_links(token TEXT PRIMARY KEY,message_id TEXT NOT NULL REFERENCES messages(id),url TEXT NOT NULL,UNIQUE(message_id,url));
@@ -130,6 +172,7 @@ export class Store {
       ["signature", ""],
       ["signature_format", "plain"],
       ["signature_marker", ""],
+      ["variant_id", ""],
     ])
       if (!columns.has(name))
         this.db.exec(
@@ -143,6 +186,9 @@ export class Store {
     ])
       if (!columns.has(name))
         this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS messages_campaign_step_variant ON messages(campaign_id,step,variant_id)",
+    );
     this.warmupScenarios = loadWarmupScenarios();
     const leadColumns = new Set(
       this.db
@@ -158,6 +204,22 @@ export class Store {
       this.db.exec(
         "ALTER TABLE leads ADD COLUMN failed_message_id TEXT NOT NULL DEFAULT ''",
       );
+    const suppressionColumns = this.db
+      .prepare("PRAGMA table_info(suppressions)")
+      .all()
+      .map((c) => c.name);
+    if (!suppressionColumns.includes("created"))
+      this.db.exec(
+        "ALTER TABLE suppressions ADD COLUMN created INTEGER NOT NULL DEFAULT 0",
+      );
+    if (!suppressionColumns.includes("note"))
+      this.db.exec(
+        "ALTER TABLE suppressions ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+      );
+    this.lookupSuppression = this.db.prepare(
+      "SELECT * FROM suppressions WHERE email=?",
+    );
+    this.notifications = new Notifications({ store: this });
     this.fullInbox = new FullInboxStore(this);
     this.dispatch = new Dispatch(this);
     this.connections = new MailboxConnections(this);
@@ -170,14 +232,63 @@ export class Store {
   transaction(fn) {
     if (this.db.isTransaction) return fn();
     this.db.exec("BEGIN IMMEDIATE");
+    this.pendingNotifications = [];
+    let out;
     try {
-      const out = fn();
+      out = fn();
       this.db.exec("COMMIT");
-      return out;
     } catch (e) {
+      this.pendingNotifications = null;
       this.db.exec("ROLLBACK");
       throw e;
     }
+    const pending = this.pendingNotifications;
+    this.pendingNotifications = null;
+    for (const args of pending) this.notify(...args);
+    return out;
+  }
+  // Nested ingestion and diagnostic writes can still roll back.
+  notify(...args) {
+    if (this.pendingNotifications) this.pendingNotifications.push(args);
+    else void this.notifications.emit(...args).catch(() => {});
+  }
+  snippets() {
+    return this.db
+      .prepare("SELECT * FROM reply_snippets ORDER BY updated DESC,title ASC")
+      .all();
+  }
+  saveSnippet(input, id) {
+    const field = (value, max, label, required = true) => {
+      requireValue(
+        typeof value === "string" &&
+          (!required || value.trim()) &&
+          value.trim().length <= max,
+        label,
+      );
+      return value.trim();
+    };
+    const title = field(input?.title, 120, "Название от 1 до 120 символов");
+    const body = field(input?.body, 10000, "Текст от 1 до 10000 символов");
+    const shortcut = field(
+      input?.shortcut === undefined ? "" : input.shortcut,
+      40,
+      "Сокращение до 40 символов",
+      false,
+    );
+    const now = Date.now();
+    return id === undefined
+      ? this.db
+          .prepare("INSERT INTO reply_snippets VALUES(?,?,?,?,?,?) RETURNING *")
+          .get(randomUUID(), title, body, shortcut, now, now)
+      : this.db
+          .prepare(
+            "UPDATE reply_snippets SET title=?,body=?,shortcut=?,updated=? WHERE id=? RETURNING *",
+          )
+          .get(title, body, shortcut, now, id);
+  }
+  removeSnippet(id) {
+    return !!this.db.prepare("DELETE FROM reply_snippets WHERE id=?").run(id)
+      .changes;
   }
   seal(value) {
     const iv = randomBytes(12);
@@ -294,8 +405,39 @@ export class Store {
       return this.mailbox(id);
     });
   }
+  setManualPause(id, paused, expectedRevision) {
+    requireValue(
+      typeof paused === "boolean" &&
+        (expectedRevision === undefined ||
+          Number.isSafeInteger(expectedRevision)),
+      "Некорректные параметры паузы",
+    );
+    return this.transaction(() => {
+      if (!this.db.prepare("SELECT 1 FROM mailboxes WHERE id=?").get(id))
+        throw Object.assign(Error("Ящик не найден"), { status: 404 });
+      const current = this.mailbox(id);
+      if (
+        expectedRevision !== undefined &&
+        current.manualPauseRev !== expectedRevision
+      )
+        throw Object.assign(
+          Error("Состояние ящика изменилось, обновите страницу"),
+          { status: 409, code: "REVISION_CONFLICT" },
+        );
+      const row = this.db
+        .prepare(
+          `INSERT INTO mailbox_dispatch_policy(mailbox_id,manual_paused,manual_pause_rev) VALUES(?,?,1) ON CONFLICT(mailbox_id) DO UPDATE SET manual_paused=excluded.manual_paused,manual_pause_rev=manual_pause_rev+1 RETURNING manual_pause_rev revision,blocked,reason`,
+        )
+        .get(id, Number(paused));
+      return { ok: true, paused, ...row, blocked: Boolean(row.blocked) };
+    });
+  }
   mailbox(id, secrets = false) {
-    const row = this.db.prepare("SELECT * FROM mailboxes WHERE id=?").get(id);
+    const row = this.db
+      .prepare(
+        "SELECT m.*,p.manual_paused,p.manual_pause_rev FROM mailboxes m LEFT JOIN mailbox_dispatch_policy p ON p.mailbox_id=m.id WHERE m.id=?",
+      )
+      .get(id);
     requireValue(row, "Ящик не найден");
     const cfg = JSON.parse(row.config);
     cfg.warmup = {
@@ -313,6 +455,8 @@ export class Store {
     };
     const result = {
       ...cfg,
+      manualPaused: Boolean(row.manual_paused),
+      manualPauseRev: row.manual_pause_rev || 0,
       detached: Boolean(cfg.detachedAt),
       connectionRevision: cfg.connectionRevision || 0,
       id,
@@ -728,9 +872,11 @@ export class Store {
       body: s.body,
       delay: i ? s.delay : 0,
       format: contentFormat(s.format),
+      ...(s.variants?.length && { variants: s.variants }),
       includeSignature: s.includeSignature !== false,
     });
-    const steps = input.steps.map((s, i) => {
+    const steps = input.steps.map((inputStep, i) => {
+      const s = normalizeVariants(inputStep);
       requireValue(
         typeof s.body === "string" && s.body.length <= 100000,
         "Заполните текст письма",
@@ -782,7 +928,7 @@ export class Store {
             (l) => l.status === "pending",
           ))
             for (let step = lead.step; step < steps.length; step++)
-              this.compose({ ...previous, ...cfg }, lead, mailbox, step, true);
+              this.validateStep({ ...previous, ...cfg }, lead, mailbox, step);
       }
     }
     this.db
@@ -816,9 +962,10 @@ export class Store {
       this.db
         .prepare(
           `SELECT l.campaign_id,l.step,l.mailbox_id,
-      count(*) contacts,max(l.due) latestDue FROM leads l JOIN campaigns c ON c.id=l.campaign_id
+      CASE WHEN json_extract(c.config,'$.schedule.domainCap')>0 THEN substr(l.email,instr(l.email,'@')+1) END domain,
+      sum(l.status='sending') sending,count(*) contacts,max(l.due) latestDue FROM leads l JOIN campaigns c ON c.id=l.campaign_id
       WHERE c.status='active' AND l.status IN ('pending','sending')
-      GROUP BY l.campaign_id,l.step,l.mailbox_id`,
+      GROUP BY l.campaign_id,l.step,l.mailbox_id,domain`,
         )
         .all(),
       (group) => group.campaign_id,
@@ -876,6 +1023,10 @@ export class Store {
           {
             ...stats,
             schedule: JSON.parse(schedule),
+            domainUsage:
+              stats.status === "active"
+                ? this.domainUsage(stats.id, JSON.parse(schedule), now)
+                : null,
             mailboxIds: JSON.parse(mailboxIds),
             dailyLimit,
             recentSends,
@@ -889,7 +1040,7 @@ export class Store {
     );
   }
   leadPage(id, filters) {
-    return queryLeads(this.db, id, filters);
+    return queryLeads(this, id, filters);
   }
   updateLeadIdentity(campaignId, leadId, { changes, previous }) {
     const keys = Object.keys(changes || {});
@@ -1042,10 +1193,15 @@ export class Store {
         added += Number(
           this.db
             .prepare(
-              "INSERT OR IGNORE INTO leads(id,campaign_id,email,fields) VALUES(?,?,?,?)",
+              "INSERT OR IGNORE INTO leads(id,campaign_id,email,fields,status) VALUES(?,?,?,?,?)",
             )
-            .run(randomUUID(), id, addr, json({ ...c.fields, email: addr }))
-            .changes,
+            .run(
+              randomUUID(),
+              id,
+              addr,
+              json({ ...c.fields, email: addr }),
+              this.checkSuppression(addr) ? "unsubscribed" : "pending",
+            ).changes,
         );
       }
       return { added, duplicates: contacts.length - added };
@@ -1072,7 +1228,7 @@ export class Store {
           "Обновите отбор получателей перед сохранением",
         );
         const { ids, version } = leadSelection(
-          this.db,
+          this,
           campaignId,
           selection.filters,
         );
@@ -1244,7 +1400,46 @@ export class Store {
       .all(campaignId)
       .map(({ email: address }) => address);
   }
-  preview(id, leadId, mailboxId, step = 0) {
+  abStats(id) {
+    return abStats(this.db, this.campaignConfig(id));
+  }
+  setVariantEnabled(id, step, variantId, enabled) {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare("SELECT config,status FROM campaigns WHERE id=?")
+        .get(id);
+      const cfg = row && JSON.parse(row.config);
+      const current = cfg?.steps[step];
+      const variant = current?.variants?.find((v) => v.id === variantId);
+      if (!variant)
+        throw Object.assign(
+          new Error(current ? "Вариант не найден" : "Шаг не найден"),
+          { status: 404 },
+        );
+      requireValue(
+        typeof enabled === "boolean",
+        "Укажите enabled как логическое значение",
+      );
+      variant.enabled = enabled;
+      const [first] = activeVariants(current);
+      requireValue(first, "Нельзя отключить последний активный вариант");
+      cfg.steps[step] = withVariant(current, first);
+      if (enabled && row.status === "active") {
+        const campaign = { ...cfg, leads: this.campaign(id).leads };
+        for (const mid of cfg.mailboxIds) {
+          const mailbox = this.mailbox(mid);
+          for (const l of campaign.leads)
+            if (!this.checkSuppression(l.email))
+              this.validateStep(campaign, l, mailbox, step, [variant]);
+        }
+      }
+      this.db
+        .prepare("UPDATE campaigns SET config=? WHERE id=?")
+        .run(json(cfg), id);
+      return { ok: true, step, variants: current.variants };
+    });
+  }
+  preview(id, leadId, mailboxId, step = 0, variantId) {
     const c = this.campaign(id);
     const l = leadId ? c.leads.find((lead) => lead.id === leadId) : c.leads[0];
     requireValue(
@@ -1256,7 +1451,15 @@ export class Store {
     const variables = new Set();
     let mail;
     try {
-      mail = this.compose(c, l, this.mailbox(senderId), step, false, variables);
+      mail = this.compose(
+        c,
+        l,
+        this.mailbox(senderId),
+        step,
+        false,
+        variables,
+        previewVariant(c.steps[step], variantId),
+      );
     } catch (error) {
       if (c.status === "draft" && isCustomVariableName(error.missingVariable))
         error.editableVariable = error.missingVariable;
@@ -1266,7 +1469,7 @@ export class Store {
       mail.personalVariables = [...variables].filter(isCustomVariableName);
     return mail;
   }
-  subjectOverview(id, { mailboxId, step, offset = 0 }) {
+  subjectOverview(id, { mailboxId, step, offset = 0, variantId }) {
     const campaign = this.campaignConfig(id);
     requireValue(campaign.status === "draft", "Сводка доступна в черновике");
     requireValue(
@@ -1277,6 +1480,7 @@ export class Store {
       Number.isSafeInteger(offset) && offset >= 0,
       "Некорректная страница",
     );
+    const variant = previewVariant(campaign.steps[step], variantId);
     const sender = this.mailbox(mailboxId);
     const size = 10;
     const { total } = this.db
@@ -1300,6 +1504,9 @@ export class Store {
           { ...row, fields: JSON.parse(row.fields) },
           sender,
           step,
+          false,
+          undefined,
+          variant,
         );
         const snippet = mail.plainText.replace(/\s+/gu, " ").trim();
         return {
@@ -1381,7 +1588,7 @@ export class Store {
               campaign.steps[index].body?.trim(),
             "Заполните тему первого письма и текст выбранного шага",
           );
-          this.compose(campaign, row, sender, index, true);
+          this.validateStep(campaign, row, sender, index);
         } catch (error) {
           issues.push({
             id: row.id,
@@ -1398,7 +1605,27 @@ export class Store {
       ...(entire && { revision }),
     };
   }
-  compose(c, l, m, step, validateOnly = false, variables) {
+  validateStep(c, l, m, step, variants = activeVariants(c.steps[step])) {
+    if (!variants.length) return this.compose(c, l, m, step, true);
+    for (const v of variants) {
+      try {
+        requireValue(
+          v.body.trim() && (step || v.subject.trim()),
+          "Заполните тему первого письма и текст каждого письма",
+        );
+        this.compose(c, l, m, step, true, undefined, v);
+      } catch (error) {
+        error.message = "Вариант " + v.id + ": " + error.message;
+        throw error;
+      }
+    }
+  }
+  compose(c, l, m, step, validateOnly = false, variables, variant) {
+    if (variant) {
+      const steps = c.steps.slice();
+      steps[step] = withVariant(steps[step], variant);
+      c = { ...c, steps };
+    }
     requireValue(c.steps[step], "Шаг не найден");
     let subject = "";
     const fallbacks = new Set();
@@ -1514,15 +1741,17 @@ export class Store {
         c.mailboxIds.length && c.leads.length,
         "Нужны ящики и контакты",
       );
+      const eligible = c.leads.filter((l) => !this.checkSuppression(l.email));
+      requireValue(eligible.length, "Все получатели в стоп-листе");
       for (const mid of c.mailboxIds) {
         const m = this.mailbox(mid);
         requireValue(
           m.verified && m.enabled,
           "Проверьте подключения всех ящиков",
         );
-        for (const l of c.leads)
+        for (const l of eligible)
           for (let i = 0; i < c.steps.length; i++)
-            this.compose(c, l, m, i, true);
+            this.validateStep(c, l, m, i);
       }
     }
     this.db.prepare("UPDATE campaigns SET status=? WHERE id=?").run(status, id);
@@ -1532,6 +1761,43 @@ export class Store {
     return this.dispatch.budget(mid, now, interval).available;
   }
 
+  domainUsage(id, schedule, now) {
+    if (!schedule.domainCap) return new Map();
+    const day = new Intl.DateTimeFormat("en-CA", {
+      timeZone: schedule.timezone,
+    });
+    // Find local midnight once, including days with a UTC offset change.
+    const today = day.format(now);
+    let low = now - 48 * 3600000,
+      high = now;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (day.format(mid) === today) high = mid;
+      else low = mid;
+    }
+    return new Map(
+      this.db
+        .prepare(
+          `SELECT lower(substr(recipient,instr(recipient,'@')+1)) domain,count(*) n
+      FROM messages WHERE campaign_id=? AND direction='out' AND kind='campaign'
+      AND status IN ('sent','sending','unknown') AND created BETWEEN ? AND ?
+      GROUP BY domain`,
+        )
+        .all(id, high, now)
+        .map((row) => [row.domain.toLowerCase(), row.n]),
+    );
+  }
+  chooseVariant(c, step) {
+    const variants = activeVariants(c.steps[step]);
+    if (variants.length < 2) return variants[0];
+    const rows = this.db
+      .prepare(
+        "SELECT variant_id,count(*) n FROM messages WHERE campaign_id=? AND step=? AND direction='out' AND kind='campaign' AND status IN ('sending','sent','unknown') GROUP BY variant_id",
+      )
+      .all(c.id, step);
+    const count = (v) => rows.find((r) => r.variant_id === v.id)?.n ?? 0;
+    return variants.reduce((a, b) => (count(a) <= count(b) ? a : b));
+  }
   reserve(now, healthy) {
     return this.transaction(() => {
       const rows = this.db
@@ -1548,11 +1814,7 @@ export class Store {
         .all(now);
       const campaigns = new Map();
       for (const l of rows) {
-        if (
-          this.db
-            .prepare("SELECT 1 FROM suppressions WHERE email=?")
-            .get(l.email)
-        ) {
+        if (this.checkSuppression(l.email)) {
           this.db
             .prepare("UPDATE leads SET status='unsubscribed' WHERE id=?")
             .run(l.id);
@@ -1563,6 +1825,7 @@ export class Store {
             .prepare("SELECT * FROM campaigns WHERE id=?")
             .get(l.campaign_id);
           const c = { ...r, ...JSON.parse(r.config) };
+          c.domainUsage = this.domainUsage(c.id, c.schedule, now);
           c.inWindow = inWindow(new Date(now), c.schedule);
           c.withinDailyLimit =
             !c.dailyLimit ||
@@ -1585,6 +1848,12 @@ export class Store {
         }
         const c = campaigns.get(l.campaign_id);
         if (!c.inWindow || !c.withinDailyLimit) continue;
+        if (
+          c.schedule.domainCap &&
+          c.domainUsage.get(l.email.split("@")[1].toLowerCase()) >=
+            c.schedule.domainCap
+        )
+          continue;
         // Keep a contact's sender while selected; removing it switches future messages.
         const mids =
           l.mailbox_id && c.mailboxIds.includes(l.mailbox_id)
@@ -1600,6 +1869,7 @@ export class Store {
           )
           .sort((a, b) => this.load(a, now) - this.load(b, now))[0];
         if (!mid) continue;
+        const variant = this.chooseVariant(c, l.step);
         let p;
         try {
           p = this.compose(
@@ -1607,6 +1877,9 @@ export class Store {
             { ...l, fields: JSON.parse(l.fields) },
             this.mailbox(mid),
             l.step,
+            false,
+            undefined,
+            variant,
           );
         } catch (error) {
           this.db
@@ -1636,9 +1909,10 @@ export class Store {
             kind: "campaign",
             recipient: l.email,
             subject:
-              !c.steps[l.step].subject && previous
+              !(variant ?? c.steps[l.step]).subject && previous
                 ? previous.subject
                 : p.subject,
+            variant_id: variant?.id,
             body: p.body,
             signature_marker: p.signature_marker,
             format: p.format,
@@ -1710,7 +1984,7 @@ export class Store {
     const messageId = `<${id}@${m.email.split("@")[1]}>`;
     this.db
       .prepare(
-        `INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,step,kind,direction,status,recipient,subject,body,parent,created,token,format,signature,signature_format,signature_marker,scenario_id,scenario_step,scenario_pair,scenario_source_role) VALUES(?,?,?,?,?,?,?,'out','sending',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO messages(id,message_id,mailbox_id,campaign_id,lead_id,step,kind,direction,status,recipient,subject,body,parent,created,token,format,signature,signature_format,signature_marker,scenario_id,scenario_step,scenario_pair,scenario_source_role,variant_id) VALUES(?,?,?,?,?,?,?,'out','sending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -1734,6 +2008,7 @@ export class Store {
         v.scenario_step ?? null,
         v.scenario_pair || null,
         v.scenario_source_role || null,
+        v.variant_id ?? "",
       );
     return this.message(id);
   }
@@ -1834,11 +2109,25 @@ export class Store {
       )
       .get(id);
     if (!row.n)
-      this.db
-        .prepare(
-          "UPDATE campaigns SET status='completed' WHERE id=? AND status='active'",
-        )
-        .run(id);
+      this.transaction(() => {
+        const result = this.db
+          .prepare(
+            "UPDATE campaigns SET status='completed' WHERE id=? AND status='active'",
+          )
+          .run(id);
+        if (result.changes) {
+          const config = this.notifications.settings();
+          if (
+            config.telegramEnabled &&
+            config.telegram.events.campaignCompleted
+          )
+            this.db
+              .prepare(
+                "INSERT OR IGNORE INTO telegram_schedule_state VALUES(?,'pending',0)",
+              )
+              .run("campaign_completed:" + id);
+        }
+      });
   }
   retryBlockedLead(campaignId, leadId, now = Date.now()) {
     return this.transaction(() => {
@@ -1997,9 +2286,83 @@ export class Store {
             /* Never block inbox capture on diagnostic parsing. */
           }
         }
+        this.notifyIncoming(mid, inbound, captured.id, related, now);
       }
       return captured;
     });
+  }
+  notifyIncoming(mid, inbound, id, related, now) {
+    if (inbound.backfill) return;
+    const linked =
+      related?.kind === "reply" && (related.campaign_id || related.lead_id);
+    // A reply to a manual follow-up may still belong to the original campaign.
+    // Keep that attribution local to Telegram so the public webhook stays unchanged.
+    let campaignId = related?.campaign_id;
+    if (id && !linked && related?.kind === "reply" && related.parent) {
+      const campaigns = this.db
+        .prepare(
+          `SELECT DISTINCT campaign_id FROM (
+    SELECT f.campaign_id FROM messages m JOIN full_inbox_outgoing o ON o.message_id=m.id
+    JOIN full_inbox_messages f ON f.id=json_extract(o.metadata,'$.replyToId')
+    WHERE m.mailbox_id=? AND m.message_id=? AND m.direction='out'
+    UNION SELECT campaign_id FROM messages WHERE mailbox_id=? AND message_id IN (SELECT value FROM json_each(?))
+    ) WHERE campaign_id IS NOT NULL LIMIT 2`,
+        )
+        .all(
+          mid,
+          related.parent,
+          mid,
+          JSON.stringify(inbound.references || []),
+        );
+      if (campaigns.length === 1) campaignId = campaigns[0].campaign_id;
+    }
+    if (
+      !linked &&
+      !campaignId &&
+      (!id || !/^inbox$/i.test(inbound.folder || "INBOX"))
+    )
+      return;
+    const skip =
+      inbound.telegramBackfill ||
+      inbound.ignoreTelegram ||
+      inbound.isJunkFolder ||
+      !["reply", "mail"].includes(inbound.type || "mail") ||
+      related?.kind === "warmup" ||
+      !inbound.from ||
+      /^(spam|junk|trash|deleted items|sent|drafts|спам|корзина|отправленные|черновики)$/i.test(
+        inbound.folder,
+      ) ||
+      this.db
+        .prepare("SELECT 1 FROM mailboxes WHERE email=? COLLATE NOCASE")
+        .get(inbound.from) ||
+      (id &&
+        /^<[^<>\s]+@[^<>\s]+>$/.test(inbound.messageId) &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM full_inbox_messages WHERE mailbox_id=? AND json_extract(metadata,'$.messageId')=? AND id<>? LIMIT 1",
+          )
+          .get(mid, inbound.messageId, id));
+    if (skip && !linked) return;
+    this.notify(
+      linked || campaignId ? "new_reply" : "inbox_incoming",
+      {
+        mailboxId: mid,
+        campaignId,
+        leadId: related?.lead_id,
+        email: related?.recipient || inbound.from,
+        subject: inbound.subject,
+        snippet: (inbound.text || "").slice(0, 300),
+        messageId: related?.id,
+      },
+      now,
+      {
+        skip,
+        telegramOnly: !linked,
+        threadId: id,
+        fromName: inbound.fromName,
+        snippet: inbound.text || inbound.html,
+      },
+    );
   }
   ingest(mid, inbound, now = Date.now(), options = {}) {
     return this.transaction(() => {
@@ -2092,20 +2455,29 @@ export class Store {
           original.scenario_pair,
           original.scenario_source_role,
         );
+      const received = this.message(id);
+      if (!received) return null;
+      if (!options.fullInboxId && !options.backfill)
+        this.notifyIncoming(mid, inbound, null, received, now);
       let bounceDiag = null;
+      let suppressed = false;
       if (kind === "bounce") {
         try {
           bounceDiag = analyzeDsnIncident({
             deliveryStatus: inbound.deliveryStatus || "",
             text: inbound.text || "",
             subject: inbound.subject || "",
-            recipient: original.recipient || "",
+            recipient: original.recipient.includes(",")
+              ? ""
+              : original.recipient,
             source: "dsn_bounce",
           });
           const mailbox = this.mailbox(mid);
           bounceDiag.enrichmentHints.domain =
             mailbox?.email?.split("@")[1]?.toLowerCase() || "";
           bounceDiag.enrichmentHints.dkimSelector = mailbox?.dkimSelector || "";
+          if (original.lead_id && bounceDiag.recommendedPolicy.suppressLead)
+            suppressed = this.suppressBounce(original, bounceDiag.recipient);
           this.diagnostics.record(
             {
               ...bounceDiag,
@@ -2132,12 +2504,7 @@ export class Store {
           this.db
             .prepare("UPDATE leads SET status='replied' WHERE id=?")
             .run(original.lead_id);
-        } else if (!bounceDiag || bounceDiag.recommendedPolicy.suppressLead) {
-          this.db
-            .prepare("UPDATE leads SET status='bounced' WHERE id=?")
-            .run(original.lead_id);
-          this.suppress(original.recipient, "bounce");
-        } else {
+        } else if (!suppressed) {
           // Policy/RBL/auth/soft/content rejection: keep recipient out of suppressions!
           // Ignore stale bounces if the sequence has already progressed past original.step.
           const currentLead = this.db
@@ -2165,7 +2532,10 @@ export class Store {
                 "UPDATE leads SET status='failed',preparation_error=?,failed_message_id=? WHERE id=?",
               )
               .run(
-                String(bounceDiag.summaryRu || "").slice(0, 500),
+                String(
+                  bounceDiag?.summaryRu ||
+                    "Не удалось определить причину отказа",
+                ).slice(0, 500),
                 original.id,
                 original.lead_id,
               );
@@ -2173,18 +2543,55 @@ export class Store {
         }
         this.completeCampaign(original.campaign_id);
       }
-      return this.message(id);
+      return received;
     });
   }
-  suppress(addr, reason = "unsubscribe") {
-    this.db
-      .prepare("INSERT OR IGNORE INTO suppressions VALUES(?,?)")
-      .run(email(addr), reason);
-    this.db
-      .prepare(
-        "UPDATE leads SET status='unsubscribed' WHERE email=? AND status IN ('pending','sending')",
-      )
-      .run(email(addr));
+  suppressBounce(message, recipient) {
+    // A DSN or SMTP response may name an address outside our envelope.
+    if (
+      !recipient ||
+      !message.recipient
+        .split(",")
+        .some((addr) => addr.trim().toLowerCase() === recipient)
+    )
+      return false;
+    return this.transaction(() => {
+      if (message.lead_id)
+        this.db
+          .prepare(
+            "UPDATE leads SET status='bounced' WHERE id=? AND email=? AND status!='unsubscribed'",
+          )
+          .run(message.lead_id, recipient);
+      this.suppress(recipient, "bounce");
+      return true;
+    });
+  }
+  checkSuppression(addr) {
+    const key = String(addr).trim().toLowerCase();
+    const row =
+      this.lookupSuppression.get(key) ||
+      this.lookupSuppression.get("@" + key.split("@").at(-1));
+    return row ? item(row) : null;
+  }
+  suppress(addr, reason = "unsubscribe", note = "") {
+    const entry = normalizeEntry(addr);
+    const explicit = reason === "manual" || arguments.length >= 3;
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO suppressions(email,reason,created,note) VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET reason=excluded.reason,note=excluded.note,created=CASE WHEN created>0 THEN created ELSE excluded.created END WHERE ? OR suppressions.created=0",
+        )
+        .run(entry, reason, Date.now(), note, Number(explicit));
+      const match = entry.startsWith("@")
+        ? "substr(email,instr(email,'@'))=?"
+        : "email=? COLLATE NOCASE";
+      this.db
+        .prepare(
+          "UPDATE leads SET status='unsubscribed' WHERE status IN ('pending','sending') AND " +
+            match,
+        )
+        .run(entry);
+    });
   }
   unsubscribe(token) {
     const m = this.db
@@ -2209,12 +2616,7 @@ export class Store {
       .map(({ token, ...m }) => m);
   }
   label(id, status) {
-    requireValue(
-      ["new", "interested", "closed", "not_interested", "auto"].includes(
-        status,
-      ),
-      "Статус диалога",
-    );
+    requireValue(chatStatuses.includes(status), "Статус диалога");
     this.db
       .prepare(
         "INSERT INTO thread_status VALUES(?,?) ON CONFLICT(lead_id) DO UPDATE SET status=excluded.status",
@@ -2230,9 +2632,7 @@ export class Store {
       const l = this.db.prepare("SELECT * FROM leads WHERE id=?").get(leadId);
       requireValue(l && l.mailbox_id, "Диалог не найден");
       requireValue(
-        !this.db
-          .prepare("SELECT 1 FROM suppressions WHERE email=?")
-          .get(l.email),
+        !this.checkSuppression(l.email),
         "Адрес отписан или заблокирован",
       );
       requireValue(
@@ -2392,7 +2792,23 @@ export class Store {
         .prepare("INSERT OR IGNORE INTO events VALUES(?,?,'open',?)")
         .run(randomUUID(), m.id, now);
   }
-  warmup(id, input, now = Date.now()) {
+  warmupPlacementSummary(id, since, now) {
+    const rows = this.db
+      .prepare(
+        `SELECT message_id,placement,rescued_at FROM warmup_placement WHERE mailbox_id=? AND observed_at BETWEEN ? AND ? ORDER BY observed_at,rowid`,
+      )
+      .all(id, since, now);
+    const first = new Map();
+    let rescued = 0;
+    for (const row of rows) {
+      if (row.rescued_at) rescued++;
+      if (row.placement !== "unknown" && !first.has(row.message_id))
+        first.set(row.message_id, row.placement);
+    }
+    const inbox = [...first.values()].filter((p) => p === "inbox").length;
+    return { total: first.size, inbox, rescued };
+  }
+  warmup(id, input, now = Date.now(), { preserveCredit = false } = {}) {
     return this.transaction(() => {
       const m = this.mailbox(id);
       const enabled = !!input.enabled;
@@ -2454,7 +2870,9 @@ export class Store {
         pausedAt,
         mode,
         providers,
-        planCredit: Math.max(m.warmup.planCredit || 0, oldCredit),
+        planCredit: preserveCredit
+          ? m.warmup.planCredit
+          : Math.max(m.warmup.planCredit || 0, oldCredit),
       };
       requireValue(
         !w.enabled || (w.consent && m.verified),

@@ -78,10 +78,11 @@ function renderCompose(draft, senderOptions, escape) {
     <label class="reply-row"><span>Отправитель</span><select name="mailboxId" required>${senderOptions}</select></label>
     ${recipientRows(draft, escape)}
     <label class="reply-row"><span>Тема</span><input name="subject" value="${escape(draft.subject)}" maxlength="998"></label>
-    <div class="reply-body compose-body-wrap"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${bodyLabel}" placeholder="Текст письма">${escape(draft.body)}</textarea><aside class="compose-score-dock" data-deliverability aria-live="polite" aria-label="Оценка доставляемости письма"></aside></div>
+    <div class="reply-body"><input type="hidden" name="format" value="${escape(draft.format)}"><textarea name="body" aria-label="${bodyLabel}" placeholder="Текст письма">${escape(draft.body)}</textarea></div>
+    <aside class="compose-score-dock" data-deliverability aria-live="polite" aria-label="Оценка доставляемости письма"></aside>
     ${draft.forwardFiles?.length ? `<fieldset class="forward-files"><legend>Переслать вложения</legend>${draft.forwardFiles.map((f) => `<label><input type="checkbox" data-forward-file value="${escape(f.id)}" ${draft.forwardAttachmentIds?.includes(f.id) ? "checked" : ""}>${escape(f.name)}</label>`).join("")}</fieldset>` : ""}<div data-attachments></div><div data-send-status role="status"></div>
     <div class="mail-schedule" data-schedule-panel hidden>
-      <label>Дата и время отправки<input type="datetime-local" data-send-time></label>
+      <label>Дата и время отправки<input type="datetime-local" data-send-time disabled></label>
       <div><button type="button" data-tomorrow>Завтра в 09:00</button><button type="button" data-now>Убрать время</button></div>
       <small data-zone></small>
     </div>
@@ -89,6 +90,8 @@ function renderCompose(draft, senderOptions, escape) {
       <button type="button" data-clock title="Отложить отправку" aria-label="Отложить отправку" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></button>
       <input type="file" multiple data-files hidden>
       <button type="button" data-attach title="Прикрепить файл" aria-label="Прикрепить файл"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 7-7a2 2 0 0 0-3-3l-8 8a5 5 0 0 0 7 7l9-9M8 14l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+      <button type="button" data-snippets-btn popovertarget="snippet-picker">Шаблоны</button>
+      <div popover id="snippet-picker"></div>
       ${draft.replyToId ? '<small class="hint" role="status" data-draft-status></small>' : ""}
       <button type="button" data-save ${draft.replyToId ? "hidden" : ""}>${draft.replyToId ? "Повторить сохранение" : "Сохранить черновик"}</button><button type="button" data-delete ${draft.draftId ? "" : "hidden"}>Удалить черновик</button>
     </footer></form>`;
@@ -221,6 +224,7 @@ function bindCompose(form, { api, notice, recipients, locked, scheduledAt }) {
   attach.onclick = () => form.querySelector("[data-files]").click();
   const refresh = () => {
     if (!form.isConnected) return;
+    time.disabled = locked() || panel.hidden;
     form.querySelector("[data-send]").disabled =
       locked() ||
       imageBusy ||
@@ -285,6 +289,13 @@ function bindCompose(form, { api, notice, recipients, locked, scheduledAt }) {
 
 const MAX_ATTACHMENTS = 8 * 1024 * 1024;
 
+function recipientTone(r) {
+  if (r.blacklistState === "blocked") return "error";
+  if (r.status === "dns_unavailable") return "neutral";
+  if (r.status === "implicit_mx" || r.blacklistState === "risk") return "warn";
+  return r.engaged ? "good" : "neutral";
+}
+
 export function renderDeliverabilityWidget(
   result,
   { expanded = false, loading = false, error = "", escape } = {},
@@ -302,9 +313,10 @@ export function renderDeliverabilityWidget(
       <div class="compose-score-bar">
         <span class="compose-score-pill">!</span>
         <div class="compose-score-summary">
-          <strong>Скоринг недоступен</strong>
+          <strong>Оценка недоступна</strong>
           <small>${e(error)}</small>
         </div>
+        <button type="button" data-score-retry>Повторить</button>
       </div>
     </div>`;
   }
@@ -341,7 +353,15 @@ export function renderDeliverabilityWidget(
   const factors = result?.factors || [];
   const sender = result?.sender;
 
-  return `<div class="compose-score-card tone-${e(tone)}${expanded ? " is-expanded" : ""}">
+  return `<div class="compose-score-card tone-${e(tone)}">
+    <button type="button" class="compose-score-bar" data-score-toggle aria-expanded="${Boolean(expanded)}">
+      <span class="compose-score-pill${loading ? " is-loading" : ""}">${e(scoreText)}</span>
+      <span class="compose-score-summary">
+        <strong>${e(mainTitle)}</strong>
+        <small class="status-${e(blacklistTone)}">${e(blacklist.label)}</small>
+      </span>
+      <svg class="compose-score-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m3 6 5 5 5-5"/></svg>
+    </button>
     ${
       expanded
         ? `<div class="compose-score-details" data-score-details>
@@ -356,14 +376,7 @@ export function renderDeliverabilityWidget(
                 recipients.length
                   ? `<ul class="compose-score-recipients">${recipients
                       .map((r) => {
-                        const rTone =
-                          r.blacklistState === "blocked"
-                            ? "error"
-                            : r.blacklistState === "risk"
-                              ? "warn"
-                              : r.engaged
-                                ? "good"
-                                : "neutral";
+                        const rTone = recipientTone(r);
                         return `<li><div><span class="compose-score-email">${e(r.email)}</span>${r.provider ? `<small>${e(r.provider)}</small>` : ""}</div><span class="compose-score-tag tag-${rTone}">${e(r.badge)}</span></li>`;
                       })
                       .join("")}</ul>`
@@ -396,17 +409,25 @@ export function renderDeliverabilityWidget(
           </div>`
         : ""
     }
-    <button type="button" class="compose-score-bar" data-score-toggle aria-expanded="${expanded ? "true" : "false"}">
-      <span class="compose-score-pill${loading ? " is-loading" : ""}">${e(scoreText)}</span>
-      <span class="compose-score-summary">
-        <strong>${e(mainTitle)}</strong>
-        <small class="status-${e(blacklistTone)}">${e(blacklist.label)}</small>
-      </span>
-      <span class="compose-score-chevron" aria-hidden="true">${expanded ? "▾" : "▴"}</span>
-    </button>
   </div>`;
 }
 
+export function externalContact(message, contact, mailboxes) {
+  const own = new Set(mailboxes.map((m) => m.email?.toLowerCase()));
+  const candidates = [
+    contact,
+    message.direction === "out" ? message.to : message.from,
+  ].flat();
+  for (const value of candidates) {
+    const address = String(value || "")
+      .trim()
+      .toLowerCase();
+    const email = address.match(/<([^>]+)>/)?.[1] || address;
+    if (/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(email) && !own.has(email))
+      return email;
+  }
+  return "";
+}
 export function parseRecipients(value) {
   return [
     ...new Set(
@@ -586,6 +607,8 @@ function bindPaneWidths(workspace) {
 const statuses = {
   new: "Лид",
   interested: "Интересно",
+  call: "Созвон",
+  later: "Позже",
   closed: "Закрыто",
   not_interested: "Не интересно",
   auto: "Автоответ",
@@ -604,7 +627,11 @@ const folderViews = {
 
 const fileClip =
   '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2"/></svg>';
-function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
+const noteMarker = `<svg class="note-marker" role="img" aria-label="Есть заметка" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2h12v8l-4 4H2zM10 14v-4h4M5 6h6M5 9h3"/></svg>`;
+export function mailListRow(
+  m,
+  { chat, selected, labels, campaigns, escape: e },
+) {
   const address =
     m.participant || m.from || m.to?.join(", ") || m.contact || "";
   const name =
@@ -644,13 +671,14 @@ function mailListRow(m, { chat, selected, labels, campaigns, escape: e }) {
         .filter(Boolean)
         .join(" · ");
   return `<button type="button" class="thread-button chat-card mail-list-row ${unread ? "full-mail-unread" : ""}" data-message="${e(m.id)}" aria-current="${selected}">
-    <span class="mail-list-sender" title="${e(address)}">${e(name || "Без адреса")}</span>
+    <span class="mail-list-sender" title="${e(address)}">${chat && m.hasNote ? noteMarker : ""}${e(name || "Без адреса")}</span>
     <time class="mail-list-date" title="${e(date.toLocaleString("ru-RU"))}">${e(stamp)}</time>
     <span class="mail-list-copy"><strong>${m.starred ? "★ " : ""}${e(m.subject || "Без темы")}</strong>${snippet ? `<span class="mail-list-snippet">${ownReply ? "Вы: " : ""}${e(snippet)}</span>` : ""}</span>
     ${m.unreadCount ? `<span class="chat-unread-count" aria-label="Непрочитанных сообщений: ${e(m.unreadCount)}">${e(m.unreadCount)}</span>` : ""}
     ${files.length ? `<span class="mail-list-files" title="${e(files.join(", "))}">${fileClip}<span>${e(files[0])}</span>${files.length > 1 ? `<b>+${files.length - 1}</b>` : ""}</span>` : ""}
     ${chat && m.status !== "new" ? `<small class="chat-row-status"><i class="chat-dot tone-${e(m.status)}"></i>${e(statuses[m.status] || m.status)}</small>` : ""}
     ${metadata ? `<small class="mail-list-meta" title="${e(metadata)}">${e(metadata)}</small>` : ""}
+    ${m.status === "scheduled" && m.error ? `<small class="mail-list-warning" title="${e(m.error)}">${e(m.error)}</small>` : ""}
   </button>`;
 }
 
@@ -660,20 +688,26 @@ function inboxFrame(e, opts, mailboxes, campaigns, view) {
   const viewButton = ([key, title]) =>
     `<button type="button" data-view="${key}" aria-pressed="${key === view}">${title}${Object.hasOwn(chatViews, key) ? ` <span data-count="${key}" title="Непрочитанные диалоги">0</span>` : ""}</button>`;
   return `<div class="full-inbox chat-workspace">
-    <aside class="chat-filters" id="inbox-filters"><h1>Инбокс</h1>
-      <label class="mailbox-scope">Почтовый ящик<select data-filter="mailboxId">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label>
-      <nav class="chat-folders inbox-navigation" aria-label="Разделы инбокса">
+    <aside class="chat-filters" id="inbox-filters">
+      <div class="chat-scope"><h1>Инбокс</h1>
+        <label class="mailbox-scope"><span>Почтовый ящик</span><select data-filter="mailboxId" aria-label="Почтовый ящик">${opts([["", "Все ящики"], ...mailboxes.map((m) => [m.id, m.email])], "")}</select></label>
+      </div>
+      <button class="primary" data-new>Написать письмо</button>
+      <button type="button" class="chat-disclosure" data-view-toggle aria-expanded="false" aria-controls="inbox-views" title="Выбрать раздел инбокса"><span data-view-label>${chatViews[view] || folderViews[view]}</span></button>
+      <button type="button" class="chat-disclosure" data-filters-toggle aria-expanded="false" aria-controls="inbox-secondary">Фильтры<span data-filter-count></span></button>
+      <nav class="chat-folders inbox-navigation" id="inbox-views" aria-label="Разделы инбокса">
         <div class="inbox-view-group">${Object.entries(chatViews).map(viewButton).join("")}</div>
         <div class="inbox-view-group">${Object.entries(folderViews).map(viewButton).join("")}</div>
       </nav>
+      <div id="inbox-secondary">
       <section class="chat-status-filters" aria-label="Фильтр по статусу"><h2>Статус</h2>
-      ${["interested", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
+      ${["interested", "call", "later", "closed", "not_interested", "auto", "unread"].map((key) => `<button data-status-filter="${key}" aria-pressed="false"><i class="chat-dot tone-${key}" aria-hidden="true"></i>${statuses[key] || "Непрочитанные"}</button>`).join("")}</section>
       <div data-chat-choices>${chatFilter(
         "chatCampaign",
-        "Рассылка",
+        "Кампания",
         campaigns.map((c) => [c.id, c.name]),
       )}</div>
-      <div data-archive-choices hidden><label>Рассылка<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label>
+      <div data-archive-choices hidden><label>Кампания<select data-filter="campaign">${opts([["", "Все кампании"], ...campaigns.map((c) => [c.id, c.name])], "")}</select></label>
       </div><div data-extra-filters hidden><label>Папка<select data-filter="folder"><option value="">Все папки</option></select></label><label>Тип<select data-filter="kind">${opts(
         [
           ["", "Все типы"],
@@ -685,9 +719,10 @@ function inboxFrame(e, opts, mailboxes, campaigns, view) {
         ],
         "",
       )}</select></label></div>
-      <button class="primary" data-new>Написать письмо</button><div data-warnings role="status"></div></aside>
+      </div><div data-warnings role="status"></div></aside>
     <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-filters" aria-label="Ширина панели фильтров" title="Изменить ширину панели фильтров"></div>
     <section id="inbox-directory" class="full-mail-list chat-directory" aria-label="Список переписок"><div class="chat-tools"><div class="chat-switch"><h2 data-list-title>Все переписки</h2><button data-refresh class="chat-refresh" title="Обновить" aria-label="Обновить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 12a8 8 0 0 0-2-5"/></svg></button></div>
+      <div data-warm hidden>Все тёплые сейчас <a href="#inbox">Сбросить фильтр</a></div>
       <form data-search role="search"><input name="search" type="search" aria-label="Поиск по перепискам" placeholder="Поиск"></form></div>
       <div data-list></div><div class="chat-pages" data-pages></div></section>
     <div class="chat-divider" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="inbox-directory" aria-label="Ширина списка переписок" title="Изменить ширину списка переписок"></div>
@@ -740,6 +775,255 @@ export function renderInboxSkeleton(host) {
   }
 }
 
+function bindSnippets(form, editor, api, e, notice) {
+  const trigger = form.querySelector("[data-snippets-btn]");
+  const picker = form.querySelector("#snippet-picker");
+  const score = form.querySelector("[data-deliverability]");
+  let revision = 0;
+  picker.onkeydown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      picker.hidePopover();
+      trigger.focus({ preventScroll: true });
+    } else if (
+      event.key === "Enter" &&
+      event.target.matches("input") &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+      picker.querySelector("[data-insert-snippet]")?.click();
+    }
+  };
+  picker.ontoggle = async (event) => {
+    const request = ++revision;
+    if (event.newState === "closed") return;
+    picker.innerHTML = '<p role="status">Загружаем шаблоны…</p>';
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      const above = score.getBoundingClientRect().top - 8;
+      const below = innerHeight - rect.bottom - 8;
+      const up = above >= Math.min(330, below);
+      Object.assign(picker.style, {
+        left:
+          Math.max(
+            8,
+            Math.min(innerWidth - picker.offsetWidth - 8, rect.left),
+          ) + "px",
+        top: up ? "auto" : rect.bottom + 6 + "px",
+        bottom: up ? innerHeight - above + "px" : "auto",
+        maxHeight: Math.max(100, (up ? above : below) - 10) + "px",
+      });
+    };
+    place();
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    window.addEventListener("resize", place, options);
+    document.addEventListener("scroll", place, { ...options, capture: true });
+    picker.addEventListener("beforetoggle", () => controller.abort(), {
+      once: true,
+    });
+    try {
+      const { items } = await api("/snippets");
+      if (
+        request !== revision ||
+        !form.isConnected ||
+        !picker.matches(":popover-open")
+      )
+        return;
+      picker.innerHTML = `<input type="search" aria-label="Поиск шаблонов" placeholder="Название, метка или текст">
+        <div class="snippet-items"></div>
+        <button type="button" data-manage>${items.length ? "Управление шаблонами" : "+ Создать первый шаблон"}</button>`;
+      const search = picker.querySelector("input");
+      const list = picker.querySelector(".snippet-items");
+      search.oninput = () => {
+        const query = search.value.trim().toLowerCase();
+        const matches = items.filter((item) =>
+          [item.title, item.shortcut, item.body]
+            .join(" ")
+            .toLowerCase()
+            .includes(query),
+        );
+        list.innerHTML =
+          matches
+            .map(
+              (item, i) =>
+                `<button type="button" data-insert-snippet="${i}"><strong>${e(item.title)}</strong><small>${e(item.body.slice(0, 120))}</small></button>`,
+            )
+            .join("") ||
+          `<p class="hint">${items.length ? "Шаблоны не найдены" : "Пока нет шаблонов"}</p>`;
+        list.onclick = (event) => {
+          const button = event.target.closest("[data-insert-snippet]");
+          if (!button || trigger.disabled) return;
+          picker.hidePopover();
+          editor.insertText(matches[button.dataset.insertSnippet].body);
+          editor.focus();
+        };
+      };
+      search.oninput();
+      search.focus({ preventScroll: true });
+      picker.querySelector("[data-manage]").onclick = () => {
+        picker.hidePopover();
+        trigger.focus({ preventScroll: true });
+        manageSnippets(form, items, api, e);
+      };
+    } catch (error) {
+      if (request === revision && form.isConnected) {
+        picker.hidePopover();
+        notice(error.message, "error");
+      }
+    }
+  };
+}
+
+function manageSnippets(compose, items, api, e) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "snippet-dialog";
+  dialog.setAttribute("aria-labelledby", "snippet-heading");
+  dialog.setAttribute("closedby", "any");
+  dialog.innerHTML = `<header><h2 id="snippet-heading">Управление шаблонами</h2><button type="button" aria-label="Закрыть">×</button></header>
+  <div class="snippet-items"></div>
+  <form>
+    <h3>Новый шаблон</h3>
+    <label>Название<input name="title" required autofocus></label>
+    <label>Короткая метка (необязательно)<input name="shortcut"></label>
+    <label>Текст шаблона<textarea name="body" required rows="4"></textarea></label>
+    <p role="status"></p>
+    <button class="primary">Сохранить</button> <button type="button" hidden>Отмена</button>
+  </form>`;
+  compose.after(dialog);
+  const form = dialog.querySelector("form");
+  const list = dialog.querySelector(".snippet-items");
+  const cancel = form.querySelector('[type="button"]');
+  const status = form.querySelector('[role="status"]');
+  const fields = form.elements;
+  let editing = null;
+  function edit(item) {
+    editing = item;
+    status.textContent = "";
+    form.querySelector("h3").textContent = item
+      ? "Изменить шаблон"
+      : "Новый шаблон";
+    cancel.hidden = !item;
+    for (const key of ["title", "shortcut", "body"])
+      fields[key].value = item?.[key] ?? "";
+    fields.title.focus();
+  }
+  function draw() {
+    list.innerHTML = items
+      .map(
+        (item, i) =>
+          `<div data-index="${i}"><strong>${e(item.title)}</strong><button type="button">Изменить</button><button type="button" class="danger">Удалить</button></div>`,
+      )
+      .join("");
+  }
+  async function submit(action) {
+    if (dialog.inert) return;
+    dialog.inert = true;
+    status.textContent = "Сохраняем…";
+    try {
+      const message = await action();
+      draw();
+      dialog.inert = false;
+      edit(null);
+      status.textContent = message;
+    } catch (error) {
+      dialog.inert = false;
+      status.textContent = error.message;
+    }
+  }
+  const path = (item) => "/snippets/" + encodeURIComponent(item.id);
+  list.onclick = (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const item = items[button.parentElement.dataset.index];
+    if (!button.matches(".danger")) return edit(item);
+    if (confirm(`Удалить шаблон «${item.title}»?`))
+      submit(async () => {
+        const result = await api(path(item), undefined, "DELETE");
+        if (!result.removed) throw new Error("Не удалось удалить шаблон");
+        items.splice(items.indexOf(item), 1);
+        return "Шаблон удалён";
+      });
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const data = {
+      title: fields.title.value.trim(),
+      shortcut: fields.shortcut.value.trim(),
+      body: fields.body.value,
+    };
+    if (!data.title || !data.body.trim()) {
+      status.textContent = "Введите название и текст шаблона";
+      return;
+    }
+    submit(async () => {
+      const { item } = editing
+        ? await api(path(editing), data, "PUT")
+        : await api("/snippets", data);
+      if (editing) items.splice(items.indexOf(editing), 1, item);
+      else items.unshift(item);
+      return "Шаблон сохранён";
+    });
+  };
+  cancel.onclick = () => edit(null);
+  dialog.querySelector("header button").onclick = () => dialog.close();
+  dialog.onkeydown = (event) => {
+    if (event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      dialog.close();
+    }
+  };
+  dialog.onclose = () => dialog.remove();
+  draw();
+  dialog.showModal();
+}
+
+function bindNote(host, conversation, path, api, notice, escape, updated) {
+  let note = conversation.note ?? conversation.chat?.note ?? "";
+  function show(focus = false) {
+    host.innerHTML = `${note ? `<span>${escape(note)}</span>` : ""}<button type="button">${note ? "Изменить" : "+ Добавить заметку"}</button>`;
+    const button = host.querySelector("button");
+    button.onclick = edit;
+    if (focus) button.focus();
+  }
+  function edit() {
+    host.innerHTML = `<form><textarea rows="2" aria-label="Заметка по переписке">${escape(note)}</textarea><button class="primary">Сохранить</button><button type="button">Отмена</button></form>`;
+    const form = host.querySelector("form");
+    const area = form.querySelector("textarea");
+    area.focus();
+    form.querySelector('[type="button"]').onclick = () => show(true);
+    form.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!area.disabled) show(true);
+      }
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (area.disabled) return;
+      for (const control of form.elements) control.disabled = true;
+      try {
+        const result = await api(
+          path + "/note",
+          { note: area.value.trim() },
+          "PUT",
+        );
+        if (!result.ok) throw new Error("Не удалось сохранить заметку");
+        note = result.note;
+        updated(Boolean(note));
+        if (host.isConnected) {
+          show(true);
+          notice(note ? "Заметка сохранена" : "Заметка удалена");
+        }
+      } catch (error) {
+        for (const control of form.elements) control.disabled = false;
+        if (host.isConnected) notice(error.message, "error");
+      }
+    };
+  }
+  show();
+}
+
 export async function mountFullInbox({
   api,
   root,
@@ -747,6 +1031,8 @@ export async function mountFullInbox({
   campaigns = [],
   openCampaign,
   restoreMessage,
+  initialThreadId,
+  initialStatus = "",
   escape,
   date,
   notice,
@@ -764,6 +1050,18 @@ export async function mountFullInbox({
     page: 1,
     pageSize: 50,
   };
+  let legacyChats = false;
+  async function loadChats(query) {
+    if (!legacyChats) {
+      try {
+        return await api("/mailbox/conversations?" + query);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        legacyChats = true;
+      }
+    }
+    return api("/mailbox/chats?" + query);
+  }
   let folders = [],
     loadVersion = 0,
     detailVersion = 0,
@@ -804,6 +1102,31 @@ export async function mountFullInbox({
   bindPaneWidths(find(".chat-workspace"));
   const list = find("[data-list]"),
     detail = find("[data-detail]");
+  const viewToggle = find("[data-view-toggle]");
+  const filtersToggle = find("[data-filters-toggle]");
+  function togglePanel(open) {
+    for (const button of [viewToggle, filtersToggle])
+      button.setAttribute("aria-expanded", String(button === open));
+  }
+  for (const button of [viewToggle, filtersToggle]) {
+    button.onclick = () =>
+      togglePanel(
+        button.getAttribute("aria-expanded") === "true" ? null : button,
+      );
+  }
+  function updateFilterCount() {
+    const count = isChat()
+      ? root.querySelectorAll(
+          '[data-status-filter][aria-pressed="true"], [data-choice] input:checked',
+        ).length
+      : [
+          state.campaign,
+          state.kind,
+          state.view === "inbox" && state.folder,
+        ].filter(Boolean).length;
+    filtersToggle.hidden = ["drafts", "scheduled"].includes(state.view);
+    find("[data-filter-count]").textContent = count ? String(count) : "";
+  }
 
   let loadingList = false;
   let previousChats = "",
@@ -834,9 +1157,15 @@ export async function mountFullInbox({
     const version = ++loadVersion;
     const chatMode = isChat();
     list.dataset.archive = String(!chatMode);
-    find("[data-list-title]").textContent = (
-      chatMode ? chatViews : folderViews
-    )[state.view];
+    const title = (chatMode ? chatViews : folderViews)[state.view];
+    find("[data-warm]").hidden =
+      !initialStatus ||
+      !chatMode ||
+      state.status !== "interested,call" ||
+      !!state.unread;
+    find("[data-list-title]").textContent = title;
+    find("[data-view-label]").textContent = title;
+    updateFilterCount();
     find(".chat-status-filters").hidden = !chatMode;
     find("[data-chat-choices]").hidden = !chatMode;
     find("[data-archive-choices]").hidden =
@@ -844,7 +1173,12 @@ export async function mountFullInbox({
     find("[data-extra-filters]").hidden = !["sent", "inbox"].includes(
       state.view,
     );
-    const query = new URLSearchParams(state).toString();
+    const params = new URLSearchParams(state);
+    if (state.view === "scheduled") {
+      params.delete("campaign");
+      params.delete("kind");
+    }
+    const query = params.toString();
     const changing = !background && (displayedQuery !== query || list.inert);
     const ready = changing
       ? waitForPane(list, "inbox-messages", () => version === loadVersion)
@@ -854,9 +1188,9 @@ export async function mountFullInbox({
       find("[data-refresh]").setAttribute("aria-busy", "true");
     }
     try {
-      const result = await api(
-        (isChat() ? "/mailbox/chats?" : "/mailbox/messages?") + query,
-      );
+      const result = isChat()
+        ? await loadChats(query)
+        : await api("/mailbox/messages?" + query);
       if (version !== loadVersion || !root.isConnected) return;
       const snapshot = JSON.stringify(result);
       if (!changing && displayedQuery === query && snapshot === previousChats)
@@ -980,8 +1314,21 @@ export async function mountFullInbox({
   let closeCurrentCompose = () => {};
   let saveBeforeLeaving = async () => true;
   let selectedMessageId = null;
-  async function showMessage(id, autoMarkRead = true, draft = null) {
+  function unavailableThread() {
+    find(".chat-workspace").classList.add("chat-open");
+    detail.innerHTML =
+      '<div class="empty"><h2 role="alert">Переписка недоступна</h2><a href="#inbox">Вернуться к списку</a></div>';
+  }
+  async function showMessage(
+    id,
+    autoMarkRead = true,
+    draft = null,
+    linked = false,
+  ) {
     const version = ++detailVersion;
+    const threadPath = "/mailbox/conversations/" + encodeURIComponent(id);
+    const legacyPath =
+      "/mailbox/messages/" + encodeURIComponent(id) + "/conversation";
     if (composeInline && compose) {
       if (compose.locked) {
         notice("Дождитесь завершения отправки или сохранения.");
@@ -1034,7 +1381,13 @@ export async function mountFullInbox({
             )
             .join("")}</p>
           <p><strong>Запланировано на ${e(date(m.scheduledAt))}</strong></p>
-          ${m.scheduledAt <= Date.now() ? "<p>Ожидает обработки. Отправка учитывает подключение и лимит ящика.</p>" : ""}
+          ${
+            m.error
+              ? `<p class="alert" role="alert">${e(m.error)}</p>`
+              : m.scheduledAt <= Date.now()
+                ? "<p>Ожидает обработки. Отправка учитывает подключение и лимит ящика.</p>"
+                : ""
+          }
           <div data-preview></div><div class="full-mail-files">${(m.attachments || []).map((f) => `<a href="/api/mailbox/attachments/${encodeURIComponent(f.id)}" download>${e(f.name)}</a>`).join(" ")}</div>
           <button type="button" data-cancel-schedule>Отменить и вернуть в черновики</button></article>`;
         renderMessageBody(detail.querySelector("[data-preview]"), m);
@@ -1058,7 +1411,7 @@ export async function mountFullInbox({
         return;
       }
       conversation = await api(
-        `/mailbox/messages/${encodeURIComponent(id)}/conversation${state.mailboxId && !draft ? "?mailboxId=" + encodeURIComponent(state.mailboxId) : ""}`,
+        `${legacyChats ? legacyPath : threadPath}${state.mailboxId && !draft ? "?mailboxId=" + encodeURIComponent(state.mailboxId) : ""}`,
       );
       // Older servers expose drafts through the standalone collection.
       if (!conversation.replyDrafts) {
@@ -1070,6 +1423,7 @@ export async function mountFullInbox({
     } catch (err) {
       if (version !== detailVersion || !root.isConnected) return;
       find(".chat-workspace").classList.add("chat-open");
+      if (linked) return unavailableThread();
       detail.innerHTML =
         '<p role="alert">Не удалось загрузить переписку.</p><button data-retry-thread>Повторить</button>';
       detail.querySelector("[data-retry-thread]").onclick = run(() =>
@@ -1107,6 +1461,7 @@ export async function mountFullInbox({
     }
     const m = turns.find((item) => item.id === id);
     if (!m) {
+      if (linked) return unavailableThread();
       find(".chat-workspace").classList.add("chat-open");
       detail.textContent = "Письмо не найдено";
       return;
@@ -1114,13 +1469,35 @@ export async function mountFullInbox({
     const outgoing = m.direction === "out";
     const detached = mailboxes.find((b) => b.id === m.mailboxId)?.detached;
     const chat = conversation.chat;
+    const contact = externalContact(m, chat?.contact, mailboxes);
+    const domain = contact.slice(contact.lastIndexOf("@"));
+    const suppression = contact
+      ? `<button class="stop-trigger" popovertarget="stop-menu" ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В стоп-листе" : "В стоп-лист"}</button><div popover id="stop-menu"><button value="${e(contact)}">Заблокировать адрес (${e(contact)})</button><button value="${e(domain)}">Заблокировать весь домен (${e(domain)})</button></div>`
+      : "";
     const campaign = campaigns.find((c) => c.id === chat?.campaignId);
     detail.querySelector(".thread-measuring")?.remove();
     detail.insertAdjacentHTML(
       "beforeend",
-      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label><details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button><button data-block ${chat?.blocked ? "disabled" : ""}>${chat?.blocked ? "В чёрном списке" : "Добавить в чёрный список"}</button></div></details></header>${m.status === "unknown" ? '<div class="alert">Результат SMTP неизвестен. Проверьте отправку у почтового провайдера. Автоматического повтора нет.</div>' : ""}${m.sentCopyError ? `<div class="alert">Письмо отправлено, но копия в папке отправленных не сохранена: ${e(m.sentCopyError)}</div>` : ""}<details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
+      `<article class="panel chat-thread thread-measuring" inert><button type="button" class="full-mail-back" data-list-back>К списку писем</button><header class="chat-header"><span class="chat-avatar" aria-hidden="true">${e((chat?.contact || m.from || "П").slice(0, 2).toUpperCase())}</span><div class="chat-person"><strong>${e(chat?.contact || m.from || m.subject)}</strong>${campaign ? `<button data-open-campaign>${e(campaign.name)}</button>` : ""}</div><label class="chat-label"><select data-chat-label aria-label="Статус диалога">${opts(Object.entries(statuses), chat?.status || "new")}</select></label>${suppression}<details class="chat-more"><summary title="Действия с перепиской" aria-label="Действия с перепиской">•••</summary><div><button data-chat-unread>Пометить как непрочитанное</button></div></details></header><section class="chat-note"></section><details class="full-mail-message-actions" ${isChat() ? "hidden" : ""}><summary>Действия с выбранным письмом</summary><div class="actions"><button data-mail-action="${m.read ? "unread" : "read"}">${m.read ? "Отметить непрочитанным" : "Отметить прочитанным"}</button><button data-mail-action="${m.starred ? "unstar" : "star"}">${m.starred ? "Убрать звезду" : "Отметить звездой"}</button>${!outgoing ? '<button data-mail-action="archive">В архив</button><button data-mail-action="spam">В спам</button><button data-mail-action="trash">В корзину</button>' : ""}</div></details><div data-body></div></article>`,
     );
     const thread = detail.lastElementChild;
+    if (!legacyChats)
+      bindNote(
+        thread.querySelector(".chat-note"),
+        conversation,
+        threadPath,
+        api,
+        notice,
+        e,
+        (present) => {
+          const sender = list.querySelector(
+            `[data-message="${CSS.escape(chat?.id || id)}"] .mail-list-sender`,
+          );
+          sender?.querySelector(".note-marker")?.remove();
+          if (present && isChat())
+            sender?.insertAdjacentHTML("afterbegin", noteMarker);
+        },
+      );
     thread.querySelector("[data-list-back]").onclick = () => {
       find(".chat-workspace").classList.remove("chat-open");
       find(".full-mail-list").scrollIntoView({ block: "start" });
@@ -1139,12 +1516,6 @@ export async function mountFullInbox({
       thread.prepend(hint);
     }
     const body = thread.querySelector("[data-body]");
-    if (m.deliveryWarning) {
-      const warning = document.createElement("div");
-      warning.className = "alert";
-      warning.textContent = "Частичная отправка: " + m.deliveryWarning;
-      body.before(warning);
-    }
     const renderTurnDiagnostic = (diag) => {
       if (!diag) return "";
       const sev =
@@ -1337,7 +1708,7 @@ export async function mountFullInbox({
       ? turns.findIndex(
           (turn) => turn.id === (draft.replyToId || draft.forwardId),
         )
-      : isChat()
+      : isChat() && !linked
         ? turns.length - 1
         : turns.indexOf(m);
     const target =
@@ -1389,36 +1760,54 @@ export async function mountFullInbox({
           : box.bottom - pane.bottom;
       editor?.focus({ preventScroll: true });
     }
-    const threadPath =
-      "/mailbox/messages/" + encodeURIComponent(id) + "/conversation";
     const select = detail.querySelector("[data-chat-label]");
     select.onchange = run(async () => {
       select.disabled = true;
       try {
-        await api(threadPath, { action: "status", status: select.value });
-        chat.status = select.value;
+        await api(legacyChats ? legacyPath : threadPath, {
+          action: "status",
+          status: select.value,
+        });
+        if (chat) chat.status = select.value;
         if (root.isConnected && version === detailVersion) await reload();
       } catch (err) {
-        select.value = chat.status;
+        select.value = chat?.status || "new";
         throw err;
       } finally {
         select.disabled = false;
       }
     });
-    const block = detail.querySelector("[data-block]");
-    block.onclick = run(async () => {
-      if (
-        !confirm(
-          `Добавить ${chat.contact} в чёрный список? Кампании прекратят отправку на этот адрес.`,
-        )
-      )
-        return;
-      await api(threadPath, { action: "block" });
-      block.disabled = true;
-      block.textContent = "В чёрном списке";
-      block.closest("details").open = false;
-      notice("Адрес добавлен в чёрный список");
-    });
+
+    const menu = detail.querySelector("#stop-menu");
+    if (menu) {
+      const trigger = detail.querySelector(".stop-trigger");
+      menu.onbeforetoggle = (event) => {
+        if (event.newState !== "open") return;
+        const rect = trigger.getBoundingClientRect();
+        menu.style.top =
+          Math.min(rect.bottom + 6, window.innerHeight / 2) + "px";
+        menu.style.right = Math.max(12, window.innerWidth - rect.right) + "px";
+      };
+      menu.onclick = run(async (event) => {
+        const entry = event.target.closest("button")?.value;
+        if (!entry) return;
+        menu.hidePopover();
+        trigger.disabled = true;
+        try {
+          const result = await api("/suppressions", {
+            entry,
+            reason: "manual",
+          });
+          if (!result.ok || result.invalid.length)
+            throw new Error("Не удалось добавить " + entry);
+          trigger.textContent = "В стоп-листе";
+          notice(entry + " в стоп-листе", "success");
+        } catch (err) {
+          trigger.disabled = false;
+          throw err;
+        }
+      });
+    }
     const unreadButton = detail.querySelector("[data-chat-unread]");
     const latestIncoming = turns.filter((t) => t.direction === "in").at(-1);
     unreadButton.disabled = !latestIncoming;
@@ -1545,6 +1934,7 @@ export async function mountFullInbox({
       locked: () => editing.locked,
       scheduledAt: editing.scheduledAt,
     });
+    bindSnippets(form, reply.editor, api, e, notice);
     const read = () => {
       for (const name of ["mailboxId", "subject", "body", "format"])
         editing[name] = form.elements[name].value;
@@ -1676,19 +2066,16 @@ export async function mountFullInbox({
     const scoreHost = form.querySelector("[data-deliverability]");
     const drawScore = () => {
       if (!scoreHost) return;
+      const restoreFocus = scoreHost.contains(document.activeElement);
       scoreHost.innerHTML = renderDeliverabilityWidget(scoreResult, {
         expanded: scoreExpanded,
         loading: scoreLoading,
         error: scoreError,
         escape: e,
       });
-      const toggle = scoreHost.querySelector("[data-score-toggle]");
-      if (toggle) {
-        toggle.onclick = () => {
-          scoreExpanded = !scoreExpanded;
-          drawScore();
-        };
-      }
+      const button = scoreHost.querySelector("button");
+      button.disabled = editing.locked;
+      if (restoreFocus) button.focus({ preventScroll: true });
     };
     const scorePayload = () => {
       const payload = read();
@@ -1709,6 +2096,7 @@ export async function mountFullInbox({
     };
     const runScore = async () => {
       if (!scoreHost || !compose || !form.isConnected) return;
+      clearTimeout(scoreTimer);
       const seq = ++scoreSeq;
       scoreLoading = true;
       scoreError = "";
@@ -1722,20 +2110,33 @@ export async function mountFullInbox({
       } catch (err) {
         if (seq !== scoreSeq || !compose || !form.isConnected) return;
         scoreLoading = false;
-        scoreError = err?.message || "Не удалось выполнить проверку";
+        scoreError = err?.status
+          ? err.message
+          : "Проверьте подключение к сети.";
         drawScore();
       }
     };
     const scheduleScore = (delay = 350) => {
       if (!scoreHost) return;
+      scoreSeq++;
       clearTimeout(scoreTimer);
       scoreTimer = setTimeout(runScore, delay);
     };
     if (scoreHost) {
       drawScore();
+      scoreHost.onclick = (event) => {
+        if (event.target.closest("[data-score-retry]")) return runScore();
+        if (event.target.closest("[data-score-toggle]")) {
+          scoreExpanded = !scoreExpanded;
+          drawScore();
+        }
+      };
       form.addEventListener("input", (event) => {
         const name = event.target?.name;
-        if (["to", "cc", "bcc", "subject", "body"].includes(name)) {
+        if (
+          event.target.matches("[data-add-address]") ||
+          ["to", "cc", "bcc", "subject", "body"].includes(name)
+        ) {
           scheduleScore(name === "body" ? 380 : 280);
         }
       });
@@ -1781,11 +2182,7 @@ export async function mountFullInbox({
         throw new Error("Вложения превышают лимит: 8 МБ суммарно и 20 файлов.");
       }
       uploading = true;
-      compose.locked = true;
-      for (const element of form.querySelectorAll(
-        "[data-send],[data-save],[data-close],[data-files],[data-delete]",
-      ))
-        element.disabled = true;
+      setComposeLocked(true);
       try {
         const added = await Promise.all(
           files.map(
@@ -1809,13 +2206,8 @@ export async function mountFullInbox({
         scheduleScore(120);
       } finally {
         uploading = false;
-        compose.locked = false;
         event.target.value = "";
-        for (const element of form.querySelectorAll(
-          "[data-send],[data-save],[data-close],[data-files],[data-delete]",
-        ))
-          element.disabled = false;
-        reply?.refresh();
+        setComposeLocked(false);
         scheduleSave();
       }
     });
@@ -1830,6 +2222,12 @@ export async function mountFullInbox({
       host.classList.remove("full-mail-inline-reply");
     };
     closeCurrentCompose = close;
+    function setComposeLocked(locked) {
+      editing.locked = locked;
+      reply.editor.setDisabled(locked);
+      for (const element of form.elements) element.disabled = locked;
+      if (!locked) reply.refresh();
+    }
     form.querySelector("[data-close]").onclick = run(async () => {
       if (autosave && !compose.locked) {
         if (!(await saveBeforeLeaving()) || compose !== editing) return;
@@ -1851,11 +2249,7 @@ export async function mountFullInbox({
         return;
       }
       const payload = { ...read(), id: compose.draftId };
-      compose.locked = true;
-      reply?.editor.setDisabled(true);
-      Array.from(form.elements).forEach((element) => {
-        element.disabled = true;
-      });
+      setComposeLocked(true);
       try {
         const draft = await api("/mailbox/drafts", payload);
         compose.draftId = draft.id || draft.draft?.id || compose.draftId;
@@ -1863,12 +2257,7 @@ export async function mountFullInbox({
         notice("Черновик сохранён");
         await reload();
       } finally {
-        compose.locked = false;
-        Array.from(form.elements).forEach((element) => {
-          element.disabled = false;
-        });
-        reply?.editor.setDisabled(false);
-        reply?.refresh();
+        setComposeLocked(false);
       }
     });
     form.querySelector("[data-delete]").onclick = run(async () => {
@@ -1876,10 +2265,7 @@ export async function mountFullInbox({
       if (!confirm("Удалить этот черновик? Восстановить его будет нельзя."))
         return;
       const draftId = compose.draftId;
-      compose.locked = true;
-      Array.from(form.elements).forEach((element) => {
-        element.disabled = true;
-      });
+      setComposeLocked(true);
       try {
         clearTimeout(saveTimer);
         if (pendingSave) await pendingSave.catch(() => {});
@@ -1888,12 +2274,7 @@ export async function mountFullInbox({
         close();
         await reload();
       } finally {
-        if (host.contains(form)) {
-          compose.locked = false;
-          Array.from(form.elements).forEach((element) => {
-            element.disabled = false;
-          });
-        }
+        if (host.contains(form)) setComposeLocked(false);
       }
     });
     form.onsubmit = async (event) => {
@@ -1917,20 +2298,13 @@ export async function mountFullInbox({
         form.querySelector("[data-add-address]").focus();
         return;
       }
-      compose.locked = true;
-      reply?.editor.setDisabled(true);
-      Array.from(form.elements).forEach((element) => {
-        element.disabled = true;
-      });
+      setComposeLocked(true);
       if (autosave) {
         try {
           await flush();
           payload.draftId = editing.draftId;
         } catch (err) {
-          editing.locked = false;
-          reply.editor.setDisabled(false);
-          for (const el of form.elements) el.disabled = false;
-          reply.refresh();
+          setComposeLocked(false);
           notice("Черновик не сохранён. " + err.message, "error");
           return;
         }
@@ -1998,10 +2372,7 @@ export async function mountFullInbox({
             (err.status >= 400 && err.status < 500
               ? ""
               : ". Проверьте папку «Отложенные» или повторите запрос.");
-          compose.locked = false;
-          reply.editor.setDisabled(false);
-          for (const el of form.elements) el.disabled = false;
-          reply.refresh();
+          setComposeLocked(false);
         } else if (host.contains(form))
           status.innerHTML = `<div class="alert">${e(err.message)}. Результат отправки может быть неизвестен. Повторная отправка отключена; проверьте отправленные письма у провайдера. Код запроса: ${e(payload.requestId)}</div>`;
       } finally {
@@ -2062,18 +2433,29 @@ export async function mountFullInbox({
       if (root.isConnected) search.requestSubmit();
     }, 220);
   };
-  for (const button of root.querySelectorAll("[data-status-filter]"))
+  function readStatusFilters() {
+    const selected = Array.from(
+      root.querySelectorAll('[data-status-filter][aria-pressed="true"]'),
+      (b) => b.dataset.statusFilter,
+    );
+    state.status = selected.filter((s) => s !== "unread").join(",");
+    state.unread = selected.includes("unread") ? "1" : "";
+  }
+  const requested = new Set(initialStatus.split(","));
+  for (const button of root.querySelectorAll("[data-status-filter]")) {
+    button.setAttribute(
+      "aria-pressed",
+      String(requested.has(button.dataset.statusFilter)),
+    );
     button.onclick = run(async () => {
       const active = button.getAttribute("aria-pressed") === "true";
       button.setAttribute("aria-pressed", String(!active));
-      const selected = Array.from(
-        root.querySelectorAll('[data-status-filter][aria-pressed="true"]'),
-      ).map((b) => b.dataset.statusFilter);
-      state.status = selected.filter((s) => s !== "unread").join(",");
-      state.unread = selected.includes("unread") ? "1" : "";
+      readStatusFilters();
       state.page = 1;
       await reload();
     });
+  }
+  readStatusFilters();
   find("[data-search]").onsubmit = run(async (event) => {
     event.preventDefault();
     clearTimeout(timer);
@@ -2118,6 +2500,9 @@ export async function mountFullInbox({
   const previousViews = [];
   async function selectView(button, back = false) {
     if (!(await leaveSelection())) return;
+    togglePanel(null);
+    if (viewToggle.getClientRects().length)
+      viewToggle.focus({ preventScroll: true });
     if (back) previousViews.pop();
     else if (state.view !== button.dataset.view) previousViews.push(state.view);
     state.view = button.dataset.view;
@@ -2143,6 +2528,12 @@ export async function mountFullInbox({
     button.onclick = run(() => selectView(button));
   });
   root.escapeInbox = async () => {
+    const openPanel = find('.chat-disclosure[aria-expanded="true"]');
+    if (openPanel?.getClientRects().length) {
+      togglePanel(null);
+      openPanel.focus();
+      return true;
+    }
     if (compose) {
       const panel = find(".full-mail-compose [data-insert-panel]");
       if (closeEditorPanel(panel)) return true;
@@ -2168,11 +2559,15 @@ export async function mountFullInbox({
     if (!previous) return false;
     const button = find(`[data-view="${previous}"]`);
     await selectView(button, true);
-    button.focus();
+    if (button.getClientRects().length) button.focus();
     return true;
   };
-  await reload();
-  if (restoreMessage) await showMessage(restoreMessage, false);
+  await Promise.all([
+    reload(),
+    initialThreadId ? showMessage(initialThreadId, false, null, true) : null,
+  ]);
+  if (!initialThreadId && restoreMessage)
+    await showMessage(restoreMessage, false);
   const refreshChats = setInterval(() => {
     if (!root.isConnected) clearInterval(refreshChats);
     else if (!document.hidden && isChat()) void reload({ background: true });

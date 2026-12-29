@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parseDsn, smtpReply } from "./diagnostics/dsn-parser.mjs";
 import { MarketingError } from "./marketing/contracts.mjs";
 export const providerCeiling = (mailbox) =>
   /^(smtp\.gmail\.com)$/i.test(mailbox.smtp.host)
@@ -14,6 +15,15 @@ export class Dispatch {
       `CREATE TABLE IF NOT EXISTS mailbox_dispatch_policy(mailbox_id TEXT PRIMARY KEY REFERENCES mailboxes(id),settings TEXT NOT NULL DEFAULT '{}',paused_until INTEGER NOT NULL DEFAULT 0,blocked INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',checked_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS marketing_sender_default(id INTEGER PRIMARY KEY CHECK(id=1),mailbox_id TEXT REFERENCES mailboxes(id));CREATE TABLE IF NOT EXISTS marketing_outgoing(request_key TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),payload TEXT NOT NULL,provider_message_id TEXT);`,
     );
     this.store.transaction(() => {
+      const columns = this.db
+        .prepare("PRAGMA table_info(mailbox_dispatch_policy)")
+        .all();
+      for (const name of ["manual_paused", "manual_pause_rev"])
+        if (!columns.some((c) => c.name === name))
+          this.db.exec(
+            `ALTER TABLE mailbox_dispatch_policy ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`,
+          );
+
       if (
         !this.db
           .prepare("PRAGMA table_info(messages)")
@@ -65,80 +75,63 @@ export class Dispatch {
       .run(id, JSON.stringify(settings));
     return this.policy(id);
   }
-  checked(id, now = Date.now(), { clearSpamBlock = false } = {}) {
-    this.save(id, {});
-    if (!clearSpamBlock) {
-      const current = this.db
-        .prepare(
-          "SELECT blocked, reason FROM mailbox_dispatch_policy WHERE mailbox_id=?",
-        )
-        .get(id);
-      const hasUnresolvedSpam =
-        this.store.diagnostics?.hasUnresolvedSpamBlock?.(id) || false;
-      if (
-        current?.blocked &&
-        ["SPAM_RBL_BLOCK", "POLICY_BLOCK"].includes(current.reason) &&
-        hasUnresolvedSpam
-      ) {
-        this.db
-          .prepare(
-            "UPDATE mailbox_dispatch_policy SET checked_at=? WHERE mailbox_id=?",
-          )
-          .run(now, id);
-        return;
-      }
-    }
-    this.db
-      .prepare(
-        "UPDATE mailbox_dispatch_policy SET checked_at=?,paused_until=0,blocked=0,reason='' WHERE mailbox_id=?",
-      )
-      .run(now, id);
-  }
-  clearSpamPolicyBlock(id, now = Date.now()) {
+  checked(id, now = Date.now()) {
     this.save(id, {});
     this.db
       .prepare(
-        `UPDATE mailbox_dispatch_policy
-         SET checked_at=?, paused_until=0, blocked=0, reason=''
-         WHERE mailbox_id=? AND (blocked=0 OR reason IN ('SPAM_RBL_BLOCK','POLICY_BLOCK','RATE_LIMIT',''))`,
+        "UPDATE mailbox_dispatch_policy SET checked_at=?,blocked=CASE WHEN reason='AUTH_REQUIRED' THEN 0 ELSE blocked END,reason=CASE WHEN reason='AUTH_REQUIRED' THEN '' ELSE reason END WHERE mailbox_id=?",
       )
       .run(now, id);
   }
   fail(id, error, now = Date.now()) {
-    const code = String(error.code || ""),
-      response = Number(error.responseCode),
-      reply = String(error.response || error.message || "").slice(0, 1000);
+    const response = smtpReply(error);
+    const { smtpCode, enhancedStatus, category, suppressLead } = parseDsn({
+      smtpError: response,
+    });
     let reason = "",
       blocked = 0,
       pause = 0;
-    if (code === "EAUTH") {
+    if (smtpCode.startsWith("4") || enhancedStatus.startsWith("4.")) {
+      reason = "RATE_LIMIT";
+      pause = now + 15 * 60000;
+    } else if (error.code === "EAUTH") {
       reason = "AUTH_REQUIRED";
       blocked = 1;
     } else if (
-      /\b(?:spamhaus|zen\.spamhaus|barracuda|spamcop|sorbs|uceprotect|proofpoint|cloudmark|rbl|dnsbl|blocklist|blacklist|blacklisted|s3140|s3150|as\(1450\))\b/i.test(
-        reply,
-      )
+      (error.response || smtpCode || enhancedStatus) &&
+      !suppressLead &&
+      (category === "rbl_block" ||
+        category === "auth_fail" ||
+        category === "policy_spam" ||
+        /spam|policy|blocked/i.test(error.response || ""))
     ) {
-      reason = "SPAM_RBL_BLOCK";
+      reason = category === "rbl_block" ? "SPAM_RBL_BLOCK" : "POLICY_BLOCK";
       blocked = 1;
-    } else if (/(?:5\.7\.|spam|policy|blocked)/i.test(reply)) {
-      reason = "POLICY_BLOCK";
-      blocked = 1;
-    } else if ([421, 450, 451, 452].includes(response)) {
-      reason = "RATE_LIMIT";
-      pause = now + 15 * 60000;
     }
     if (!reason) return;
+    const current = this.policy(id);
+    if (
+      current.blocked &&
+      (current.reason !== reason || reason !== "AUTH_REQUIRED")
+    )
+      return;
+    if (pause) pause = Math.max(pause, current.pausedUntil);
     this.save(id, {});
     this.db
       .prepare(
         "UPDATE mailbox_dispatch_policy SET reason=?,blocked=?,paused_until=? WHERE mailbox_id=?",
       )
       .run(reason, blocked, pause, id);
+    if (blocked) this.alert(id, reason, now);
+  }
+  alert(mailboxId, reason, now) {
+    if (["AUTH_REQUIRED", "SPAM_RBL_BLOCK", "POLICY_BLOCK"].includes(reason))
+      this.store.notify("mailbox_alert", { mailboxId, reason }, now);
   }
   recordAsyncPolicyEvent(id, event, now = Date.now()) {
     if (!event || !event.pauseMailbox || event.pauseMailbox === "none") return;
     const current = this.policy(id);
+    if (current.blocked) return;
     if (event.pauseMailbox === "block") {
       this.save(id, {});
       this.db
@@ -146,6 +139,7 @@ export class Dispatch {
           "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
         )
         .run(event.policyReason || "SPAM_RBL_BLOCK", id);
+      this.alert(id, event.policyReason || "SPAM_RBL_BLOCK", now);
       return;
     }
     if (event.pauseMailbox === "threshold") {
@@ -158,10 +152,11 @@ export class Dispatch {
             "UPDATE mailbox_dispatch_policy SET reason=?,blocked=1,paused_until=0 WHERE mailbox_id=?",
           )
           .run(event.policyReason || "POLICY_BLOCK", id);
+        this.alert(id, event.policyReason || "POLICY_BLOCK", now);
       }
       return;
     }
-    if (event.pauseMailbox === "pause" && !current.blocked) {
+    if (event.pauseMailbox === "pause") {
       const until = Math.max(
         current.pausedUntil || 0,
         now + Math.max(5, Number(event.pauseMinutes) || 20) * 60000,
@@ -174,6 +169,24 @@ export class Dispatch {
         .run(event.policyReason || "RATE_LIMIT", until, id);
     }
   }
+  clearDiagnosticBlock(id) {
+    this.db
+      .prepare(
+        `UPDATE mailbox_dispatch_policy SET blocked=0,reason=''
+       WHERE mailbox_id=? AND blocked=1 AND reason IN ('POLICY_BLOCK','SPAM_RBL_BLOCK')`,
+      )
+      .run(id);
+  }
+  dailyLimit(mailbox, policy = this.policy(mailbox.id)) {
+    return Math.max(
+      0,
+      Math.min(
+        mailbox.limit,
+        policy.providerDailyLimit,
+        providerCeiling(mailbox),
+      ) - policy.externalReserve,
+    );
+  }
   budget(id, now = Date.now(), interval = 1, units = 1) {
     const m = this.store.mailbox(id),
       p = this.policy(id);
@@ -183,29 +196,27 @@ export class Dispatch {
       )
       .all(id, now - 86400000);
     const used = rows.reduce((n, row) => n + row.quota_units, 0),
-      limit = Math.max(
-        0,
-        Math.min(m.limit, p.providerDailyLimit, providerCeiling(m)) -
-          p.externalReserve,
-      ),
+      limit = this.dailyLimit(m, p),
       remaining = Math.max(0, limit - used);
-    let reason = !m.enabled
-      ? "DISABLED"
-      : !m.verified
-        ? "UNVERIFIED"
-        : m.error
-          ? "CONNECTION_ERROR"
-          : p.blocked
-            ? p.reason
-            : p.pausedUntil > now
+    let reason = m.manualPaused
+      ? "MANUAL_PAUSE"
+      : !m.enabled
+        ? "DISABLED"
+        : !m.verified
+          ? "UNVERIFIED"
+          : m.error
+            ? "CONNECTION_ERROR"
+            : p.blocked
               ? p.reason
-              : remaining < units
-                ? "QUOTA"
-                : rows.length &&
-                    now - rows.at(-1).created <
-                      Math.max(interval * 60, p.intervalSeconds) * 1000
-                  ? "INTERVAL"
-                  : "";
+              : p.pausedUntil > now
+                ? p.reason
+                : remaining < units
+                  ? "QUOTA"
+                  : rows.length &&
+                      now - rows.at(-1).created <
+                        Math.max(interval * 60, p.intervalSeconds) * 1000
+                    ? "INTERVAL"
+                    : "";
     let nextAvailableAt = now;
     if (reason === "INTERVAL")
       nextAvailableAt =
@@ -224,6 +235,7 @@ export class Dispatch {
     }
     if (
       [
+        "MANUAL_PAUSE",
         "DISABLED",
         "UNVERIFIED",
         "CONNECTION_ERROR",
