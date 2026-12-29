@@ -3064,7 +3064,13 @@ function mailboxDirectoryMarkup(connectedMailboxes, warmupRows, averageWarmup) {
               Number(m.dispatchPolicy?.pausedUntil || 0) > Date.now();
             const critCount = Number(m.diagnostics?.critical || 0);
             const alertPill = blocked
-              ? `<small class="diag-pill critical">${escape(m.dispatchPolicy.reason === "SPAM_RBL_BLOCK" ? "На паузе: IP в чёрном списке" : "На паузе: спам-блокировка")}</small>`
+              ? `<small class="diag-pill critical">${escape(
+                  m.dispatchPolicy.reason === "AUTH_REQUIRED"
+                    ? "Ошибка SMTP-авторизации"
+                    : m.dispatchPolicy.reason === "SPAM_RBL_BLOCK"
+                      ? "На паузе: IP в чёрном списке"
+                      : "На паузе: спам-блокировка",
+                )}</small>`
               : critCount > 0
                 ? `<small class="diag-pill critical">Проблема доставляемости (${critCount})</small>`
                 : paused
@@ -3328,11 +3334,31 @@ const diagCategoryLabels = {
 
 let visibleMailboxDetail;
 function mailboxDetailMarkup(m, pane = "") {
-  const diagAlertCount =
-    Number(m.diagnostics?.critical || 0) + (m.dispatchPolicy?.blocked ? 1 : 0);
+  const isAuthBlock =
+    Boolean(m.dispatchPolicy?.blocked) &&
+    m.dispatchPolicy.reason === "AUTH_REQUIRED";
+  const isSpamBlock = Boolean(m.dispatchPolicy?.blocked) && !isAuthBlock;
+  const diagAlertCount = Math.max(
+    Number(m.diagnostics?.critical || 0),
+    isSpamBlock ? 1 : 0,
+  );
+  const bannerTitle = isAuthBlock
+    ? "Отправка с ящика приостановлена: ошибка SMTP-авторизации"
+    : m.dispatchPolicy?.reason === "SPAM_RBL_BLOCK"
+      ? "Отправка с ящика приостановлена: IP в чёрном списке (RBL)"
+      : isSpamBlock
+        ? "Отправка с ящика приостановлена из-за спам-блокировки"
+        : "Обнаружены критические проблемы доставляемости";
+  const bannerDetail = isAuthBlock
+    ? "Проверьте пароль приложения SMTP/IMAP и повторно проверьте подключение ящика."
+    : m.diagnostics?.latestCritical?.summaryRu ||
+      "Почтовые серверы отклоняют письма с этого ящика. Проверьте вкладку «Доставляемость».";
+  const bannerActions = isAuthBlock
+    ? `<button id="banner-verify-mailbox" class="primary">Проверить подключение</button>`
+    : `<button id="banner-open-diagnostics">Открыть разбор</button><button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>`;
   const topBanner =
     m.dispatchPolicy?.blocked || m.diagnostics?.critical > 0
-      ? `<div class="diag-banner critical"><div><strong>${escape(m.dispatchPolicy?.blocked ? "Отправка с ящика приостановлена из-за спам-блокировки" : "Обнаружены критические проблемы доставляемости")}</strong><p>${escape(m.diagnostics?.latestCritical?.summaryRu || "Почтовые серверы отклоняют письма с этого ящика. Проверьте вкладку «Доставляемость».")}</p></div><div class="actions"><button id="banner-open-diagnostics">Открыть разбор</button><button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button></div></div>`
+      ? `<div class="diag-banner critical"><div><strong>${escape(bannerTitle)}</strong><p>${escape(bannerDetail)}</p></div><div class="actions">${bannerActions}</div></div>`
       : "";
   return `<div class="mailbox-detail-head"><div><button id="mailbox-back" class="back-link">← Все почты</button><h1>${escape(m.email)}</h1><p class="hint">${escape([m.name, m.surname].filter(Boolean).join(" ") || "Имя отправителя не задано")}</p></div><button id="detail-warmup-toggle" class="primary" ${!m.verified || !m.enabled ? "disabled" : ""}>${m.warmup.enabled ? "Поставить прогрев на паузу" : "Запустить прогрев"}</button></div>${topBanner}<div class="tabs detail-tabs">${[
     ["stats", "Статистика прогрева"],
@@ -3373,6 +3399,11 @@ async function renderMailboxDetail() {
   click("banner-open-diagnostics", async () => {
     mailboxDetailTab = "diagnostics";
     await renderMailboxDetail();
+  });
+  click("banner-verify-mailbox", async () => {
+    await api(`/mailboxes/${m.id}/verify`, {});
+    await refresh();
+    notice("Подключение SMTP/IMAP проверено");
   });
   click("banner-resolve-diagnostics", async () => {
     await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
@@ -3446,15 +3477,28 @@ async function renderMailboxDiagnostics(m) {
   const data = await api(`/mailboxes/${m.id}/diagnostics?limit=50`);
   if (mailboxDetailTab !== "diagnostics" || mailboxDetailId !== m.id) return;
   const blocked = Boolean(data.policy?.blocked);
+  const isAuthBlock = blocked && data.policy.reason === "AUTH_REQUIRED";
+  const isSpamBlock = blocked && !isAuthBlock;
   const paused = !blocked && Number(data.policy?.pausedUntil || 0) > Date.now();
-  const statusLabel = blocked
-    ? "На паузе (блокировка)"
-    : paused
-      ? "Временная пауза"
-      : "Активен";
+  const statusLabel = isAuthBlock
+    ? "Ошибка авторизации"
+    : isSpamBlock
+      ? "На паузе (блокировка)"
+      : paused
+        ? "Временная пауза"
+        : "Активен";
   const statusClass = blocked ? "critical" : paused ? "warning" : "healthy";
+  const statusSub = isAuthBlock
+    ? "Требуется проверка SMTP-подключения"
+    : isSpamBlock
+      ? data.policy.reason === "SPAM_RBL_BLOCK"
+        ? "IP в чёрном списке (RBL)"
+        : "Спам-блокировка (5.7.x)"
+      : paused
+        ? `До ${date(data.policy.pausedUntil)}`
+        : "Ограничений нет";
   content.innerHTML = `<div class="detail-metrics">
-    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(blocked ? (data.policy.reason === "SPAM_RBL_BLOCK" ? "IP в чёрном списке (RBL)" : "Спам-блокировка (5.7.x)") : paused ? `До ${date(data.policy.pausedUntil)}` : "Ограничений нет")}</small></div>
+    <div class="detail-metric ${statusClass}"><span>Статус отправки</span><strong>${statusLabel}</strong><small>${escape(statusSub)}</small></div>
     <div class="detail-metric"><span>Спам-отказы (7 дн.)</span><strong>${data.alerts.spamRejects7d}</strong><small>5.7.x / RBL / DNS</small></div>
     <div class="detail-metric"><span>Попадания в «Спам» (7 дн.)</span><strong>${data.alerts.spamPlacements7d}</strong><small>По заголовкам в папке Junk</small></div>
     <div class="detail-metric"><span>Битые адреса (7 дн.)</span><strong>${data.alerts.hardBounces7d}</strong><small>Добавлены в стоп-лист</small></div>
@@ -3464,7 +3508,8 @@ async function renderMailboxDiagnostics(m) {
       <div><h2>Управление и проверка репутации</h2><p class="hint">Проверяет лимит SPF-запросов (RFC 7208), DKIM-селектор, PTR-запись и кэш чёрных списков</p></div>
       <div class="actions">
         <button id="diag-recheck">Перепроверить DNS / IP</button>
-        ${blocked || paused || data.alerts.critical > 0 ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
+        ${isAuthBlock ? '<button id="diag-verify" class="primary">Проверить подключение SMTP</button>' : ""}
+        ${isSpamBlock || paused || data.alerts.critical > 0 ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
       </div>
     </div>
     <div id="diag-recheck-result"></div>
@@ -3541,6 +3586,11 @@ async function renderMailboxDiagnostics(m) {
     }
   </section>`;
 
+  click("diag-verify", async () => {
+    await api(`/mailboxes/${m.id}/verify`, {});
+    await refresh();
+    notice("Подключение SMTP/IMAP проверено");
+  });
   click("diag-resolve", async () => {
     await api(`/mailboxes/${m.id}/diagnostics/resolve`, {});
     await refresh();
@@ -3856,7 +3906,17 @@ function healthBody(m) {
     ["Успешная отправка", m.health.parts.sending, 20],
     ["Получение прогревочных писем", m.health.parts.receiving, 15],
   ];
-  return `<div class="health-total"><strong>${m.health.score}</strong><span>из 100</span></div><div class="health-parts">${parts.map(([name, value, max]) => `<div><div class="row spaced"><span>${name}</span><strong>${value}/${max}</strong></div><div class="progress"><span style="width:${Math.round((value / max) * 100)}%"></span></div></div>`).join("")}</div><p class="hint">Это техническая оценка Dmailio: подключение, свежесть синхронизации и результаты контрольного обмена. Она не измеряет репутацию домена и не гарантирует попадание во входящие.</p>`;
+  const penalty = m.dispatchPolicy?.blocked
+    ? m.dispatchPolicy.reason === "AUTH_REQUIRED"
+      ? "−35 · ошибка SMTP-авторизации"
+      : "−35 · активная спам/RBL-блокировка"
+    : m.diagnostics?.critical > 0
+      ? "−25 · критические проблемы доставляемости"
+      : "";
+  const notice = penalty
+    ? `<div class="diag-banner critical"><strong>${escape(penalty)}</strong>${m.health.score === 0 ? "<p>Минимальная оценка — 0 баллов.</p>" : ""}</div>`
+    : "";
+  return `<div class="health-total"><strong>${escape(m.health.score)}</strong><span>из 100</span></div><div class="health-parts">${parts.map(([name, value, max]) => `<div><div class="row spaced"><span>${escape(name)}</span><strong>${escape(value)}/${escape(max)}</strong></div><div class="progress"><span style="width:${escape(Math.round((value / max) * 100))}%"></span></div></div>`).join("")}</div>${notice}<p class="hint">Это техническая оценка Dmailio: подключение, свежесть синхронизации и результаты контрольного обмена. Она не измеряет репутацию домена и не гарантирует попадание во входящие.</p>`;
 }
 
 function healthDialog(m) {

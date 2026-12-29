@@ -589,6 +589,11 @@ export function createApp({
       );
       if (check && method === "POST")
         return send(store.checkPersonalization(check[1], data));
+      const retryLead = path.match(
+        /^\/api\/campaigns\/([^/]+)\/leads\/([^/]+)\/retry$/,
+      );
+      if (retryLead && method === "POST")
+        return send(store.retryBlockedLead(retryLead[1], retryLead[2]));
       const campaign = path.match(
         /^\/api\/campaigns\/([^/]+)(?:\/(import|name|status|preview|autosave))?$/,
       );

@@ -4,6 +4,13 @@ import { checkDomainDNS } from "./dns.mjs";
 
 const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 const MISSING_DNS_CODES = new Set(["ENODATA", "ENOTFOUND", "ENOENT"]);
+const SENDER_SIDE_DIAGNOSTICS = new Set([
+  "rbl_block",
+  "auth_fail",
+  "policy_spam",
+  "soft_bounce",
+  "content_reject",
+]);
 
 const DISPOSABLE_DOMAINS = new Set([
   "10minutemail.com",
@@ -532,11 +539,20 @@ export function analyzeMessageContent({
   };
 }
 
-function queryRecipientHistory(store, address) {
+function queryRecipientHistory(store, address, mailboxId) {
   const db = store.db;
   const suppression = db
     .prepare("SELECT reason FROM suppressions WHERE email=?")
     .get(address);
+
+  const diagnostic = db
+    .prepare(
+      `SELECT mailbox_id, category, resolved_at, summary_ru
+      FROM delivery_diagnostics WHERE lower(recipient)=?
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(address);
+  const senderSide = SENDER_SIDE_DIAGNOSTICS.has(diagnostic?.category);
 
   const legacyStats = db
     .prepare(
@@ -616,7 +632,14 @@ function queryRecipientHistory(store, address) {
     failedCount: Number(legacyStats?.failedCount || 0),
     replyCount: Math.max(Number(legacyStats?.replyCount || 0), inboxReplies),
     bounceCount: Number(legacyStats?.bounceCount || 0) + (inboxBounce ? 1 : 0),
-    lastFailure: lastBounce || inboxBounce || null,
+    // A sender-side rejection is not evidence of a bad recipient address.
+    lastFailure: senderSide ? null : lastBounce || inboxBounce,
+    senderWarning:
+      senderSide &&
+      diagnostic.mailbox_id === mailboxId &&
+      !diagnostic.resolved_at
+        ? diagnostic
+        : null,
     engagementEvents: Number(trackedEngagement?.cnt || 0),
   };
 }
@@ -778,19 +801,26 @@ export function createDeliverabilityScorer({
                 ? "Подключение SMTP/IMAP не проверено."
                 : "Ящик отключён."),
           });
-        } else if (["POLICY_BLOCK", "AUTH_REQUIRED"].includes(budget.reason)) {
+        } else if (
+          ["POLICY_BLOCK", "AUTH_REQUIRED", "SPAM_RBL_BLOCK"].includes(
+            budget.reason,
+          )
+        ) {
           hardCap = Math.min(hardCap, 15);
+          const rblBlocked = budget.reason === "SPAM_RBL_BLOCK";
           factors.push({
             id: "sender_policy_block",
             group: "sender",
             severity: "error",
             delta: -40,
-            title:
-              budget.reason === "AUTH_REQUIRED"
+            title: rblBlocked
+              ? "Отправка приостановлена: IP в чёрном списке (SPAM_RBL_BLOCK)"
+              : budget.reason === "AUTH_REQUIRED"
                 ? "Требуется повторная авторизация SMTP"
                 : "Провайдер ограничил отправку (POLICY_BLOCK)",
-            detail:
-              "Отправка с этого ящика приостановлена из-за ответа почтового сервера.",
+            detail: rblBlocked
+              ? "Исходящий IP ящика попал в RBL. Проверьте вкладку «Доставляемость»."
+              : "Отправка с этого ящика приостановлена из-за ответа почтового сервера.",
           });
         } else if (budget.reason === "QUOTA") {
           hardCap = Math.min(hardCap, 25);
@@ -957,7 +987,7 @@ export function createDeliverabilityScorer({
       }
 
       const [localPart, domain] = address.split("@");
-      const history = queryRecipientHistory(store, address);
+      const history = queryRecipientHistory(store, address, mailboxId);
       if (!domainMxMemo.has(domain)) {
         domainMxMemo.set(domain, await getRecipientMx(domain, now));
       }
@@ -1010,6 +1040,11 @@ export function createDeliverabilityScorer({
         blacklistState = "blocked";
         badge = "Домен не принимает почту (нет MX)";
         detail = `У домена ${domain} нет MX-записей — письмо гарантированно вернётся с ошибкой.`;
+      } else if (history.senderWarning) {
+        status = "soft_bounce";
+        blacklistState = "risk";
+        badge = "Проблема доставки с этого ящика";
+        detail = history.senderWarning.summary_ru;
       } else if (NOREPLY_PREFIXES.has(localPart)) {
         status = "noreply";
         blacklistState = "risk";
@@ -1135,7 +1170,7 @@ export function createDeliverabilityScorer({
         group: "recipient",
         severity: "warn",
         delta: -15,
-        title: "Ранее был временный отказ по адресу",
+        title: softBounceRecipients[0].badge,
         detail: softBounceRecipients[0].detail,
       });
     }

@@ -65,7 +65,10 @@ function filterLeads(db, campaignId, input) {
     count(DISTINCT CASE WHEN m.kind='campaign' AND m.direction='out' AND m.status='sent' THEN m.step END) sent_steps,
     max(m.direction='in' AND m.kind='reply') replied,
     max(m.direction='in' AND m.kind='auto') auto,
-    max(m.direction='in' AND m.kind='bounce') bounced,
+    max(m.direction='in' AND m.kind='bounce' AND NOT EXISTS(
+      SELECT 1 FROM delivery_diagnostics d
+      WHERE d.local_message_id=m.id AND d.suppressed_lead=0
+    )) bounced,
     max(m.status='failed') errors, max(m.status='unknown') uncertain,
     max(e.kind='open') opened, max(e.kind='click') clicked
     FROM messages m LEFT JOIN events e ON e.message_id=m.id
@@ -107,7 +110,9 @@ function filterLeads(db, campaignId, input) {
         uncertain: !!f.uncertain || l.status === "uncertain",
         untouched: !f.contacted,
         completed:
-          config.steps.length > 0 && f.sent_steps >= config.steps.length,
+          config.steps.length > 0 &&
+          f.sent_steps >= config.steps.length &&
+          !["failed", "bounced", "invalid", "uncertain"].includes(l.status),
         stopped:
           ["stopped", "replied", "bounced", "unsubscribed"].includes(
             l.status,
@@ -119,9 +124,14 @@ function filterLeads(db, campaignId, input) {
           l.suppression === "unsubscribe" ||
           (l.status === "unsubscribed" && l.suppression !== "bounce"),
       };
+      const canRetry =
+        l.status === "failed" &&
+        !l.suppression &&
+        Boolean(l.failed_message_id || f.errors);
       return {
         ...l,
         flags,
+        canRetry,
         error:
           errors.get(l.id) ||
           l.preparation_error ||

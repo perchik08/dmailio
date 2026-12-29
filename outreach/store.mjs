@@ -144,14 +144,19 @@ export class Store {
       if (!columns.has(name))
         this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
     this.warmupScenarios = loadWarmupScenarios();
-    if (
-      !this.db
+    const leadColumns = new Set(
+      this.db
         .prepare("PRAGMA table_info(leads)")
         .all()
-        .some((c) => c.name === "preparation_error")
-    )
+        .map((c) => c.name),
+    );
+    if (!leadColumns.has("preparation_error"))
       this.db.exec(
         "ALTER TABLE leads ADD COLUMN preparation_error TEXT NOT NULL DEFAULT ''",
+      );
+    if (!leadColumns.has("failed_message_id"))
+      this.db.exec(
+        "ALTER TABLE leads ADD COLUMN failed_message_id TEXT NOT NULL DEFAULT ''",
       );
     this.fullInbox = new FullInboxStore(this);
     this.dispatch = new Dispatch(this);
@@ -1771,12 +1776,14 @@ export class Store {
               : "failed";
         this.db
           .prepare(
-            "UPDATE leads SET step=?,status=?,due=? WHERE id=? AND status=?",
+            "UPDATE leads SET step=?,status=?,due=?,failed_message_id=?,preparation_error=CASE WHEN ?='sent' THEN '' ELSE preparation_error END WHERE id=? AND status=?",
           )
           .run(
             status === "sent" ? next : m.step,
             state,
             now + (c.steps[next]?.delay || 0) * 86400000,
+            status === "failed" ? m.id : "",
+            status,
             m.lead_id,
             expected === "unknown" ? "uncertain" : "sending",
           );
@@ -1832,6 +1839,79 @@ export class Store {
           "UPDATE campaigns SET status='completed' WHERE id=? AND status='active'",
         )
         .run(id);
+  }
+  retryBlockedLead(campaignId, leadId, now = Date.now()) {
+    return this.transaction(() => {
+      const c = this.db
+        .prepare("SELECT * FROM campaigns WHERE id=?")
+        .get(campaignId);
+      requireValue(c, "Кампания не найдена");
+      const lead = this.db
+        .prepare("SELECT * FROM leads WHERE id=? AND campaign_id=?")
+        .get(leadId, campaignId);
+      requireValue(lead, "Контакт не найден");
+      requireValue(
+        lead.status === "failed",
+        "Повторная отправка доступна только для контактов с ошибкой доставки",
+      );
+      const suppressed = this.db
+        .prepare("SELECT reason FROM suppressions WHERE email=?")
+        .get(lead.email);
+      requireValue(
+        !suppressed,
+        "Контакт находится в стоп-листе и не может быть отправлен повторно",
+      );
+      const targetOut = lead.failed_message_id
+        ? this.db
+            .prepare(
+              "SELECT id, step, status FROM messages WHERE id=? AND lead_id=? AND kind='campaign' AND direction='out'",
+            )
+            .get(lead.failed_message_id, leadId)
+        : this.db
+            .prepare(
+              "SELECT id, step, status FROM messages WHERE lead_id=? AND kind='campaign' AND direction='out' AND status='failed' AND step IS NOT NULL ORDER BY created DESC LIMIT 1",
+            )
+            .get(leadId);
+      requireValue(
+        targetOut && targetOut.step !== null,
+        "Не найдена отклонённая отправка для повтора",
+      );
+      const laterStep = this.db
+        .prepare(
+          "SELECT 1 FROM messages WHERE lead_id=? AND kind='campaign' AND direction='out' AND step IS NOT NULL AND step>?",
+        )
+        .get(leadId, targetOut.step);
+      requireValue(
+        !laterStep,
+        "Цепочка контакта уже продолжилась следующими шагами — повтор отклонён во избежание дубля",
+      );
+      const retryStep = targetOut.step;
+      // Preserve SMTP acceptance history/status while releasing the unique (lead_id, step) slot.
+      this.db
+        .prepare(
+          "UPDATE messages SET step=NULL,error=CASE WHEN error='' THEN 'Отклонено после отправки (поставлено на повтор)' ELSE error END WHERE id=?",
+        )
+        .run(targetOut.id);
+      let nextMailboxId = lead.mailbox_id;
+      if (nextMailboxId) {
+        const mb = this.mailbox(nextMailboxId);
+        const pol = this.dispatch.policy(nextMailboxId);
+        if (mb.detached || !mb.enabled || !mb.verified || pol.blocked) {
+          nextMailboxId = null;
+        }
+      }
+      this.db
+        .prepare(
+          "UPDATE leads SET step=?,status='pending',due=?,preparation_error='',failed_message_id='',mailbox_id=? WHERE id=?",
+        )
+        .run(retryStep, now, nextMailboxId, leadId);
+      if (c.status === "completed") {
+        this.db
+          .prepare("UPDATE campaigns SET status='active' WHERE id=?")
+          .run(campaignId);
+      }
+      return this.db.prepare("SELECT * FROM leads WHERE id=?").get(leadId);
+    });
   }
   recover(now) {
     for (const row of this.db
@@ -2059,14 +2139,37 @@ export class Store {
           this.suppress(original.recipient, "bounce");
         } else {
           // Policy/RBL/auth/soft/content rejection: keep recipient out of suppressions!
-          this.db
-            .prepare(
-              "UPDATE leads SET status='failed',preparation_error=? WHERE id=?",
-            )
-            .run(
-              String(bounceDiag.summaryRu || "").slice(0, 500),
-              original.lead_id,
-            );
+          // Ignore stale bounces if the sequence has already progressed past original.step.
+          const currentLead = this.db
+            .prepare("SELECT status FROM leads WHERE id=?")
+            .get(original.lead_id);
+          const progressed =
+            original.step !== null && original.step !== undefined
+              ? Boolean(
+                  this.db
+                    .prepare(
+                      "SELECT 1 FROM messages WHERE lead_id=? AND kind='campaign' AND direction='out' AND step IS NOT NULL AND step>?",
+                    )
+                    .get(original.lead_id, original.step),
+                )
+              : false;
+          if (
+            currentLead &&
+            !["replied", "unsubscribed", "stopped", "bounced"].includes(
+              currentLead.status,
+            ) &&
+            !progressed
+          ) {
+            this.db
+              .prepare(
+                "UPDATE leads SET status='failed',preparation_error=?,failed_message_id=? WHERE id=?",
+              )
+              .run(
+                String(bounceDiag.summaryRu || "").slice(0, 500),
+                original.id,
+                original.lead_id,
+              );
+          }
         }
         this.completeCampaign(original.campaign_id);
       }

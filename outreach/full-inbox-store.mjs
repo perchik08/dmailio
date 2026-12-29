@@ -3,6 +3,7 @@ import sanitize from "sanitize-html";
 import { convert } from "html-to-text";
 import { email, escapeHTML, requireValue, render } from "./core.mjs";
 import { contentFormat } from "./content.mjs";
+import { analyzeDsnIncident } from "./diagnostics/analyzer.mjs";
 
 const MAX_ATTACHMENTS = 20;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -450,11 +451,51 @@ export class FullInboxStore {
     const row = this.db
       .prepare("SELECT * FROM full_inbox_messages WHERE id=?")
       .get(id);
-    if (row)
+    if (row) {
+      const metadata = parse(row.metadata);
+      let diagnostic =
+        this.owner.diagnostics?.forFullInboxMessage?.(id) || null;
+      if (
+        !diagnostic &&
+        this.owner.diagnostics &&
+        (row.kind === "bounce" || metadata.type === "bounce")
+      ) {
+        try {
+          const dsnAttachment = this.db
+            .prepare(
+              "SELECT data FROM full_inbox_attachments WHERE message_id=? AND lower(type)='message/delivery-status' LIMIT 1",
+            )
+            .get(id);
+          const deliveryStatus = dsnAttachment?.data
+            ? Buffer.from(dsnAttachment.data)
+                .subarray(0, 65536)
+                .toString("utf8")
+            : "";
+          const analyzed = analyzeDsnIncident({
+            deliveryStatus,
+            text: metadata.text || "",
+            subject: row.subject || "",
+            source: "dsn_bounce",
+          });
+          diagnostic = this.owner.diagnostics.record(
+            {
+              ...analyzed,
+              mailboxId: row.mailbox_id,
+              messageId: metadata.messageId || "",
+              fullInboxId: id,
+              campaignId: row.campaign_id || "",
+              enrichmentState: "skipped",
+            },
+            row.created || Date.now(),
+          );
+        } catch {
+          diagnostic = null;
+        }
+      }
       return {
         ...this.item(row),
-        ...parse(row.metadata),
-        diagnostic: this.owner.diagnostics?.forFullInboxMessage?.(id) || null,
+        ...metadata,
+        diagnostic,
         locations: this.db
           .prepare(
             "SELECT folder,validity,uid FROM full_inbox_locations WHERE message_id=? ORDER BY folder",
@@ -466,6 +507,7 @@ export class FullInboxStore {
           )
           .all(id),
       };
+    }
     const sent = this.owner.message(id);
     if (sent?.direction === "out") {
       const extra = this.outgoing(id) || {};
@@ -1141,9 +1183,24 @@ export class FullInboxStore {
       );
       const units = value.to.length + value.cc.length + value.bcc.length;
       const budget = this.owner.dispatch.budget(value.mailboxId, now, 1, units);
+      const budgetError =
+        budget.reason === "SPAM_RBL_BLOCK"
+          ? "Отправка с ящика приостановлена: IP в чёрном списке. Проверьте вкладку «Доставляемость»."
+          : budget.reason === "POLICY_BLOCK"
+            ? "Отправка с ящика приостановлена из-за спам-блокировки. Проверьте вкладку «Доставляемость»."
+            : budget.reason === "AUTH_REQUIRED"
+              ? "Требуется повторная проверка SMTP-авторизации ящика."
+              : budget.reason === "RATE_LIMIT"
+                ? "Временная пауза из-за ограничения скорости почтового провайдера."
+                : "Лимит или интервал отправки ящика исчерпан";
       requireValue(
-        scheduled ? units <= budget.limit : budget.available,
-        "Лимит или интервал отправки ящика исчерпан",
+        scheduled
+          ? units <= budget.limit &&
+              !["SPAM_RBL_BLOCK", "POLICY_BLOCK", "AUTH_REQUIRED"].includes(
+                budget.reason,
+              )
+          : budget.available,
+        budgetError,
       );
       if (input.draftId)
         requireValue(

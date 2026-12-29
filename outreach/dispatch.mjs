@@ -65,17 +65,49 @@ export class Dispatch {
       .run(id, JSON.stringify(settings));
     return this.policy(id);
   }
-  checked(id, now = Date.now()) {
+  checked(id, now = Date.now(), { clearSpamBlock = false } = {}) {
     this.save(id, {});
+    if (!clearSpamBlock) {
+      const current = this.db
+        .prepare(
+          "SELECT blocked, reason FROM mailbox_dispatch_policy WHERE mailbox_id=?",
+        )
+        .get(id);
+      const hasUnresolvedSpam =
+        this.store.diagnostics?.hasUnresolvedSpamBlock?.(id) || false;
+      if (
+        current?.blocked &&
+        ["SPAM_RBL_BLOCK", "POLICY_BLOCK"].includes(current.reason) &&
+        hasUnresolvedSpam
+      ) {
+        this.db
+          .prepare(
+            "UPDATE mailbox_dispatch_policy SET checked_at=? WHERE mailbox_id=?",
+          )
+          .run(now, id);
+        return;
+      }
+    }
     this.db
       .prepare(
         "UPDATE mailbox_dispatch_policy SET checked_at=?,paused_until=0,blocked=0,reason='' WHERE mailbox_id=?",
       )
       .run(now, id);
   }
+  clearSpamPolicyBlock(id, now = Date.now()) {
+    this.save(id, {});
+    this.db
+      .prepare(
+        `UPDATE mailbox_dispatch_policy
+         SET checked_at=?, paused_until=0, blocked=0, reason=''
+         WHERE mailbox_id=? AND (blocked=0 OR reason IN ('SPAM_RBL_BLOCK','POLICY_BLOCK','RATE_LIMIT',''))`,
+      )
+      .run(now, id);
+  }
   fail(id, error, now = Date.now()) {
     const code = String(error.code || ""),
-      response = Number(error.responseCode);
+      response = Number(error.responseCode),
+      reply = String(error.response || error.message || "").slice(0, 1000);
     let reason = "",
       blocked = 0,
       pause = 0;
@@ -83,10 +115,13 @@ export class Dispatch {
       reason = "AUTH_REQUIRED";
       blocked = 1;
     } else if (
-      /(?:5\.7\.|spam|policy|blocked)/i.test(
-        String(error.response || "").slice(0, 1000),
+      /\b(?:spamhaus|zen\.spamhaus|barracuda|spamcop|sorbs|uceprotect|proofpoint|cloudmark|rbl|dnsbl|blocklist|blacklist|blacklisted|s3140|s3150|as\(1450\))\b/i.test(
+        reply,
       )
     ) {
+      reason = "SPAM_RBL_BLOCK";
+      blocked = 1;
+    } else if (/(?:5\.7\.|spam|policy|blocked)/i.test(reply)) {
       reason = "POLICY_BLOCK";
       blocked = 1;
     } else if ([421, 450, 451, 452].includes(response)) {
