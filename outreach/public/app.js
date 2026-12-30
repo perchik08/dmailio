@@ -3453,7 +3453,7 @@ function mailboxDetailMarkup(m, pane = "") {
       ? `<div class="diag-banner critical" ${mailboxDetailTab === "diagnostics" ? "hidden" : ""}>
           <div><strong>${escape(bannerTitle)}</strong><p>${escape(bannerText)}</p></div>
           <div class="actions"><button id="banner-open-diagnostics">Открыть разбор</button>
-            ${block?.requiresAuth ? "" : '<button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>'}
+            ${block?.requiresAuth ? '<button id="banner-verify-mailbox" class="primary">Проверить подключение</button>' : '<button id="banner-resolve-diagnostics" class="primary">Я исправил, продолжить</button>'}
           </div>
         </div>`
       : "";
@@ -3512,6 +3512,11 @@ async function renderMailboxDetail() {
   click("banner-open-diagnostics", () => {
     root.querySelector('[data-detail-tab="diagnostics"]').focus();
     return selectTab("diagnostics");
+  });
+  click("banner-verify-mailbox", async () => {
+    await api(`/mailboxes/${m.id}/verify`, {});
+    await refresh();
+    notice("Подключение SMTP/IMAP проверено");
   });
   click("banner-resolve-diagnostics", () => resolveMailboxDiagnostics(m.id));
   click("detail-manual-pause", async (event) => {
@@ -3673,11 +3678,13 @@ async function renderMailboxDiagnostics(detail, content, revision) {
       : "";
   const block = mailboxBlockInfo(data.policy);
   const paused = !block && Number(data.policy?.pausedUntil || 0) > Date.now();
-  const statusLabel = block
-    ? "На паузе (блокировка)"
-    : paused
-      ? "Временная пауза"
-      : "Активен";
+  const statusLabel = block?.requiresAuth
+    ? "Ошибка авторизации"
+    : block
+      ? "На паузе (блокировка)"
+      : paused
+        ? "Временная пауза"
+        : "Активен";
   const statusClass = block ? "critical" : paused ? "warning" : "healthy";
   const statusDetail = block
     ? block.detail
@@ -3698,6 +3705,7 @@ async function renderMailboxDiagnostics(detail, content, revision) {
       <div><h2>Управление и проверка репутации</h2><p class="hint">Проверяет лимит SPF-запросов (RFC 7208), DKIM-селектор, PTR-запись и кэш чёрных списков</p></div>
       <div class="actions">
         <button id="diag-recheck">Перепроверить DNS / IP</button>
+        ${block?.requiresAuth ? '<button id="diag-verify" class="primary">Проверить подключение SMTP</button>' : ""}
         ${canResolve ? '<button id="diag-resolve" class="primary">Я исправил, продолжить</button>' : ""}
       </div>
     </div>
@@ -3774,6 +3782,11 @@ async function renderMailboxDiagnostics(detail, content, revision) {
     }
   </section>`;
 
+  click("diag-verify", async () => {
+    await api(`/mailboxes/${m.id}/verify`, {});
+    await refresh();
+    notice("Подключение SMTP/IMAP проверено");
+  });
   click("diag-resolve", () => resolveMailboxDiagnostics(m.id));
   click("diag-recheck", async (event) => {
     const button = event.currentTarget;
@@ -4083,7 +4096,17 @@ function healthBody(m) {
     ["Успешная отправка", m.health.parts.sending, 20],
     ["Получение прогревочных писем", m.health.parts.receiving, 15],
   ];
-  return `<div class="health-total"><strong>${m.health.score}</strong><span>из 100</span></div><div class="health-parts">${parts.map(([name, value, max]) => `<div><div class="row spaced"><span>${name}</span><strong>${value}/${max}</strong></div><div class="progress"><span style="width:${Math.round((value / max) * 100)}%"></span></div></div>`).join("")}</div><p class="hint">Это техническая оценка Dmailio: подключение, свежесть синхронизации и результаты контрольного обмена. Она не измеряет репутацию домена и не гарантирует попадание во входящие.</p>`;
+  const penalty = m.dispatchPolicy?.blocked
+    ? m.dispatchPolicy.reason === "AUTH_REQUIRED"
+      ? "−35 · ошибка SMTP-авторизации"
+      : "−35 · активная спам/RBL-блокировка"
+    : m.diagnostics?.critical > 0
+      ? "−25 · критические проблемы доставляемости"
+      : "";
+  const notice = penalty
+    ? `<div class="diag-banner critical"><strong>${escape(penalty)}</strong>${m.health.score === 0 ? "<p>Минимальная оценка — 0 баллов.</p>" : ""}</div>`
+    : "";
+  return `<div class="health-total"><strong>${escape(m.health.score)}</strong><span>из 100</span></div><div class="health-parts">${parts.map(([name, value, max]) => `<div><div class="row spaced"><span>${escape(name)}</span><strong>${escape(value)}/${escape(max)}</strong></div><div class="progress"><span style="width:${escape(Math.round((value / max) * 100))}%"></span></div></div>`).join("")}</div>${notice}<p class="hint">Это техническая оценка Dmailio: подключение, свежесть синхронизации и результаты контрольного обмена. Она не измеряет репутацию домена и не гарантирует попадание во входящие.</p>`;
 }
 
 function healthDialog(m) {
