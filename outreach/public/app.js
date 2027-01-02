@@ -497,6 +497,7 @@ try {
 }
 
 function createWorkspace(outreach) {
+  const showMarketing = !currentAccount || currentAccount.role === "admin";
   root.innerHTML = `<div class="shell ${outreach ? "outreach-workspace" : ""}"><aside class="sidebar">${outreach ? `<div class="sidebar-heading"><div class="logo" aria-label="dmailio">d<span>mailio</span></div><button class="sidebar-toggle" type="button" aria-controls="workspace-nav"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/><path class="sidebar-chevron" d="m16.5 9-3 3 3 3"/></svg></button></div>` : '<div class="logo">dmailio</div>'}${outreach ? '<button class="outreach-menu" type="button" aria-expanded="false" aria-controls="workspace-nav">Меню</button>' : '<div class="subtle">Аутрич для вашей команды</div>'}<nav id="workspace-nav">${[
     ["campaigns", "Кампании", "bullhorn"],
     ["lead-lists", "Списки", "file-table"],
@@ -505,10 +506,14 @@ function createWorkspace(outreach) {
     ["analytics", "Аналитика", "chart-bar"],
     ["mailboxes", "Почты", "envelope"],
     ["notifications", "Уведомления", "bell"],
-    ["marketing-contacts", "Контакты", "address-book"],
-    ["marketing-lists", "Списки рассылки", "list-ul"],
-    ["marketing-letters", "Письма рассылок", "file-lines"],
-    ["marketing-senders", "Отправители рассылок", "paper-plane"],
+    ...(showMarketing
+      ? [
+          ["marketing-contacts", "Контакты", "address-book"],
+          ["marketing-lists", "Списки рассылки", "list-ul"],
+          ["marketing-letters", "Письма рассылок", "file-lines"],
+          ["marketing-senders", "Отправители рассылок", "paper-plane"],
+        ]
+      : []),
   ]
     .map(([id, name, glyph]) =>
       !outreach || id.startsWith("marketing-")
@@ -517,7 +522,7 @@ function createWorkspace(outreach) {
     )
     .join(
       "",
-    )}${outreach ? "</details>" : ""}</nav><footer>${outreach ? "" : "<p>Письма, которые становятся диалогами.</p>"}${outreach ? `<button id="logout" aria-label="Выйти" title="Выйти">${icon("right-from-bracket")}<span class="nav-label">Выйти</span></button>` : `<button id="logout">${icon("right-from-bracket")}Выйти</button>`}</footer></aside><main class="content"></main></div>`;
+    )}${outreach && showMarketing ? "</details>" : ""}</nav><footer>${outreach ? "" : "<p>Письма, которые становятся диалогами.</p>"}${currentAccount?.email || currentAccount?.name ? `<div class="account-badge" title="${escape(currentAccount.email || currentAccount.name)}"><strong>${escape(currentAccount.name || currentAccount.email)}</strong>${currentAccount.email && currentAccount.name && currentAccount.name !== currentAccount.email ? `<small>${escape(currentAccount.email)}</small>` : ""}</div>` : ""}${outreach ? `<button id="logout" aria-label="Выйти" title="Выйти">${icon("right-from-bracket")}<span class="nav-label">Выйти</span></button>` : `<button id="logout">${icon("right-from-bracket")}Выйти</button>`}</footer></aside><main class="content"></main></div>`;
   if (outreach) bindSidebarToggle();
   const menu = root.querySelector(".outreach-menu");
   if (menu)
@@ -647,20 +652,137 @@ function screenLoadFailed(error, retry) {
   host.removeAttribute("aria-busy");
   loadingFailure(host, error, retry);
 }
+let currentAccount = null;
 function login() {
   clearTimeout(screenLoadingTimer);
   workspaceLoaded = false;
+  currentAccount = null;
   state = { mailboxes: [], campaigns: [] };
-  screenRevision++;
+  const revision = ++screenRevision;
   progressRevision++;
   root.querySelector("#marketing-root")?.disposeLetter?.();
-  root.innerHTML =
-    '<form class="login"><div class="logo">dmailio</div><h1>Войти в команду</h1><p class="hint">Введите пароль администратора вашей установки.</p><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Войти</button></form>';
-  root.querySelector("form").onsubmit = action(async (e) => {
-    e.preventDefault();
-    await api("/login", { password: new FormData(e.target).get("password") });
-    await refresh({ transition: true });
-  });
+  const params = new URLSearchParams(location.search);
+  const authError = params.get("auth_error") || "";
+  if (authError && history.replaceState) {
+    params.delete("auth_error");
+    const clean =
+      location.pathname +
+      (params.toString() ? "?" + params.toString() : "") +
+      location.hash;
+    history.replaceState(null, "", clean);
+  }
+  const renderPasswordLogin = () => {
+    root.innerHTML =
+      '<form class="login"><div class="logo">dmailio</div><h1>Войти в команду</h1><p class="hint">Введите пароль администратора вашей установки.</p><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Войти</button></form>';
+    root.querySelector("form").onsubmit = action(async (e) => {
+      e.preventDefault();
+      await api("/login", { password: new FormData(e.target).get("password") });
+      await refresh({ transition: true });
+    });
+  };
+  const renderMultiTenantLogin = (providers) => {
+    const oauthButtons = [
+      providers.yandex
+        ? `<a class="auth-oauth-btn yandex" href="/api/auth/yandex/start">Войти через Яндекс ID</a>`
+        : "",
+      providers.vk
+        ? `<a class="auth-oauth-btn vk" href="/api/auth/vk/start">Войти через VK ID</a>`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("");
+    const emailForm = providers.emailOtp
+      ? `<form id="auth-otp-form" class="auth-otp-form">
+          <div id="auth-otp-email-step">
+            <label>Электронная почта<input name="email" type="email" autocomplete="email" placeholder="you@example.ru" required></label>
+            <button type="submit" class="primary auth-submit">Получить код на почту</button>
+          </div>
+          <div id="auth-otp-code-step" hidden>
+            <p class="hint" id="auth-otp-sent-hint"></p>
+            <label>Код из письма (6 цифр)<input name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"></label>
+            <div class="auth-otp-actions">
+              <button type="submit" class="primary">Войти в кабинет</button>
+              <button type="button" id="auth-otp-back">Другой email</button>
+            </div>
+          </div>
+        </form>`
+      : "";
+    const passwordBlock = providers.password
+      ? `<details class="auth-admin-toggle"><summary>Вход администратора по паролю</summary><form id="auth-password-form"><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Войти</button></form></details>`
+      : "";
+    root.innerHTML = `<div class="login auth-card">
+      <div class="logo">dmailio</div>
+      <h1>Личный кабинет</h1>
+      <p class="hint">Войдите или зарегистрируйтесь, чтобы запускать аутрич-кампании из своего изолированного кабинета.</p>
+      ${authError ? `<div class="alert connection-error">${escape(authError)}</div>` : ""}
+      ${oauthButtons ? `<div class="auth-oauth-group">${oauthButtons}</div>` : ""}
+      ${oauthButtons && emailForm ? '<div class="auth-divider"><span>или по коду на почту</span></div>' : ""}
+      ${emailForm}
+      ${!oauthButtons && !emailForm && !passwordBlock ? '<p class="hint">Способы входа не настроены на сервере. Укажите переменные AUTH_SMTP_*, YANDEX_CLIENT_* или VK_CLIENT_ID.</p>' : ""}
+      ${passwordBlock}
+    </div>`;
+
+    const otpForm = root.querySelector("#auth-otp-form");
+    if (otpForm) {
+      let step = "email";
+      let pendingEmail = "";
+      const emailStep = otpForm.querySelector("#auth-otp-email-step");
+      const codeStep = otpForm.querySelector("#auth-otp-code-step");
+      const hint = otpForm.querySelector("#auth-otp-sent-hint");
+      const emailInput = otpForm.querySelector('input[name="email"]');
+      const codeInput = otpForm.querySelector('input[name="code"]');
+      otpForm.querySelector("#auth-otp-back").onclick = () => {
+        step = "email";
+        codeInput.value = "";
+        codeInput.required = false;
+        emailInput.required = true;
+        codeStep.hidden = true;
+        emailStep.hidden = false;
+        emailInput.focus();
+      };
+      otpForm.onsubmit = action(async (e) => {
+        e.preventDefault();
+        if (step === "email") {
+          const res = await api("/auth/email/request", {
+            email: emailInput.value.trim(),
+          });
+          pendingEmail = res.email;
+          step = "code";
+          emailStep.hidden = true;
+          codeStep.hidden = false;
+          emailInput.required = false;
+          codeInput.required = true;
+          hint.textContent = `Мы отправили 6-значный код на ${pendingEmail}. Введите его ниже.`;
+          codeInput.focus();
+          return;
+        }
+        await api("/auth/email/verify", {
+          email: pendingEmail,
+          code: codeInput.value.trim(),
+        });
+        await refresh({ transition: true });
+      });
+    }
+    const passForm = root.querySelector("#auth-password-form");
+    if (passForm) {
+      passForm.onsubmit = action(async (e) => {
+        e.preventDefault();
+        await api("/login", {
+          password: new FormData(e.target).get("password"),
+        });
+        await refresh({ transition: true });
+      });
+    }
+  };
+
+  renderPasswordLogin();
+  fetch("/api/auth/providers", { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((providers) => {
+      if (revision !== screenRevision || !providers) return;
+      if (providers.multiTenant) renderMultiTenantLogin(providers);
+    })
+    .catch(() => {});
 }
 async function refresh({ transition = false, hashChanged = false } = {}) {
   const revision = ++screenRevision;
@@ -699,7 +821,22 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
     if (revision !== screenRevision) return;
     state = next;
     workspaceLoaded = true;
-    if (location.hash.startsWith("#marketing/")) {
+    if (!currentAccount) {
+      api("/auth/me")
+        .then((res) => {
+          if (res?.user) {
+            currentAccount = res.user;
+            if (currentAccount.role !== "admin") {
+              root.querySelector(".marketing-switch")?.remove();
+            }
+          }
+        })
+        .catch(() => {});
+    }
+    if (
+      location.hash.startsWith("#marketing/") &&
+      (!currentAccount || currentAccount.role === "admin")
+    ) {
       current = null;
       page = location.hash.startsWith("#marketing/senders")
         ? "marketing-senders"

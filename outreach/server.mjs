@@ -43,6 +43,17 @@ import { MarketingAPI } from "./marketing/api.mjs";
 import { errorBody, MarketingError } from "./marketing/contracts.mjs";
 import { configuredMarketing } from "./marketing/config.mjs";
 import { CountdownCache } from "./marketing/countdown.mjs";
+import { loadAuthConfig } from "./auth/config.mjs";
+import { AuthStore } from "./auth/store.mjs";
+import { TenantManager } from "./auth/tenant-manager.mjs";
+import {
+  exchangeVkCode,
+  exchangeYandexCode,
+  generatePkce,
+  sendOtpEmail,
+  vkAuthorizeUrl,
+  yandexAuthorizeUrl,
+} from "./auth/providers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hash = (s) => createHash("sha256").update(String(s)).digest();
@@ -91,48 +102,106 @@ async function verifyMailbox(store, gateway, id) {
     });
   }
 }
-export function createApp({
-  store,
-  password,
-  publicURL,
-  gateway,
-  worker,
-  dnsChecker = checkDomainDNS,
-  mxResolver,
-  marketing = new MarketingAPI(),
-}) {
-  requireValue(
-    typeof password === "string" && password.length >= 16,
-    "DMAILIO_PASSWORD: минимум 16 символов",
-  );
+function bindTelegramBot(store, gateway, worker) {
+  if (!store?.notifications?.telegramBot) return;
   store.notifications.telegramBot.verifyMailbox = (id) =>
     verifyMailbox(store, gateway, id);
   store.notifications.telegramBot.worker = worker;
   store.notifications.telegramBot.getHealth = () =>
     systemHealth(store, worker, false, false, (data) => data);
+}
+export function createApp({
+  store: defaultStore,
+  password,
+  publicURL,
+  gateway: defaultGateway,
+  worker: defaultWorker,
+  dnsChecker = checkDomainDNS,
+  mxResolver,
+  marketing = new MarketingAPI(),
+  accounts = null,
+}) {
+  const multiTenant = Boolean(accounts?.authStore && accounts?.tenants);
+  const passwordEnabled = typeof password === "string" && password.length >= 16;
+  if (!multiTenant) {
+    requireValue(passwordEnabled, "DMAILIO_PASSWORD: минимум 16 символов");
+  }
+  const authConfig =
+    accounts?.config ||
+    loadAuthConfig(
+      { DMAILIO_PASSWORD: passwordEnabled ? password : "" },
+      publicURL,
+    );
+  const sendOtp = accounts?.sendOtpImpl || sendOtpEmail;
+  const authFetch = accounts?.fetchImpl || fetch;
+  if (defaultStore) {
+    bindTelegramBot(defaultStore, defaultGateway, defaultWorker);
+  }
   const scoreDeliverability = createDeliverabilityScorer({
     dnsChecker,
     mxResolver,
   });
-  const dnsReputation =
-    worker?.dnsReputation ||
-    createDnsReputationService({
-      diagnosticsStore: store.diagnostics,
-      resolver: mxResolver,
-    });
-  marketing.senders = new Senders(store, gateway);
-  marketing.transport = new MarketingTransport(
-    store,
-    gateway,
-    marketing.senders,
-  );
-  if (marketing.letters) marketing.letters.senders = marketing.senders;
+  const defaultDnsReputation = defaultStore
+    ? defaultWorker?.dnsReputation ||
+      createDnsReputationService({
+        diagnosticsStore: defaultStore.diagnostics,
+        resolver: mxResolver,
+      })
+    : null;
+  if (defaultStore) {
+    marketing.senders = new Senders(defaultStore, defaultGateway);
+    marketing.transport = new MarketingTransport(
+      defaultStore,
+      defaultGateway,
+      marketing.senders,
+    );
+    if (marketing.letters) marketing.letters.senders = marketing.senders;
+  }
   const origin = new URL(publicURL).origin;
   const secure = origin.startsWith("https:");
   const sessions = new Map();
   const countdowns = new CountdownCache();
   const attempts = new Map();
+  const setSessionCookie = (res, token, maxAgeSec = 14 * 86400) => {
+    res.setHeader(
+      "Set-Cookie",
+      `dmailio=${token}; HttpOnly; SameSite=${multiTenant ? "Lax" : "Strict"}; Path=/; Max-Age=${maxAgeSec}${secure ? "; Secure" : ""}`,
+    );
+  };
+  const trustProxy = Boolean(authConfig.trustProxy);
+  const clientIp = (req) => {
+    if (trustProxy) {
+      const realIp = String(req.headers["x-real-ip"] || "").trim();
+      if (realIp && realIp.length <= 64) return realIp;
+      const fwd = String(req.headers["x-forwarded-for"] || "")
+        .split(",")[0]
+        .trim();
+      if (fwd && fwd.length <= 64) return fwd;
+    }
+    return String(req.socket.remoteAddress || "");
+  };
+  const checkRateLimit = (ip, max = 15) => {
+    const a = attempts.get(ip) || { count: 0, until: 0 };
+    if (a.until < Date.now()) {
+      a.count = 0;
+      a.until = Date.now() + 900000;
+    }
+    a.count++;
+    attempts.set(ip, a);
+    return a.count <= max;
+  };
+  const redirectWithAuthError = (res, message) => {
+    res.writeHead(302, {
+      Location: `/?auth_error=${encodeURIComponent(String(message || "Ошибка авторизации").slice(0, 200))}`,
+    });
+    res.end();
+  };
   return createServer(async (req, res) => {
+    let store = defaultStore;
+    let gateway = defaultGateway;
+    let worker = defaultWorker;
+    let dnsReputation = defaultDnsReputation;
+    let currentUser = null;
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
@@ -154,14 +223,16 @@ export function createApp({
       const url = new URL(req.url, origin);
       const path = url.pathname;
       const method = req.method;
-      const health = (details) =>
-        systemHealth(
+      const health = (details) => {
+        if (!store) return send({ ok: true, status: "ok", multiTenant: true });
+        return systemHealth(
           store,
           worker,
           details,
           url.searchParams.get("strict") === "1",
           send,
         );
+      };
       if (path === "/healthz") return health(false);
       if (path.startsWith("/marketing-countdown/") && method === "GET") {
         try {
@@ -200,7 +271,11 @@ export function createApp({
       }
       const link = path.match(/^\/click\/([a-f0-9]{48})$/);
       if (link && method === "GET") {
-        const target = store.followLink(link[1]);
+        const targetStore =
+          (multiTenant
+            ? accounts.tenants.resolvePublic("click", link[1])?.store
+            : null) || store;
+        const target = targetStore?.followLink(link[1]);
         if (!target) return send({ error: "Ссылка не найдена" }, 404);
         res.writeHead(302, { Location: target });
         return res.end();
@@ -208,7 +283,12 @@ export function createApp({
       const opt = path.match(/^\/unsubscribe\/([a-f0-9]{48})$/);
       if (opt) {
         if (method === "POST") {
-          store.unsubscribe(opt[1]);
+          const targetStore =
+            (multiTenant
+              ? accounts.tenants.resolvePublic("message", opt[1])?.store
+              : null) || store;
+          requireValue(targetStore, "Ссылка не найдена");
+          targetStore.unsubscribe(opt[1]);
           return send(
             "Вы отписались от рассылки.",
             200,
@@ -224,7 +304,11 @@ export function createApp({
       }
       const pixel = path.match(/^\/open\/([a-f0-9]{48})\.gif$/);
       if (pixel && method === "GET") {
-        store.track(pixel[1]);
+        const targetStore =
+          (multiTenant
+            ? accounts.tenants.resolvePublic("message", pixel[1])?.store
+            : null) || store;
+        targetStore?.track(pixel[1]);
         return send(
           Buffer.from(
             "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -237,11 +321,20 @@ export function createApp({
       const telegramWebhook =
         method === "POST" && path === "/api/telegram/webhook";
       const secret = req.headers["x-telegram-bot-api-secret-token"];
-      if (
-        telegramWebhook &&
-        !store.notifications.telegramBot.authorized(secret)
-      )
-        return send({ ok: false, error: "Forbidden" }, 403);
+      let webhookStore = store;
+      if (telegramWebhook) {
+        if (multiTenant) {
+          const resolved = accounts.tenants.resolveTelegramWebhook(secret);
+          if (resolved) {
+            bindTelegramBot(resolved.store, resolved.gateway, resolved.worker);
+            webhookStore = resolved.store;
+          } else if (!store?.notifications?.telegramBot?.authorized(secret)) {
+            return send({ ok: false, error: "Forbidden" }, 403);
+          }
+        } else if (!store.notifications.telegramBot.authorized(secret)) {
+          return send({ ok: false, error: "Forbidden" }, 403);
+        }
+      }
       if (
         !telegramWebhook &&
         !["GET", "HEAD"].includes(method) &&
@@ -288,23 +381,205 @@ export function createApp({
         const raw = Buffer.concat(chunks).toString();
         if (telegramWebhook) {
           const update = JSON.parse(raw);
-          await store.notifications.telegramBot.receive(update, secret);
+          await webhookStore.notifications.telegramBot.receive(update, secret);
           return send({ ok: true });
         }
         data = raw ? JSON.parse(raw) : {};
       }
+      // Public auth discovery & OAuth / Email OTP routes
+      if (path === "/api/auth/providers" && method === "GET") {
+        return send({
+          multiTenant,
+          emailOtp: Boolean(multiTenant && authConfig.emailOtp?.enabled),
+          yandex: Boolean(multiTenant && authConfig.yandex?.enabled),
+          vk: Boolean(multiTenant && authConfig.vk?.enabled),
+          password: passwordEnabled,
+        });
+      }
+      if (
+        multiTenant &&
+        path === "/api/auth/email/request" &&
+        method === "POST"
+      ) {
+        if (!authConfig.emailOtp?.enabled)
+          return send({ error: "Вход по коду на Email не настроен" }, 503);
+        const ip = clientIp(req);
+        if (!checkRateLimit(`otp:${ip}`, 10))
+          return send(
+            { error: "Слишком много запросов. Повторите через 15 минут." },
+            429,
+          );
+        const issued = accounts.authStore.issueEmailOtp(data.email);
+        await sendOtp(authConfig.emailOtp.smtp, {
+          to: issued.email,
+          code: issued.code,
+        });
+        return send({
+          ok: true,
+          email: issued.email,
+          cooldownSeconds: issued.cooldownSeconds,
+        });
+      }
+      if (
+        multiTenant &&
+        path === "/api/auth/email/verify" &&
+        method === "POST"
+      ) {
+        if (!authConfig.emailOtp?.enabled)
+          return send({ error: "Вход по коду на Email не настроен" }, 503);
+        const ip = clientIp(req);
+        if (!checkRateLimit(`otp-verify:${ip}`, 20))
+          return send(
+            { error: "Слишком много попыток. Повторите через 15 минут." },
+            429,
+          );
+        const user = accounts.authStore.verifyEmailOtp(data.email, data.code);
+        if (data.name && !user.name) {
+          accounts.authStore.updateProfile(user.id, { name: data.name });
+        }
+        const session = accounts.authStore.createSession(user.id, {
+          ip,
+          userAgent: req.headers["user-agent"] || "",
+        });
+        accounts.tenants.get(user.id);
+        setSessionCookie(res, session.token);
+        return send({ ok: true, user: accounts.authStore.getUser(user.id) });
+      }
+      if (
+        multiTenant &&
+        path === "/api/auth/yandex/start" &&
+        method === "GET"
+      ) {
+        if (!authConfig.yandex?.enabled)
+          return redirectWithAuthError(res, "Вход через Яндекс ID не настроен");
+        const state = accounts.authStore.createOAuthState("yandex", {
+          nextPath: url.searchParams.get("next") || "/",
+        });
+        res.writeHead(302, {
+          Location: yandexAuthorizeUrl({
+            clientId: authConfig.yandex.clientId,
+            redirectUri: authConfig.yandex.redirectUri,
+            state,
+          }),
+        });
+        return res.end();
+      }
+      if (
+        multiTenant &&
+        path === "/api/auth/yandex/callback" &&
+        method === "GET"
+      ) {
+        if (!authConfig.yandex?.enabled)
+          return redirectWithAuthError(res, "Вход через Яндекс ID не настроен");
+        const errParam = url.searchParams.get("error");
+        if (errParam)
+          return redirectWithAuthError(
+            res,
+            url.searchParams.get("error_description") ||
+              "Яндекс ID отменил вход",
+          );
+        const saved = accounts.authStore.consumeOAuthState(
+          "yandex",
+          url.searchParams.get("state"),
+        );
+        const code = url.searchParams.get("code");
+        if (!saved || !code)
+          return redirectWithAuthError(
+            res,
+            "Сессия входа устарела. Попробуйте войти снова.",
+          );
+        try {
+          const profile = await exchangeYandexCode(
+            {
+              clientId: authConfig.yandex.clientId,
+              clientSecret: authConfig.yandex.clientSecret,
+              code,
+              redirectUri: authConfig.yandex.redirectUri,
+            },
+            { fetchImpl: authFetch },
+          );
+          const user = accounts.authStore.findOrCreateUser(profile);
+          const session = accounts.authStore.createSession(user.id, {
+            ip: clientIp(req),
+            userAgent: req.headers["user-agent"] || "",
+          });
+          accounts.tenants.get(user.id);
+          setSessionCookie(res, session.token);
+          res.writeHead(302, { Location: saved.nextPath || "/" });
+          return res.end();
+        } catch (err) {
+          return redirectWithAuthError(res, err.message);
+        }
+      }
+      if (multiTenant && path === "/api/auth/vk/start" && method === "GET") {
+        if (!authConfig.vk?.enabled)
+          return redirectWithAuthError(res, "Вход через VK ID не настроен");
+        const { codeVerifier, codeChallenge } = generatePkce();
+        const state = accounts.authStore.createOAuthState("vk", {
+          codeVerifier,
+          nextPath: url.searchParams.get("next") || "/",
+        });
+        res.writeHead(302, {
+          Location: vkAuthorizeUrl({
+            clientId: authConfig.vk.clientId,
+            redirectUri: authConfig.vk.redirectUri,
+            state,
+            codeChallenge,
+          }),
+        });
+        return res.end();
+      }
+      if (multiTenant && path === "/api/auth/vk/callback" && method === "GET") {
+        if (!authConfig.vk?.enabled)
+          return redirectWithAuthError(res, "Вход через VK ID не настроен");
+        const errParam = url.searchParams.get("error");
+        if (errParam)
+          return redirectWithAuthError(
+            res,
+            url.searchParams.get("error_description") || "VK ID отменил вход",
+          );
+        const stateVal = url.searchParams.get("state");
+        const saved = accounts.authStore.consumeOAuthState("vk", stateVal);
+        const code = url.searchParams.get("code");
+        const deviceId = url.searchParams.get("device_id") || "";
+        if (!saved || !code)
+          return redirectWithAuthError(
+            res,
+            "Сессия входа устарела. Попробуйте войти снова.",
+          );
+        try {
+          const profile = await exchangeVkCode(
+            {
+              clientId: authConfig.vk.clientId,
+              clientSecret: authConfig.vk.clientSecret,
+              code,
+              deviceId,
+              codeVerifier: saved.codeVerifier,
+              redirectUri: authConfig.vk.redirectUri,
+              state: stateVal,
+            },
+            { fetchImpl: authFetch },
+          );
+          const user = accounts.authStore.findOrCreateUser(profile);
+          const session = accounts.authStore.createSession(user.id, {
+            ip: clientIp(req),
+            userAgent: req.headers["user-agent"] || "",
+          });
+          accounts.tenants.get(user.id);
+          setSessionCookie(res, session.token);
+          res.writeHead(302, { Location: saved.nextPath || "/" });
+          return res.end();
+        } catch (err) {
+          return redirectWithAuthError(res, err.message);
+        }
+      }
       for (const [key, value] of sessions)
         if (value < Date.now()) sessions.delete(key);
       if (path === "/api/login" && method === "POST") {
-        const ip = req.socket.remoteAddress;
-        const a = attempts.get(ip) || { count: 0, until: 0 };
-        if (a.until < Date.now()) {
-          a.count = 0;
-          a.until = Date.now() + 900000;
-        }
-        a.count++;
-        attempts.set(ip, a);
-        if (a.count > 15)
+        if (!passwordEnabled)
+          return send({ error: "Вход по паролю отключён" }, 403);
+        const ip = clientIp(req);
+        if (!checkRateLimit(ip, 15))
           return send(
             { error: "Слишком много попыток. Повторите через 15 минут." },
             429,
@@ -314,16 +589,42 @@ export function createApp({
         attempts.delete(ip);
         const token = randomBytes(32).toString("hex");
         sessions.set(token, Date.now() + 12 * 3600000);
-        res.setHeader(
-          "Set-Cookie",
-          `dmailio=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure ? "; Secure" : ""}`,
-        );
+        setSessionCookie(res, token, 43200);
         return send({ ok: true });
       }
       const token = req.headers.cookie?.match(
         /(?:^|;\s*)dmailio=([a-f0-9]{64})(?:;|$)/,
       )?.[1];
-      if (path.startsWith("/api/") && !sessions.has(token))
+      let authenticated = false;
+      if (multiTenant && token) {
+        const dbSession = accounts.authStore.getSession(token);
+        if (dbSession) {
+          authenticated = true;
+          currentUser = dbSession.user;
+          const tenant = accounts.tenants.get(dbSession.userId);
+          bindTelegramBot(tenant.store, tenant.gateway, tenant.worker);
+          store = tenant.store;
+          gateway = tenant.gateway;
+          worker = tenant.worker;
+          dnsReputation = tenant.dnsReputation;
+        }
+      }
+      if (
+        !authenticated &&
+        passwordEnabled &&
+        sessions.has(token) &&
+        defaultStore
+      ) {
+        authenticated = true;
+        currentUser = {
+          id: "admin",
+          email: "",
+          name: "Администратор",
+          role: "admin",
+          providers: ["password"],
+        };
+      }
+      if (path.startsWith("/api/") && !authenticated)
         return send(
           path.startsWith("/api/marketing/")
             ? errorBody(
@@ -332,12 +633,21 @@ export function createApp({
             : { error: "Войдите в Dmailio" },
           401,
         );
+      if (path === "/api/auth/me" && method === "GET") {
+        return send({ user: currentUser, multiTenant });
+      }
+      if (path === "/api/auth/profile" && method === "POST") {
+        requireValue(
+          multiTenant && currentUser?.id && currentUser.id !== "admin",
+          "Профиль доступен только для личных кабинетов",
+        );
+        const updated = accounts.authStore.updateProfile(currentUser.id, data);
+        return send({ ok: true, user: updated });
+      }
       if (path === "/api/logout" && method === "POST") {
         sessions.delete(token);
-        res.setHeader(
-          "Set-Cookie",
-          `dmailio=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? "; Secure" : ""}`,
-        );
+        if (multiTenant) accounts.authStore.deleteSession(token);
+        setSessionCookie(res, "", 0);
         return send({ ok: true });
       }
       if (path === "/api/system/health" && method === "GET")
@@ -377,6 +687,21 @@ export function createApp({
           leadLists: store.leadLists(),
           workerError: worker?.lastError || "",
         });
+      if (
+        path.startsWith("/api/marketing/") &&
+        multiTenant &&
+        currentUser?.role !== "admin"
+      )
+        return send(
+          errorBody(
+            new MarketingError(
+              "FORBIDDEN",
+              "Массовые рассылки доступны только администратору",
+              403,
+            ),
+          ),
+          403,
+        );
       if (
         await marketing.handle({
           path,
@@ -1018,7 +1343,7 @@ export function createApp({
           },
           e.code === "TELEGRAM_ERROR"
             ? 502
-            : [404, 409].includes(e.status)
+            : [401, 403, 404, 409, 429, 502, 503].includes(e.status)
               ? e.status
               : 400,
         );
@@ -1093,13 +1418,43 @@ if (
   const port = Number(process.env.PORT || 9100);
   const publicURL =
     process.env.DMAILIO_PUBLIC_URL || `http://localhost:${port}`;
-  const store = new Store(
-    join(dataDir, "outreach.sqlite"),
-    process.env.DMAILIO_KEY,
-  );
-  const gateway = new MailGateway(store, publicURL);
-  const worker = new Worker(store, gateway);
+  const authConfig = loadAuthConfig(process.env, publicURL);
   const marketing = await configuredMarketing();
+  let store = null;
+  let gateway = null;
+  let worker = null;
+  let accounts = null;
+  if (authConfig.multiTenant) {
+    const authStore = new AuthStore(
+      join(dataDir, "auth.sqlite"),
+      process.env.DMAILIO_KEY,
+    );
+    const tenants = new TenantManager({
+      dataDir,
+      key: process.env.DMAILIO_KEY,
+      publicURL,
+      authStore,
+    });
+    accounts = { config: authConfig, authStore, tenants };
+    tenants.start();
+    if (authConfig.passwordEnabled) {
+      store = new Store(
+        join(dataDir, "outreach.sqlite"),
+        process.env.DMAILIO_KEY,
+      );
+      gateway = new MailGateway(store, publicURL);
+      worker = new Worker(store, gateway);
+      worker.start();
+    }
+  } else {
+    store = new Store(
+      join(dataDir, "outreach.sqlite"),
+      process.env.DMAILIO_KEY,
+    );
+    gateway = new MailGateway(store, publicURL);
+    worker = new Worker(store, gateway);
+    worker.start();
+  }
   const app = createApp({
     store,
     gateway,
@@ -1107,17 +1462,22 @@ if (
     publicURL,
     password: process.env.DMAILIO_PASSWORD,
     marketing,
+    accounts,
   });
-  worker.start();
   app.listen(port, process.env.HOST || "127.0.0.1", () =>
-    console.log(`Dmailio outreach: ${publicURL}`),
+    console.log(
+      `Dmailio outreach (${authConfig.multiTenant ? "multi-tenant" : "single-tenant"}): ${publicURL}`,
+    ),
   );
   const stop = () => {
-    worker.stop();
+    worker?.stop();
+    accounts?.tenants?.stop();
     app.close(async () => {
-      while (worker.inFlight)
+      while (worker?.inFlight)
         await new Promise((resolve) => setTimeout(resolve, 100));
-      store.close();
+      await accounts?.tenants?.closeAll();
+      accounts?.authStore?.close();
+      store?.close();
       await marketing.close?.();
       process.exit(0);
     });
