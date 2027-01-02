@@ -1,4 +1,5 @@
 import { email } from "../core.mjs";
+import { analyzeDsnIncident } from "../diagnostics/analyzer.mjs";
 import { invalid, MarketingError } from "./contracts.mjs";
 export const smtpCapabilities = Object.freeze({
   id: "connected-smtp",
@@ -113,6 +114,30 @@ export class MarketingTransport {
       this.store.finish(reserved.message.id, "sent", now);
     } catch (error) {
       this.store.dispatch.fail(sender.id, error, now);
+      if (Number(error.responseCode) >= 400 && this.store.diagnostics) {
+        try {
+          const diag = analyzeDsnIncident({
+            smtpError: `${error.responseCode} ${error.response || error.message || ""}`,
+            recipient: payload.recipient,
+            source: "smtp_reject",
+          });
+          const mailbox = this.store.mailbox(sender.id);
+          diag.enrichmentHints.domain =
+            mailbox.email.split("@")[1]?.toLowerCase() || "";
+          diag.enrichmentHints.dkimSelector = mailbox.dkimSelector || "";
+          this.store.diagnostics.record(
+            {
+              ...diag,
+              mailboxId: sender.id,
+              messageId: reserved.message.message_id || "",
+              localMessageId: reserved.message.id,
+            },
+            now,
+          );
+        } catch {
+          // A diagnostic failure must not prevent recording the SMTP outcome.
+        }
+      }
       this.store.finish(
         reserved.message.id,
         error.definitive ? "failed" : "unknown",

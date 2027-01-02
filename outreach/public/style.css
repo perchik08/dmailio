@@ -6109,3 +6109,165 @@ button.diag-pill:hover {
     width: 100%;
   }
 }
+.auth-card {
+  display: grid;
+  gap: 14px;
+}
+.auth-oauth-group {
+  display: grid;
+  gap: 10px;
+}
+.auth-oauth-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: opacity 0.15s ease;
+}
+.auth-oauth-btn:hover {
+  opacity: 0.92;
+}
+.auth-oauth-btn.yandex {
+  background: #000;
+  color: #fff;
+}
+.auth-oauth-btn.vk {
+  background: #0077ff;
+  color: #fff;
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: var(--type-meta);
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.auth-otp-form {
+  display: grid;
+  gap: 10px;
+}
+.auth-otp-form .auth-submit {
+  width: 100%;
+  margin-top: 8px;
+}
+.auth-otp-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.auth-otp-actions .primary {
+  flex: 1;
+}
+.auth-admin-toggle {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: var(--type-meta);
+}
+.auth-admin-toggle summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.auth-admin-toggle form {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.account-badge {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: rgba(83, 95, 244, 0.08);
+  font-size: var(--type-xs);
+  overflow: hidden;
+}
+.account-badge strong,
+.account-badge small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-badge small {
+  color: var(--text-muted);
+}
+.sidebar-collapsed .account-badge {
+  display: none;
+}
+.onboarding-card {
+  max-width: 520px;
+}
+.onboarding-roles {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.onboarding-roles legend {
+  font-weight: 600;
+  font-size: var(--type-meta);
+  margin-bottom: 6px;
+}
+.role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.role-chip {
+  position: relative;
+  display: inline-flex;
+  cursor: pointer;
+}
+.role-chip input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.role-chip span {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-size: var(--type-meta);
+  font-weight: 500;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.role-chip input:checked + span {
+  border-color: var(--accent);
+  background: rgba(83, 95, 244, 0.1);
+  color: var(--accent);
+  font-weight: 600;
+}
+.role-chip input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.onboarding-logout {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: var(--type-meta);
+  cursor: pointer;
+  padding: 6px;
+}
+.onboarding-logout:hover {
+  color: #252638;
+}

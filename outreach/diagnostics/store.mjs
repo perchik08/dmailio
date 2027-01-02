@@ -54,6 +54,8 @@ export class DiagnosticsStore {
         ON delivery_diagnostics(full_inbox_id);
       CREATE INDEX IF NOT EXISTS idx_diag_enrichment
         ON delivery_diagnostics(enrichment_state, created_at);
+      CREATE INDEX IF NOT EXISTS idx_diag_recipient_time
+        ON delivery_diagnostics(lower(recipient), created_at DESC);
       CREATE TABLE IF NOT EXISTS dns_reputation_cache(
         cache_key TEXT PRIMARY KEY,
         result_json TEXT NOT NULL,
@@ -212,43 +214,64 @@ export class DiagnosticsStore {
     const row = this.db
       .prepare(
         `SELECT count(*) AS n FROM delivery_diagnostics
-         WHERE mailbox_id=? AND category IN ('rbl_block','policy_spam','auth_fail')
+         WHERE mailbox_id=? AND source != 'inbox_junk'
+           AND category IN ('rbl_block','policy_spam','auth_fail')
            AND resolved_at=0 AND created_at>=?`,
       )
       .get(mailboxId, since);
     return Number(row?.n || 0);
   }
 
+  hasUnresolvedSpamBlock(mailboxId) {
+    return Boolean(
+      this.db
+        .prepare(
+          `SELECT 1 FROM delivery_diagnostics
+           WHERE mailbox_id=? AND source != 'inbox_junk' AND resolved_at=0
+             AND (severity='critical' OR category IN ('rbl_block','policy_spam','auth_fail'))
+           LIMIT 1`,
+        )
+        .get(mailboxId),
+    );
+  }
+
   activeAlertsSummary(mailboxId, now = Date.now()) {
     const since7d = now - 7 * 86400000;
-    const row = this.db
+    const openRow = this.db
       .prepare(
         `SELECT
-          coalesce(sum(severity='critical' AND resolved_at=0), 0) AS critical,
-          coalesce(sum(severity='warning' AND resolved_at=0), 0) AS warning,
-          coalesce(sum(category='rbl_block' AND resolved_at=0), 0) AS rbl,
+          coalesce(sum(severity='critical'), 0) AS critical,
+          coalesce(sum(severity='warning'), 0) AS warning,
+          coalesce(sum(category='rbl_block'), 0) AS rbl
+        FROM delivery_diagnostics
+        WHERE mailbox_id=? AND source != 'inbox_junk' AND resolved_at=0`,
+      )
+      .get(mailboxId);
+    const windowRow = this.db
+      .prepare(
+        `SELECT
           coalesce(sum(source='warmup_spam'), 0) AS spamPlacements7d,
           coalesce(sum(category IN ('rbl_block','policy_spam','auth_fail')), 0) AS spamRejects7d,
           coalesce(sum(category='hard_bounce'), 0) AS hardBounces7d
         FROM delivery_diagnostics
-        WHERE mailbox_id=? AND created_at>=?`,
+        WHERE mailbox_id=? AND source != 'inbox_junk' AND created_at>=?`,
       )
       .get(mailboxId, since7d);
     const latestCritical = this.db
       .prepare(
         `SELECT id, category, rbl_name, sender_ip, provider, summary_ru, created_at
          FROM delivery_diagnostics
-         WHERE mailbox_id=? AND severity='critical' AND resolved_at=0
+         WHERE mailbox_id=? AND source != 'inbox_junk' AND severity='critical' AND resolved_at=0
          ORDER BY created_at DESC LIMIT 1`,
       )
       .get(mailboxId);
     return {
-      critical: Number(row?.critical || 0),
-      warning: Number(row?.warning || 0),
-      rbl: Number(row?.rbl || 0),
-      spamPlacements7d: Number(row?.spamPlacements7d || 0),
-      spamRejects7d: Number(row?.spamRejects7d || 0),
-      hardBounces7d: Number(row?.hardBounces7d || 0),
+      critical: Number(openRow?.critical || 0),
+      warning: Number(openRow?.warning || 0),
+      rbl: Number(openRow?.rbl || 0),
+      spamPlacements7d: Number(windowRow?.spamPlacements7d || 0),
+      spamRejects7d: Number(windowRow?.spamRejects7d || 0),
+      hardBounces7d: Number(windowRow?.hardBounces7d || 0),
       latestCritical: latestCritical
         ? {
             id: latestCritical.id,
@@ -269,7 +292,7 @@ export class DiagnosticsStore {
     const rows = this.db
       .prepare(
         `SELECT * FROM delivery_diagnostics
-         WHERE mailbox_id=? ORDER BY created_at DESC LIMIT ?`,
+         WHERE mailbox_id=? AND source != 'inbox_junk' ORDER BY created_at DESC LIMIT ?`,
       )
       .all(mailboxId, cap)
       .map((r) => this.hydrate(r));
@@ -279,11 +302,11 @@ export class DiagnosticsStore {
         `SELECT provider,
           count(*) AS total,
           coalesce(sum(category IN ('rbl_block','policy_spam','auth_fail')), 0) AS blocked,
-          coalesce(sum(source='warmup_spam' OR source='inbox_junk'), 0) AS spamFolder,
+          coalesce(sum(source='warmup_spam'), 0) AS spamFolder,
           coalesce(sum(category='hard_bounce'), 0) AS hardBounce,
           coalesce(sum(category='soft_bounce'), 0) AS softBounce
         FROM delivery_diagnostics
-        WHERE mailbox_id=? AND created_at>=?
+        WHERE mailbox_id=? AND source != 'inbox_junk' AND created_at>=?
         GROUP BY provider ORDER BY total DESC`,
       )
       .all(mailboxId, since30d);
@@ -319,15 +342,15 @@ export class DiagnosticsStore {
   }
 
   resolveMailboxAlerts(mailboxId, now = Date.now()) {
-    this.owner.transaction(() => {
+    return this.owner.transaction(() => {
       this.db
         .prepare(
-          "UPDATE delivery_diagnostics SET resolved_at=? WHERE mailbox_id=? AND resolved_at=0",
+          "UPDATE delivery_diagnostics SET resolved_at=? WHERE mailbox_id=? AND source != 'inbox_junk' AND resolved_at=0",
         )
         .run(now, mailboxId);
-      this.owner.dispatch.clearDiagnosticBlock(mailboxId);
+      this.owner.dispatch.clearDiagnosticBlock(mailboxId, now);
+      return this.forMailbox(mailboxId, { now });
     });
-    return this.forMailbox(mailboxId, { now });
   }
 
   pendingEnrichments(limit = 5) {

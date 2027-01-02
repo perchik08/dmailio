@@ -170,7 +170,7 @@ export class TelegramAutomation {
       if (events.spamSpike) {
         const { count } = this.db
           .prepare(
-            `SELECT count(*) count FROM delivery_diagnostics WHERE mailbox_id=? AND created_at BETWEEN ? AND ? AND (category IN ('spam','policy_spam','spam_folder') OR source='inbox_junk' OR (source='warmup_spam' AND summary_ru NOT LIKE '%«Промоакции»%'))`,
+            `SELECT count(*) count FROM delivery_diagnostics WHERE mailbox_id=? AND source!='inbox_junk' AND created_at BETWEEN ? AND ? AND (category IN ('rbl_block','spam','policy_spam','spam_folder') OR (source='warmup_spam' AND summary_ru NOT LIKE '%«Промоакции»%'))`,
           )
           .get(m.id, since, this.now);
         if (count >= 3)

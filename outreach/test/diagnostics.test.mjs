@@ -5,6 +5,7 @@ import { Store } from "../store.mjs";
 import { MailGateway, classify } from "../mail.mjs";
 import { Worker } from "../worker.mjs";
 import { createApp } from "../server.mjs";
+import { TelegramAutomation } from "../telegram-automation.mjs";
 import { parseDsn } from "../diagnostics/dsn-parser.mjs";
 import { analyzeHeaders } from "../diagnostics/header-analyzer.mjs";
 import {
@@ -1077,4 +1078,487 @@ test("diagnostics HTTP API returns mailbox diagnostics, rechecks DNS, and resolv
     await new Promise((resolve) => server.close(resolve));
     s.close();
   }
+});
+
+test("markMailbox verify does not silently clear unresolved SPAM_RBL_BLOCK, while resolveMailboxAlerts lifts it", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  s.diagnostics.record({
+    mailboxId: m.id,
+    source: "dsn_bounce",
+    category: "rbl_block",
+    severity: "critical",
+    confidence: "confirmed",
+    provider: "microsoft",
+    rblName: "Spamhaus",
+    senderIp: "176.108.243.114",
+    summaryRu: "IP в Spamhaus",
+    findings: [],
+    enrichmentState: "skipped",
+  });
+  s.dispatch.recordAsyncPolicyEvent(m.id, {
+    pauseMailbox: "block",
+    policyReason: "SPAM_RBL_BLOCK",
+  });
+
+  // Ordinary SMTP/IMAP verification must keep SPAM_RBL_BLOCK active while alert is unresolved
+  s.markMailbox(m.id, true);
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "SPAM_RBL_BLOCK");
+
+  // Manual send from Full Inbox reports exact RBL pause reason instead of generic quota text
+  assert.throws(
+    () =>
+      s.fullInbox.reserveOutgoing({
+        requestId: "req-rbl-1",
+        mailboxId: m.id,
+        to: ["panina@gravion.ru"],
+        subject: "Test",
+        body: "Hello",
+      }),
+    /IP в чёрном списке/,
+  );
+
+  // Explicit resolution lifts the block
+  s.diagnostics.resolveMailboxAlerts(m.id);
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+  s.close();
+});
+
+test("fullInbox.get lazily analyzes historical bounce with message/delivery-status attachment", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+
+  // Capture a historical bounce directly via fullInbox.capture (simulating pre-upgrade DB row)
+  const captured = s.fullInbox.capture(m.id, {
+    uid: 501,
+    validity: "1",
+    folder: "INBOX",
+    messageId: "<legacy-bounce@mx.winsolutions.ru>",
+    from: "mailer-daemon@mx.winsolutions.ru",
+    to: [m.email],
+    subject: "Failed to deliver message",
+    text: "Your message could not be delivered.",
+    type: "bounce",
+    internalDate: Date.now() - 86400000,
+    attachments: [
+      {
+        name: "delivery-status",
+        type: "message/delivery-status",
+        data: Buffer.from(SPAMHAUS_DELIVERY_STATUS, "utf8"),
+      },
+    ],
+  });
+
+  assert.equal(s.diagnostics.forFullInboxMessage(captured.id), null);
+  const detail = s.fullInbox.get(captured.id);
+  assert.ok(detail.diagnostic);
+  assert.equal(detail.diagnostic.category, "rbl_block");
+  assert.equal(detail.diagnostic.rblName, "Spamhaus");
+  assert.equal(detail.diagnostic.senderIp, "176.108.243.114");
+  assert.equal(detail.diagnostic.suppressedLead, false);
+  // Historical lazy backfill must never auto-block the mailbox
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+  s.close();
+});
+
+test("retryBlockedLead resets RBL-failed lead for clean re-send on healthy sender without unique-step conflict", () => {
+  const s = new Store(":memory:", KEY);
+  const m1 = s.saveMailbox(baseMailbox);
+  const m2 = s.saveMailbox({
+    ...baseMailbox,
+    email: "backup@winsolutions.ru",
+    smtp: { ...baseMailbox.smtp, user: "backup@winsolutions.ru" },
+    imap: { ...baseMailbox.imap, user: "backup@winsolutions.ru" },
+  });
+  s.markMailbox(m1.id, true);
+  s.markMailbox(m2.id, true);
+
+  const c = s.saveCampaign({
+    name: "Retry Test",
+    mailboxIds: [m1.id, m2.id],
+    schedule: {
+      timezone: "UTC",
+      days: [0, 1, 2, 3, 4, 5, 6],
+      start: "00:00",
+      end: "23:59",
+      interval: 1,
+    },
+    steps: [{ subject: "Коммерческое", body: "Здравствуйте!", delay: 0 }],
+  });
+  s.importContacts(c.id, [{ email: "panina@gravion.ru", fields: {} }]);
+  s.setCampaignStatus(c.id, "active");
+
+  const now = Date.now();
+  const sent = s.reserve(now, new Set([m1.id]));
+  s.finish(sent.id, "sent", now);
+
+  s.ingestAll(
+    m1.id,
+    {
+      uid: 701,
+      validity: "1",
+      folder: "INBOX",
+      remoteId: "INBOX:1:701",
+      messageId: "<bounce-retry@mx.winsolutions.ru>",
+      references: [sent.message_id],
+      from: "mailer-daemon@mx.winsolutions.ru",
+      to: [m1.email],
+      subject: "Failed to deliver message",
+      text: SPAMHAUS_DELIVERY_STATUS,
+      deliveryStatus: SPAMHAUS_DELIVERY_STATUS,
+      type: "bounce",
+      internalDate: now + 60000,
+    },
+    now + 60000,
+  );
+
+  const failedLead = s.campaign(c.id).leads[0];
+  assert.equal(failedLead.status, "failed");
+  assert.equal(s.dispatch.policy(m1.id).blocked, true);
+
+  const retried = s.retryBlockedLead(c.id, failedLead.id, now + 120000);
+  assert.equal(retried.status, "pending");
+  assert.equal(retried.step, 0);
+  assert.equal(retried.mailbox_id, null);
+
+  // Reserve again on healthy backup mailbox m2 without unique-step conflict!
+  const resent = s.reserve(now + 130000, new Set([m1.id, m2.id]));
+  assert.ok(resent);
+  assert.equal(resent.mailbox_id, m2.id);
+  assert.equal(resent.recipient, "panina@gravion.ru");
+  assert.equal(resent.step, 0);
+  // Original SMTP-accepted message keeps its sent timestamp & status in history
+  const originalMsg = s.message(sent.id);
+  assert.equal(originalMsg.status, "sent");
+  assert.equal(originalMsg.sent, now);
+  assert.equal(originalMsg.step, null);
+  s.close();
+});
+
+test("regression Bug 1: late DSN for step 0 does not fail or duplicate an already-sent step 1", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const c = s.saveCampaign({
+    name: "Two-Step Sequence",
+    mailboxIds: [m.id],
+    schedule: {
+      timezone: "UTC",
+      days: [0, 1, 2, 3, 4, 5, 6],
+      start: "00:00",
+      end: "23:59",
+      interval: 1,
+    },
+    steps: [
+      { subject: "Шаг 1", body: "Первое письмо", delay: 0 },
+      { subject: "Шаг 2", body: "Второе письмо", delay: 0 },
+    ],
+  });
+  s.importContacts(c.id, [{ email: "panina@gravion.ru", fields: {} }]);
+  s.setCampaignStatus(c.id, "active");
+
+  const now = Date.now();
+  const step0 = s.reserve(now, new Set([m.id]));
+  assert.equal(step0.step, 0);
+  s.finish(step0.id, "sent", now);
+
+  const step1 = s.reserve(now + 120000, new Set([m.id]));
+  assert.equal(step1.step, 1);
+  s.finish(step1.id, "sent", now + 120000);
+
+  // Late 5.7.1 DSN arrives referencing step 0 after step 1 already succeeded
+  s.ingestAll(
+    m.id,
+    {
+      uid: 801,
+      validity: "1",
+      folder: "INBOX",
+      remoteId: "INBOX:1:801",
+      messageId: "<late-dsn@mx.winsolutions.ru>",
+      references: [step0.message_id],
+      from: "mailer-daemon@mx.winsolutions.ru",
+      to: [m.email],
+      subject: "Failed to deliver message",
+      text: SPAMHAUS_DELIVERY_STATUS,
+      deliveryStatus: SPAMHAUS_DELIVERY_STATUS,
+      type: "bounce",
+      internalDate: now + 180000,
+    },
+    now + 180000,
+  );
+
+  const lead = s.campaign(c.id).leads[0];
+  assert.equal(lead.status, "completed");
+  assert.equal(s.message(step1.id).status, "sent");
+  assert.equal(s.message(step1.id).step, 1);
+  // Mailbox policy still pauses on confirmed Spamhaus RBL
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "SPAM_RBL_BLOCK");
+  // Retrying a completed lead is rejected
+  assert.throws(() => s.retryBlockedLead(c.id, lead.id), /ошибкой доставки/);
+  s.close();
+});
+
+test("regression Bug 2: RBL block persists after 8 days on ordinary verify until explicitly resolved", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const t0 = Date.now();
+  s.diagnostics.record(
+    {
+      mailboxId: m.id,
+      source: "dsn_bounce",
+      category: "rbl_block",
+      severity: "critical",
+      confidence: "confirmed",
+      provider: "microsoft",
+      rblName: "Spamhaus",
+      senderIp: "176.108.243.114",
+      summaryRu: "IP в Spamhaus",
+      findings: [],
+      enrichmentState: "skipped",
+    },
+    t0,
+  );
+  s.dispatch.recordAsyncPolicyEvent(
+    m.id,
+    { pauseMailbox: "block", policyReason: "SPAM_RBL_BLOCK" },
+    t0,
+  );
+
+  // 8 days later, 7d metrics are zero, but unresolved RBL block MUST survive checked()
+  const t8d = t0 + 8 * 86400000;
+  s.dispatch.checked(m.id, t8d);
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "SPAM_RBL_BLOCK");
+  assert.equal(s.diagnostics.activeAlertsSummary(m.id, t8d).critical, 1);
+  assert.equal(s.diagnostics.activeAlertsSummary(m.id, t8d).spamRejects7d, 0);
+
+  s.diagnostics.resolveMailboxAlerts(m.id, t8d);
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+  s.close();
+});
+
+test("regression Bug 3: resolveMailboxAlerts never clears AUTH_REQUIRED without SMTP verify", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  s.dispatch.fail(m.id, { code: "EAUTH", responseCode: 535 });
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "AUTH_REQUIRED");
+
+  // Resolving spam alerts must NOT clear AUTH_REQUIRED
+  s.diagnostics.resolveMailboxAlerts(m.id);
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "AUTH_REQUIRED");
+
+  // Only real SMTP/IMAP verification clears AUTH_REQUIRED
+  s.markMailbox(m.id, true);
+  assert.equal(s.dispatch.policy(m.id).blocked, false);
+  assert.equal(s.dispatch.policy(m.id).reason, "");
+  s.close();
+});
+
+test("regression Bug 4: incoming third-party Junk email shows inbox card without penalizing outbound mailbox health or alerts", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const now = Date.now();
+  const baseHealth = s.mailboxOverview(now).find((x) => x.id === m.id)
+    .health.score;
+
+  const captured = s.ingestAll(
+    m.id,
+    {
+      uid: 901,
+      validity: "1",
+      folder: "Spam",
+      isJunkFolder: true,
+      remoteId: "Spam:1:901",
+      messageId: "<stranger-spam@shady.test>",
+      from: "spammer@shady.test",
+      to: [m.email],
+      subject: "Free money",
+      text: "Click now",
+      type: "reply",
+      headerLines: [
+        {
+          key: "authentication-results",
+          line: "Authentication-Results: mx.winsolutions.ru; spf=fail; dkim=fail; dmarc=fail",
+        },
+        { key: "from", line: "From: spammer@shady.test" },
+      ],
+      internalDate: now,
+    },
+    now,
+  );
+
+  // Full Inbox message still has the helpful diagnostic card
+  const inboxMsg = s.fullInbox.get(captured.id);
+  assert.ok(inboxMsg.diagnostic);
+  assert.equal(inboxMsg.diagnostic.source, "inbox_junk");
+  assert.equal(inboxMsg.diagnostic.category, "auth_fail");
+
+  // Outbound mailbox diagnostics, health, policy threshold, and provider stats stay clean!
+  const summary = s.diagnostics.activeAlertsSummary(m.id, now);
+  assert.equal(summary.critical, 0);
+  assert.equal(summary.spamRejects7d, 0);
+  assert.equal(s.diagnostics.recentPolicyCount(m.id, now - 3600000), 0);
+  const mbDiag = s.diagnostics.forMailbox(m.id, { now });
+  assert.equal(mbDiag.providers.length, 0);
+  assert.equal(mbDiag.incidents.length, 0);
+  assert.equal(
+    s.mailboxOverview(now).find((x) => x.id === m.id).health.score,
+    baseHealth,
+  );
+  s.close();
+});
+
+test("regression Bug 5 + Leads flags + SQLite recipient index: sync Spamhaus sets SPAM_RBL_BLOCK, lead flags are non-contradictory, and recipient query uses index", () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+
+  // Sync SMTP Spamhaus rejection sets SPAM_RBL_BLOCK (consistent with async DSN)
+  s.dispatch.fail(m.id, {
+    responseCode: 550,
+    response:
+      "550 5.7.1 Service unavailable, Client host [176.108.243.114] blocked using Spamhaus",
+  });
+  assert.equal(s.dispatch.policy(m.id).blocked, true);
+  assert.equal(s.dispatch.policy(m.id).reason, "SPAM_RBL_BLOCK");
+
+  // Reset block and verify lead flags on non-suppressed RBL failure
+  s.diagnostics.resolveMailboxAlerts(m.id);
+  const c = s.saveCampaign({
+    name: "Lead Flags Check",
+    mailboxIds: [m.id],
+    schedule: {
+      timezone: "UTC",
+      days: [0, 1, 2, 3, 4, 5, 6],
+      start: "00:00",
+      end: "23:59",
+      interval: 1,
+    },
+    steps: [{ subject: "Тест", body: "Привет", delay: 0 }],
+  });
+  s.importContacts(c.id, [{ email: "panina@gravion.ru", fields: {} }]);
+  s.setCampaignStatus(c.id, "active");
+  const now = Date.now();
+  const sent = s.reserve(now, new Set([m.id]));
+  s.finish(sent.id, "sent", now);
+  s.ingestAll(
+    m.id,
+    {
+      uid: 950,
+      validity: "1",
+      folder: "INBOX",
+      remoteId: "INBOX:1:950",
+      messageId: "<bounce-flags@mx.winsolutions.ru>",
+      references: [sent.message_id],
+      from: "mailer-daemon@mx.winsolutions.ru",
+      to: [m.email],
+      subject: "Failed to deliver message",
+      text: SPAMHAUS_DELIVERY_STATUS,
+      deliveryStatus: SPAMHAUS_DELIVERY_STATUS,
+      type: "bounce",
+      internalDate: now + 60000,
+    },
+    now + 60000,
+  );
+
+  const page = s.leadPage(c.id, {});
+  assert.equal(page.rows.length, 1);
+  const row = page.rows[0];
+  assert.equal(row.status, "failed");
+  assert.equal(row.flags.bounced, false);
+  assert.equal(row.flags.completed, false);
+  assert.equal(row.flags.errors, true);
+  assert.equal(row.canRetry, true);
+
+  // Verify SQLite uses idx_diag_recipient_time without full scan or temp B-tree
+  const plan = s.db
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT id FROM delivery_diagnostics WHERE lower(recipient)=? ORDER BY created_at DESC LIMIT 1",
+    )
+    .all("panina@gravion.ru")
+    .map((r) => r.detail)
+    .join(" ");
+  assert.match(plan, /idx_diag_recipient_time/);
+  assert.doesNotMatch(plan, /TEMP B-TREE/);
+  s.close();
+});
+
+test("Telegram integration: SPAM_RBL_BLOCK triggers mailbox_alert while third-party inbox_junk does not trigger spam_spike", async () => {
+  const s = new Store(":memory:", KEY);
+  const m = s.saveMailbox(baseMailbox);
+  s.markMailbox(m.id, true);
+  const sentMessages = [];
+  s.notifications.fetchImpl = async (_url, init) => {
+    sentMessages.push(JSON.parse(init.body));
+    return Response.json({
+      ok: true,
+      result: { message_id: sentMessages.length },
+    });
+  };
+  s.notifications.save({
+    telegramEnabled: true,
+    telegramBotToken: "123456:TEST_TOKEN_VALUE",
+    telegramChatId: "999999",
+    telegram: {
+      events: {
+        spamRblBlock: true,
+        policyBlock: true,
+        spamSpike: true,
+      },
+    },
+  });
+
+  const now = Date.now();
+  // 1. Third-party incoming Junk spam (3 messages) must NOT fire Telegram spam_spike
+  for (let i = 0; i < 3; i++) {
+    s.ingestAll(
+      m.id,
+      {
+        uid: 1000 + i,
+        validity: "1",
+        folder: "Spam",
+        isJunkFolder: true,
+        remoteId: `Spam:1:${1000 + i}`,
+        messageId: `<stranger-${i}@shady.test>`,
+        from: `spammer${i}@shady.test`,
+        to: [m.email],
+        subject: "Free money",
+        text: "Click now",
+        type: "reply",
+        headerLines: [
+          {
+            key: "authentication-results",
+            line: "Authentication-Results: mx.winsolutions.ru; spf=fail; dkim=fail; dmarc=fail",
+          },
+          { key: "from", line: `From: spammer${i}@shady.test` },
+        ],
+        internalDate: now - 1000,
+      },
+      now - 1000,
+    );
+  }
+  const automation = new TelegramAutomation(s);
+  await automation.tick(now);
+  assert.equal(sentMessages.length, 0);
+
+  // 2. Confirmed Spamhaus 5.7.1 block triggers Telegram SPAM_RBL_BLOCK alert immediately
+  s.dispatch.recordAsyncPolicyEvent(
+    m.id,
+    { pauseMailbox: "block", policyReason: "SPAM_RBL_BLOCK" },
+    now,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(sentMessages.length, 1);
+  assert.match(sentMessages[0].text, /SPAM_RBL_BLOCK/);
+  assert.match(sentMessages[0].text, /sender@winsolutions\.ru/);
+  s.close();
 });
