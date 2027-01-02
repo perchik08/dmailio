@@ -389,4 +389,44 @@ test("TRUST_PROXY isolates rate limits by client IP and /api/marketing/* is forb
   assert.equal(mktRes.status, 403);
   const mktBody = await mktRes.json();
   assert.equal(mktBody.code, "FORBIDDEN");
+
+  // Newly registered user starts with onboardingCompleted = false
+  const meBefore = await (
+    await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } })
+  ).json();
+  assert.equal(meBefore.user.onboardingCompleted, false);
+  assert.equal(meBefore.user.jobRole, "");
+
+  // Rejects incomplete onboarding profile
+  const badProfile = await fetch(`${base}/api/auth/profile`, {
+    method: "POST",
+    headers: { ...headersFor("203.0.113.20"), Cookie: cookie },
+    body: JSON.stringify({ name: "А", jobRole: "" }),
+  });
+  assert.equal(badProfile.status, 400);
+
+  // Saves full name, role, and company and completes onboarding
+  const saveProfile = await fetch(`${base}/api/auth/profile`, {
+    method: "POST",
+    headers: { ...headersFor("203.0.113.20"), Cookie: cookie },
+    body: JSON.stringify({
+      name: "Мария Соколова",
+      jobRole: "Маркетолог",
+      company: "Digital Lab",
+      completeOnboarding: true,
+    }),
+  });
+  assert.equal(saveProfile.status, 200);
+  const savedBody = await saveProfile.json();
+  assert.equal(savedBody.user.name, "Мария Соколова");
+  assert.equal(savedBody.user.jobRole, "Маркетолог");
+  assert.equal(savedBody.user.company, "Digital Lab");
+  assert.equal(savedBody.user.onboardingCompleted, true);
+
+  // Persists across /api/auth/me
+  const meAfter = await (
+    await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie } })
+  ).json();
+  assert.equal(meAfter.user.onboardingCompleted, true);
+  assert.equal(meAfter.user.jobRole, "Маркетолог");
 });

@@ -522,7 +522,7 @@ function createWorkspace(outreach) {
     )
     .join(
       "",
-    )}${outreach && showMarketing ? "</details>" : ""}</nav><footer>${outreach ? "" : "<p>Письма, которые становятся диалогами.</p>"}${currentAccount?.email || currentAccount?.name ? `<div class="account-badge" title="${escape(currentAccount.email || currentAccount.name)}"><strong>${escape(currentAccount.name || currentAccount.email)}</strong>${currentAccount.email && currentAccount.name && currentAccount.name !== currentAccount.email ? `<small>${escape(currentAccount.email)}</small>` : ""}</div>` : ""}${outreach ? `<button id="logout" aria-label="Выйти" title="Выйти">${icon("right-from-bracket")}<span class="nav-label">Выйти</span></button>` : `<button id="logout">${icon("right-from-bracket")}Выйти</button>`}</footer></aside><main class="content"></main></div>`;
+    )}${outreach && showMarketing ? "</details>" : ""}</nav><footer>${outreach ? "" : "<p>Письма, которые становятся диалогами.</p>"}${currentAccount?.email || currentAccount?.name ? `<div class="account-badge" title="${escape([currentAccount.name, currentAccount.jobRole, currentAccount.email].filter(Boolean).join(" · "))}"><strong>${escape(currentAccount.name || currentAccount.email)}</strong>${currentAccount.jobRole ? `<small>${escape(currentAccount.jobRole)}</small>` : currentAccount.email && currentAccount.name && currentAccount.name !== currentAccount.email ? `<small>${escape(currentAccount.email)}</small>` : ""}</div>` : ""}${outreach ? `<button id="logout" aria-label="Выйти" title="Выйти">${icon("right-from-bracket")}<span class="nav-label">Выйти</span></button>` : `<button id="logout">${icon("right-from-bracket")}Выйти</button>`}</footer></aside><main class="content"></main></div>`;
   if (outreach) bindSidebarToggle();
   const menu = root.querySelector(".outreach-menu");
   if (menu)
@@ -784,6 +784,78 @@ function login() {
     })
     .catch(() => {});
 }
+const onboardingRoles = [
+  "Владелец бизнеса",
+  "Маркетолог",
+  "Менеджер по продажам / BDR",
+  "Агентство / Лидген",
+  "Рекрутер / HR",
+  "Основатель стартапа",
+  "Другое",
+];
+function renderOnboarding(user) {
+  clearTimeout(screenLoadingTimer);
+  workspaceLoaded = false;
+  root.innerHTML = `<form class="login auth-card onboarding-card" id="onboarding-form">
+    <div class="logo">dmailio</div>
+    <h1>Заполните профиль</h1>
+    <p class="hint">Пара деталей о вас — и сразу откроется ваш личный кабинет для аутрича.</p>
+    <label>ФИО
+      <input name="name" type="text" autocomplete="name" maxlength="120" required placeholder="Иван Петров" value="${escape(user?.name || "")}">
+    </label>
+    <fieldset class="onboarding-roles">
+      <legend>Кто вы?</legend>
+      <div class="role-chips">
+        ${onboardingRoles
+          .map(
+            (role, idx) =>
+              `<label class="role-chip"><input type="radio" name="rolePreset" value="${escape(role)}" ${idx === 0 ? "required" : ""}><span>${escape(role)}</span></label>`,
+          )
+          .join("")}
+      </div>
+      <div id="onboarding-custom-role-wrap" hidden>
+        <label>Укажите вашу роль
+          <input name="customRole" type="text" maxlength="80" placeholder="Например: руководитель отдела развития">
+        </label>
+      </div>
+    </fieldset>
+    <label>Компания или проект <span class="hint">(необязательно)</span>
+      <input name="company" type="text" autocomplete="organization" maxlength="120" placeholder="Название компании" value="${escape(user?.company || "")}">
+    </label>
+    <button type="submit" class="primary auth-submit">Перейти в кабинет</button>
+    <button type="button" id="onboarding-logout" class="onboarding-logout">Выйти из аккаунта</button>
+  </form>`;
+  const form = root.querySelector("#onboarding-form");
+  const customWrap = form.querySelector("#onboarding-custom-role-wrap");
+  const customInput = form.querySelector('input[name="customRole"]');
+  form.querySelectorAll('input[name="rolePreset"]').forEach((radio) => {
+    radio.onchange = () => {
+      const isOther = radio.value === "Другое" && radio.checked;
+      customWrap.hidden = !isOther;
+      customInput.required = isOther;
+      if (isOther) customInput.focus();
+    };
+  });
+  form.querySelector("#onboarding-logout").onclick = action(async () => {
+    await api("/logout", {});
+    login();
+  });
+  form.onsubmit = action(async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const preset = String(fd.get("rolePreset") || "").trim();
+    const jobRole =
+      preset === "Другое" ? String(fd.get("customRole") || "").trim() : preset;
+    const res = await api("/auth/profile", {
+      name: String(fd.get("name") || "").trim(),
+      jobRole,
+      company: String(fd.get("company") || "").trim(),
+      completeOnboarding: true,
+    });
+    if (res?.user) currentAccount = res.user;
+    await refresh({ transition: true });
+  });
+}
 async function refresh({ transition = false, hashChanged = false } = {}) {
   const revision = ++screenRevision;
   progressRevision++;
@@ -822,16 +894,18 @@ async function refresh({ transition = false, hashChanged = false } = {}) {
     state = next;
     workspaceLoaded = true;
     if (!currentAccount) {
-      api("/auth/me")
-        .then((res) => {
-          if (res?.user) {
-            currentAccount = res.user;
-            if (currentAccount.role !== "admin") {
-              root.querySelector(".marketing-switch")?.remove();
-            }
-          }
-        })
-        .catch(() => {});
+      try {
+        const me = await api("/auth/me");
+        if (revision !== screenRevision) return;
+        if (me?.user) currentAccount = me.user;
+      } catch {}
+    }
+    if (
+      currentAccount &&
+      currentAccount.role !== "admin" &&
+      currentAccount.onboardingCompleted === false
+    ) {
+      return renderOnboarding(currentAccount);
     }
     if (
       location.hash.startsWith("#marketing/") &&

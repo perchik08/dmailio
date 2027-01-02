@@ -6206,3 +6206,68 @@ button.diag-pill:hover {
 .sidebar-collapsed .account-badge {
   display: none;
 }
+.onboarding-card {
+  max-width: 520px;
+}
+.onboarding-roles {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.onboarding-roles legend {
+  font-weight: 600;
+  font-size: var(--type-meta);
+  margin-bottom: 6px;
+}
+.role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.role-chip {
+  position: relative;
+  display: inline-flex;
+  cursor: pointer;
+}
+.role-chip input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.role-chip span {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-size: var(--type-meta);
+  font-weight: 500;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.role-chip input:checked + span {
+  border-color: var(--accent);
+  background: rgba(83, 95, 244, 0.1);
+  color: var(--accent);
+  font-weight: 600;
+}
+.role-chip input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.onboarding-logout {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: var(--type-meta);
+  cursor: pointer;
+  padding: 6px;
+}
+.onboarding-logout:hover {
+  color: #252638;
+}

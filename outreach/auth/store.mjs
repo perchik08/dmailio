@@ -15,6 +15,16 @@ const OTP_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
+export const PROFILE_ROLES = [
+  "Владелец бизнеса",
+  "Маркетолог",
+  "Менеджер по продажам / BDR",
+  "Агентство / Лидген",
+  "Рекрутер / HR",
+  "Основатель стартапа",
+  "Другое",
+];
+
 const sha256 = (value) =>
   createHash("sha256")
     .update(String(value || ""))
@@ -89,6 +99,24 @@ export class AuthStore {
       );
       CREATE INDEX IF NOT EXISTS idx_token_routes_user ON token_routes(user_id);
     `);
+    const userCols = new Set(
+      this.db
+        .prepare("PRAGMA table_info(users)")
+        .all()
+        .map((c) => c.name),
+    );
+    if (!userCols.has("job_role"))
+      this.db.exec(
+        "ALTER TABLE users ADD COLUMN job_role TEXT NOT NULL DEFAULT ''",
+      );
+    if (!userCols.has("company"))
+      this.db.exec(
+        "ALTER TABLE users ADD COLUMN company TEXT NOT NULL DEFAULT ''",
+      );
+    if (!userCols.has("onboarding_completed_at"))
+      this.db.exec(
+        "ALTER TABLE users ADD COLUMN onboarding_completed_at INTEGER NOT NULL DEFAULT 0",
+      );
   }
 
   close() {
@@ -127,6 +155,9 @@ export class AuthStore {
       email: row.email || "",
       name: row.name || "",
       avatarUrl: row.avatar_url || "",
+      jobRole: row.job_role || "",
+      company: row.company || "",
+      onboardingCompleted: Boolean(row.onboarding_completed_at),
       role: row.role || "user",
       providers: [...new Set(providers)],
       createdAt: row.created_at,
@@ -146,13 +177,42 @@ export class AuthStore {
       .map((r) => this.hydrateUser(r));
   }
 
-  updateProfile(userId, { name } = {}) {
+  updateProfile(
+    userId,
+    { name, jobRole, company, completeOnboarding = true } = {},
+    now = Date.now(),
+  ) {
     const cleanName = String(name || "")
       .trim()
       .slice(0, 120);
+    const cleanRole = String(jobRole || "")
+      .trim()
+      .slice(0, 80);
+    const cleanCompany = String(company || "")
+      .trim()
+      .slice(0, 120);
+    if (completeOnboarding) {
+      requireValue(
+        cleanName.length >= 2,
+        "Укажите ваше ФИО (минимум 2 символа)",
+      );
+      requireValue(
+        cleanRole.length >= 2,
+        "Выберите или укажите вашу роль (кто вы)",
+      );
+    }
+    const completedAt =
+      completeOnboarding || (cleanName && cleanRole) ? now : 0;
     this.db
-      .prepare("UPDATE users SET name=? WHERE id=?")
-      .run(cleanName, userId);
+      .prepare(
+        `UPDATE users SET
+          name=?,
+          job_role=?,
+          company=?,
+          onboarding_completed_at=CASE WHEN onboarding_completed_at>0 THEN onboarding_completed_at ELSE ? END
+         WHERE id=?`,
+      )
+      .run(cleanName, cleanRole, cleanCompany, completedAt, userId);
     return this.getUser(userId);
   }
 
@@ -214,8 +274,7 @@ export class AuthStore {
           .run(
             userId,
             cleanEmail || null,
-            cleanName ||
-              (cleanEmail ? cleanEmail.split("@")[0] : "Пользователь"),
+            cleanName,
             cleanAvatar,
             provider === "admin" ? "admin" : "user",
             now,

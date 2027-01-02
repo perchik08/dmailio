@@ -621,6 +621,7 @@ export function createApp({
           email: "",
           name: "Администратор",
           role: "admin",
+          onboardingCompleted: true,
           providers: ["password"],
         };
       }
